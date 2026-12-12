@@ -518,7 +518,7 @@ class CodingRouteTests(unittest.TestCase):
         open_pr.assert_not_called()
 
     def test_draft_pr_rejects_server_verification_substitution(self):
-        publication = self.server_publication({"status": "passed", "exit_code": 0})
+        publication = self.server_publication()
         body = self.authorize_pr(publication=publication)
         failed_record = {**self.record, "history": [{"reason": "latest", "checks": {"exit_code": 1}}]}
         with patch("coding_routes.local_request"), \

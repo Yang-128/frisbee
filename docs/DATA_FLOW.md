@@ -96,10 +96,20 @@ Configured scopes include Calendar events, Google Tasks access (including approv
    memory are supplied as context to the coding workflow.
 6. The isolated worker receives no GitHub token, no host credential store, and no
    external network access.
-7. Publishing a reviewed checkpoint to a new issue branch requires explicit
-   approval. Opening a draft pull request from that branch requires a separate
-   explicit approval. Neither operation merges a pull request; automatic merging
-   is not enabled.
+7. Start, publish and draft-PR consent is issued by separate server routes.
+   Each grant is single-use and bound to canonical request parameters plus the
+   exact server-side source/checkpoint/publication snapshot. The local route lock
+   atomically protects grant consumption, remote side effects and cached results.
+8. Publishing revalidates the approved checkpoint revision, workspace hash and
+   latest verification. An unchanged snapshot reuses its deterministic issue
+   branch; a changed snapshot requires fresh publish consent and replaces the
+   current publication record.
+9. Draft-PR consent binds the exact current publication, branch, commit, base,
+   workspace version, verification and approved summary. The host broker checks
+   for an existing PR for that exact branch/commit before creating one. Neither
+   operation merges a pull request; automatic merging is not enabled.
+10. The browser clears each one-time consent control after the relevant action.
+    These UI resets are defense in depth; they do not replace server authorization.
 
 ## Persistence
 

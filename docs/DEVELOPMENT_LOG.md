@@ -6,6 +6,18 @@
 - Defined operation-bound authorization, immutable source/publication fingerprints, atomic consumption, idempotent replay and stale-publication rejection requirements before changing implementation.
 - Added the START-01–START-04, PUB-01–PUB-03, PR-01–PR-02, BIND-01, CONC-01 and UI-01 adversarial acceptance matrix. Implementation and independent verification remain separate.
 
+
+## 2026-12-12 — Implement F-01 operation-bound approvals and idempotent GitHub writes
+
+- Replaced reusable boolean approvals for coding start, GitHub branch publication and draft-PR creation with three separate server authorization issuance routes and authorization-ID action routes. Each grant binds a fresh consent-request ID, operation, canonical parameters and server-derived source/publication state.
+- Added atomic authorization issuance/consumption/result caching under the existing route lock, same-consent idempotency, changed-fingerprint rejection, 15-minute expiry for unused grants and a bounded in-memory grant registry.
+- Captured the resolved local/GitHub source snapshot and optional full checkpoint record at start approval; revalidated current source/checkpoint state before consumption and passed the frozen snapshot into the worker. The chain validates the authorized checkpoint before memory retrieval and model stages.
+- Bound publish approvals to issue/checkpoint/base revision/workspace hash/latest verification; same-snapshot approvals reuse the current publication result, while changed snapshots replace the per-checkpoint publication record and invalidate stale unused draft-PR approvals.
+- Added deterministic branch identities based on issue, base revision and full snapshot content. Existing branches are reused only after verifying their parent and complete allowlisted source contents. Draft-PR creation now searches for an existing PR with the exact repository, branch, commit SHA and base before POST.
+- Updated the browser to obtain distinct authorizations for start, publish and draft PR; retain a pending consent ID/grant across transport retries; and clear general, paid-Hydrogen, workplace-memory, publish and draft-PR consent controls after use.
+- Added the F-01 route replay/concurrency/snapshot-substitution regression suite and GitHub broker tests for deterministic branch reuse, tampered-branch rejection and exact-commit PR reuse. Offline test results and exact-head CI will be recorded separately; no live Keychain, GitHub write, Docker or billed Gemini verification is claimed here.
+- The initial source implementation is on the PR branch; final self-review, generated-index synchronization and exact-head repository checks remain required before Agent B handoff.
+
 - Added a cross-boundary integration acceptance matrix mapping shared failure classes, security invariants, non-goals and adversarial regression suites; it distinguishes mocked offline CI from opt-in live Docker, Keychain, GitHub and paid Gemini acceptance.
 
 - Removed the duplicated GitHub coding integration section in `docs/DATA_FLOW.md`, retaining one canonical description of the host-side broker, isolated worker boundary, and separate publish/draft-PR approvals.
