@@ -2,7 +2,7 @@
 import os
 import threading
 import unittest
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import patch
 from threading import Thread
 
@@ -73,12 +73,6 @@ class CodingRouteTests(unittest.TestCase):
         AUTHORIZATIONS.clear()
         CONSENT_INDEX.clear()
 
-    @staticmethod
-    def provider_stub():
-        stub = ModuleType("providers")
-        stub.is_paid_coding_only_model = lambda model: model == "gemini-4-hydrogen"
-        return stub
-
     def authorize_start_request(self, *, consent_id="1" * 32, include_memory=False,
                                 paid=False, models=None, budget=0):
         body = StartApprovalRequest(
@@ -90,8 +84,8 @@ class CodingRouteTests(unittest.TestCase):
         with patch("coding_routes.local_request"), \
              patch("coding_routes._start_snapshot", return_value=(
                  dict(self.start_state), self.source_snapshot, None
-             )), \
-             patch.dict("sys.modules", {"providers": self.provider_stub()}):
+             ))
+
             result = authorize_start(SimpleNamespace(), body)
         return StartRequest(
             issue=self.issue, models=body.models, checkpoint_id=body.checkpoint_id,
@@ -107,7 +101,7 @@ class CodingRouteTests(unittest.TestCase):
              patch("coding_routes._start_snapshot", return_value=(
                  dict(self.start_state), self.source_snapshot, None
              )), \
-             patch.dict("sys.modules", {"providers": self.provider_stub()}), context as worker:
+             context as worker:
             result = start(SimpleNamespace(), body)
         return result, worker
 
@@ -228,8 +222,8 @@ class CodingRouteTests(unittest.TestCase):
                 with patch("coding_routes.local_request"), \
                      patch("coding_routes._start_snapshot", return_value=(
                          dict(self.start_state), self.source_snapshot, None
-                     )), \
-                     patch.dict("sys.modules", {"providers": self.provider_stub()}):
+                     ))
+
                     results.append(start(SimpleNamespace(), body))
             except BaseException as exc:
                 failures.append(exc)
@@ -257,8 +251,8 @@ class CodingRouteTests(unittest.TestCase):
         with patch("coding_routes.local_request"), \
              patch("coding_routes._start_snapshot", return_value=(
                  dict(self.start_state), self.source_snapshot, None
-             )), \
-             patch.dict("sys.modules", {"providers": self.provider_stub()}):
+             ))
+
             with self.assertRaises(HTTPException) as raised:
                 authorize_start(SimpleNamespace(), changed)
         self.assertEqual(raised.exception.status_code, 409)
@@ -270,7 +264,6 @@ class CodingRouteTests(unittest.TestCase):
              patch("coding_routes._start_snapshot", return_value=(
                  changed_state, self.source_snapshot, None
              )), \
-             patch.dict("sys.modules", {"providers": self.provider_stub()}), \
              patch("coding_routes.threading.Thread") as worker:
             with self.assertRaises(HTTPException) as raised:
                 start(SimpleNamespace(), body)
@@ -600,8 +593,8 @@ class CodingRouteTests(unittest.TestCase):
                  patch("coding_routes._start_snapshot", return_value=(
                      dict(self.start_state), self.source_snapshot, None
                  )), \
-                 patch("coding_routes.run_worker"), \
-                 patch.dict("sys.modules", {"providers": self.provider_stub()}):
+                 patch("coding_routes.run_worker")
+
                 route_thread.start()
                 self.assertTrue(open_started.wait(2), "PR operation did not begin")
                 starter_thread = Thread(target=start_run, name="start-route-test")
