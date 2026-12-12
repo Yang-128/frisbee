@@ -189,3 +189,46 @@ The common cross-boundary root cause is allowing data or status from one trust z
 This integration does not provide comprehensive DLP or arbitrary-secret detection, structural isolation from prompt injection in retrieved memory, a trusted Docker engine/kernel against compromise, remote or multi-user worker access, automatic patch application, automatic GitHub merging, or a guarantee of provider billing/quota availability. A passing standard test command is evidence about the tested snapshot, not proof of issue completeness or semantic correctness.
 
 The named `tests/test_*.py` suites are deterministic offline regressions; provider, GitHub API, Keychain and workspace behavior is mocked where the test uses test doubles. CI runs the workplace-memory security suite, regenerates and compares all four repository indexes twice, then runs `scripts/check.py` for the full discovered suite and source syntax. The Docker isolation script, live macOS Keychain behavior, real GitHub read/write, and billed Gemini Hydrogen CountTokens/inference remain separate acceptance checks. Do not report those live checks as passed unless they are explicitly run and their exact environment/result are recorded.
+
+
+## F-01 — operation-bound approval and replay acceptance
+
+### Current approval data flow (pre-remediation)
+
+- **Start:** `static/coding.js` sends `approved`, `paid_approved`, `paid_budget_usd`, `include_workplace_memory`, model selections, issue, source mode and optional checkpoint to `POST /api/coding/start`. `coding_routes.start` validates paid-model identity, then creates a new random run ID and worker for every accepted request. The shared `LOCK` prevents simultaneous active runs, but a completed request can be replayed as another run. The paid budget and memory opt-in flow into `run_worker` / `run_chain` only after each new run is created.
+- **Publish:** the publish checkbox sends `approved=true` to `POST /api/coding/github/publish`. The route derives the latest checkpoint verification and calls `publish_snapshot(issue, revision, files)`, then overwrites `PUBLISHED[checkpoint_id]`. The record binds checkpoint, issue, revision, workspace hash and verification, but the approval itself is not bound to those values and a replay can create another random branch.
+- **Draft PR:** a separate checkbox sends `approved=true` to `POST /api/coding/github/pull-request`. The route checks the current `PUBLISHED` record against the checkpoint revision, workspace hash, latest verification and branch, then calls GitHub. These consistency checks and the shared route lock protect the current snapshot, but the approval is reusable and does not carry the branch/commit identity it originally covered. Replacing `PUBLISHED[checkpoint_id]` can therefore change what the same boolean approval would authorize.
+- **Frontend lifecycle:** the general approval checkbox is reset when polling sees a finished run; workplace-memory consent is cleared before the start request; publish and draft-PR checkboxes are cleared in their request handlers' `finally` paths. The paid-approved checkbox is not consistently cleared after a run. These resets improve the UI but do not enforce authorization on the server.
+- **Concurrency and state:** `LOCK` serializes start, publish, draft-PR and related checkpoint operations in one server process. `RUNS` and `PUBLISHED` are in-memory registries. The lock does not by itself make a completed boolean approval single-use or make a remote GitHub side effect idempotent.
+
+### Acceptance criteria
+
+1. Replace reusable approval booleans on consequential action routes with server-issued operation authorizations. An authorization is bound to an operation name, explicit human-consent event, canonical request parameters and the relevant server-derived source identity.
+2. Authorization issuance is idempotent for its consent-request ID: retrying the same consent request and fingerprint returns the same authorization; reusing that consent ID for changed parameters or source state is rejected.
+3. Authorization consumption and operation-result recording are atomic under the shared route lock. Concurrent identical requests using one authorization produce at most one worker, one remote branch creation and one draft PR. Replays return only the original operation result; they never start a new operation.
+4. A start authorization binds issue, ordered provider/model selections, optional checkpoint identity and workspace hash, source-selection mode and resolved source revision/hash, workplace-memory opt-in, Hydrogen paid-use consent and exact USD budget. A stale or modified request cannot consume it. The default Flash-Lite path stays free and unchanged.
+5. Publish authorization binds issue, checkpoint ID, source/base revision, exact workspace snapshot hash and latest server-derived verification. The action re-reads and validates that exact state before publishing. A stale approval for snapshot A cannot publish snapshot B.
+6. Publication is idempotent by immutable snapshot identity. Replaying the same authorization returns the original result; a separate approval for the already-published identical snapshot reuses its branch. A changed snapshot requires fresh publish approval and replaces the current checkpoint publication record, making unused draft-PR authorizations for the prior publication stale.
+7. Draft-PR authorization is separate from publish authorization and binds issue, checkpoint, publication identity, branch, commit, base SHA, workspace version, latest verification and approved PR summary. It cannot authorize a later publication. Replays return the original PR result and do not create another PR.
+8. Preserve the shared route lock, active-run restrictions, checkpoint integrity, exact issue/revision/base/workspace/verification checks, host-side GitHub broker and worker credential/network separation. Preserve PR #161 workplace-memory retrieval/redaction behavior.
+9. Clear the paid-approved checkbox after every start attempt/run completion and reset general, workplace-memory, publish and draft-PR one-time consent controls after their associated action. These are defense-in-depth UX controls only.
+10. Tests and CI must distinguish deterministic mocked verification from live macOS Keychain, GitHub write, Docker and billed Gemini checks. No live acceptance is inferred from an offline test pass.
+
+### Adversarial regression matrix
+
+| ID | Attack / replay sequence | Required result |
+|---|---|---|
+| START-01 | Submit an identical start authorization after its first run has completed. | Return the original run ID/result; no second worker, Hydrogen budget or memory retrieval. |
+| START-02 | Start with `include_workplace_memory=true`, then replay the same authorization. | Return the original run; no second memory retrieval/transfer. |
+| START-03 | Send concurrent identical start requests with one authorization. | Exactly one worker/run is created; all duplicates resolve to the same result. |
+| START-04 | Reuse the consent-request ID with a changed model, budget, memory flag, checkpoint or source fingerprint. | Reject; do not issue a new authorization or start a run. |
+| PUB-01 | Approve and publish snapshot A, update the same checkpoint ID to snapshot B, then replay A's publish request. | Return only A's original result or reject; B is not published. |
+| PUB-02 | Replay a successful publish request for the unchanged snapshot, including a separate same-snapshot approval. | Return/reuse the same branch and commit; do not create another branch. |
+| PUB-03 | Publish B with a fresh approval after A. | Publish B under its own immutable publication identity and replace/invalidate the current A publication for that checkpoint. |
+| PR-01 | Issue a draft-PR approval for publication A, publish B, then submit A's still-unused approval. | Reject as stale (or return only an already-completed PR A result); never open a PR for B. |
+| PR-02 | Replay a successful draft-PR request. | Return the original PR result; do not submit another GitHub PR creation request. |
+| BIND-01 | Substitute issue, checkpoint, revision/base SHA, workspace version, verification, branch or commit. | Preserve existing fail-closed 409/422 checks; no GitHub write occurs. |
+| CONC-01 | Race start against publish/draft-PR and race duplicate publish/draft-PR requests. | Shared lock and atomic authorization consumption serialize effects; active-run protections remain. |
+| UI-01 | Complete or fail a Hydrogen start, memory-enabled start, publish and draft-PR action. | Clear each corresponding one-time consent control; UI state never substitutes for server authorization. |
+
+The regression matrix is implemented primarily in `tests/test_coding_routes.py` and `tests/test_github_coding.py`, with paid-model and memory-chain assertions in their existing focused suites.

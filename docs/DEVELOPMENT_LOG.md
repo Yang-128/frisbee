@@ -1,5 +1,11 @@
 ## 2026-12-12 — Finalize PR #155 integration candidate
 
+## 2026-12-12 — F-01 approval-lifecycle investigation and acceptance criteria
+
+- Mapped the pre-remediation consent flow for coding start (general source-sharing, per-run Hydrogen budget, workplace-memory opt-in), GitHub publish, and separate draft-PR approval; recorded current server route state, shared-lock behavior, checkpoint binding and frontend reset behavior in `docs/CODING_MODE.md`.
+- Defined operation-bound authorization, immutable source/publication fingerprints, atomic consumption, idempotent replay and stale-publication rejection requirements before changing implementation.
+- Added the START-01–START-04, PUB-01–PUB-03, PR-01–PR-02, BIND-01, CONC-01 and UI-01 adversarial acceptance matrix. Implementation and independent verification remain separate.
+
 - Added a cross-boundary integration acceptance matrix mapping shared failure classes, security invariants, non-goals and adversarial regression suites; it distinguishes mocked offline CI from opt-in live Docker, Keychain, GitHub and paid Gemini acceptance.
 
 - Removed the duplicated GitHub coding integration section in `docs/DATA_FLOW.md`, retaining one canonical description of the host-side broker, isolated worker boundary, and separate publish/draft-PR approvals.
