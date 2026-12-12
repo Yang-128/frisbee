@@ -1,6 +1,8 @@
 """Trusted GitHub broker for the local coding workflow."""
 import base64
 import binascii
+import hashlib
+import json
 import re
 import uuid
 from urllib.parse import quote
@@ -43,7 +45,7 @@ class GitHubAPI:
     def __exit__(self, *_):
         self.close()
 
-    def request(self, method, path, payload=None, *, limit=8_000_000):
+    def request(self, method, path, payload=None, *, limit=8_000_000, not_found_ok=False):
         prefix = "/repos/" + REPOSITORY
         if (not isinstance(path, str) or not (path == prefix or path.startswith(prefix + "/"))
                 or path.startswith("//") or "://" in path or "\r" in path or "\n" in path):
@@ -59,6 +61,8 @@ class GitHubAPI:
                         raise CodingError("GitHub API rate limit reached. Try again after its reset.")
                     raise CodingError("GitHub denied this operation. Check repository permissions.")
                 if status == 404:
+                    if not_found_ok:
+                        return None
                     raise CodingError("GitHub resource not found or not accessible to this token.")
                 if status == 409:
                     raise CodingError("GitHub rejected the operation because repository state changed.")
@@ -96,6 +100,21 @@ class GitHubAPI:
         if not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", branch):
             raise CodingError("Invalid GitHub branch name.")
         value = self.request("GET", f"/repos/{REPOSITORY}/git/ref/heads/{quote(branch, safe='')}", limit=100_000)
+        sha = (value.get("object") or {}).get("sha")
+        if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", sha):
+            raise CodingError("GitHub returned an invalid branch revision.")
+        return sha
+
+    def ref_optional(self, branch):
+        """Return a branch SHA, or None only when GitHub confirms that the ref is absent."""
+        if not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", branch):
+            raise CodingError("Invalid GitHub branch name.")
+        value = self.request(
+            "GET", f"/repos/{REPOSITORY}/git/ref/heads/{quote(branch, safe='')}",
+            limit=100_000, not_found_ok=True,
+        )
+        if value is None:
+            return None
         sha = (value.get("object") or {}).get("sha")
         if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", sha):
             raise CodingError("GitHub returned an invalid branch revision.")
