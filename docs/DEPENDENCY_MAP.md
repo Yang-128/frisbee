@@ -74,6 +74,7 @@
 
 - `coding_agent`
 - `coding_checkpoints`
+- `external_development`
 - `gemini_hydrogen`
 - `github_coding`
 - `providers`
