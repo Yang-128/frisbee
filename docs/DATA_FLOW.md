@@ -101,29 +101,6 @@ Configured scopes include Calendar events, Google Tasks access (including approv
    explicit approval. Neither operation merges a pull request; automatic merging
    is not enabled.
 
-
-## GitHub coding integration
-
-1. The local coding UI can connect an optional fine-grained token scoped to
-   `Yang-128/my-ai-agent`.
-2. `coding_routes.py` validates the local request and delegates connection to
-   the trusted host-side GitHub broker.
-3. The broker verifies repository access and stores the token in macOS Keychain.
-   Authenticated requests use the fixed GitHub API host; issue reads retain a
-   public-read fallback when no token is connected.
-4. When authenticated remote source retrieval is selected, `github_coding.py`
-   reads allowlisted files from one exact commit SHA and verifies the resulting
-   source snapshot. Otherwise coding mode can use its local committed Git-object
-   source fallback.
-5. Only the selected source snapshot and explicitly opted-in, redacted workplace
-   memory are supplied as context to the coding workflow.
-6. The isolated worker receives no GitHub token, no host credential store, and no
-   external network access.
-7. Publishing a reviewed checkpoint to a new issue branch requires explicit
-   approval. Opening a draft pull request from that branch requires a separate
-   explicit approval. Neither operation merges a pull request; automatic merging
-   is not enabled.
-
 ## Persistence
 
 - Conversations, messages and usage: `storage.py`; per-message project association is stored in messages.project_key and never inferred from titles or message text.

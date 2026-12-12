@@ -1,5 +1,7 @@
 ## 2026-12-12 — Finalize PR #155 integration candidate
 
+- Removed the duplicated GitHub coding integration section in `docs/DATA_FLOW.md`, retaining one canonical description of the host-side broker, isolated worker boundary, and separate publish/draft-PR approvals.
+
 - Mapped GitHub credential-persistence failures to a fixed, non-echoing coding error after successful remote token verification. Added an offline regression proving the submitted token is absent from the surfaced error and suppressed exception context.
 - Synchronized this candidate with `main` at `fa1d8f1d89ab0393955f46f8d9467e9c82b1c74d` using a two-parent merge commit; the existing feature-branch commits are preserved without rebasing or force-updating history. Carried forward the latest main README and Feature Guide and incorporated its two December 12 development-log entries while retaining PR #155 and PR #161 history.
 - Verified before synchronization that `workplace_memory.py` and `tests/test_workplace_memory_security.py` are byte-identical to current `main`; the already-integrated PR #161 memory implementation was not duplicated or changed.
