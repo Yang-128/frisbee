@@ -312,6 +312,8 @@ def publish_snapshot(issue, revision, after):
         raise CodingError("Connect GitHub before publishing.")
     if type(issue) is not int or not 1 <= issue <= 1_000_000:
         raise CodingError("Invalid issue number.")
+    if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40,64}", revision):
+        raise CodingError("Invalid GitHub source revision.")
     after = verified_snapshot(after)
     raw_snapshot = json.dumps(
         [[path, after[path]] for path in sorted(after)],
@@ -442,16 +444,25 @@ def open_pull_request(issue, publication, summary=""):
         if not isinstance(existing, list):
             raise CodingError("GitHub returned an invalid pull-request lookup response.")
         for item in existing:
+            if not isinstance(item, dict):
+                continue
             head = item.get("head") or {}
             base = item.get("base") or {}
+            if not isinstance(head, dict) or not isinstance(base, dict):
+                continue
             head_repo = head.get("repo") or {}
+            repository_name = head_repo.get("full_name") if isinstance(head_repo, dict) else None
             if (head.get("ref") == publication["branch"]
                     and head.get("sha") == publication["commit_sha"]
-                    and head_repo.get("full_name", "").casefold() == REPOSITORY.casefold()
+                    and isinstance(repository_name, str)
+                    and repository_name.casefold() == REPOSITORY.casefold()
                     and base.get("ref") == repo["default_branch"]
                     and type(item.get("number")) is int):
-                return {"number": item["number"], "url": item.get("html_url", ""),
-                        "state": item.get("state", ""), "draft": bool(item.get("draft"))}
+                url = item.get("html_url")
+                state = item.get("state")
+                return {"number": item["number"], "url": url if isinstance(url, str) else "",
+                        "state": state if isinstance(state, str) else "",
+                        "draft": bool(item.get("draft"))}
 
         issue_data = api.issue(issue)
         verification_text = {

@@ -151,9 +151,10 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             raise CodingError("Checkpoint issue or base commit does not match this checkout.")
         current = record["files"]
         history = record["history"]
-        if (authorized_checkpoint_version is not None
-                and snapshot_version(current) != authorized_checkpoint_version):
-            raise CodingError("The authorized checkpoint snapshot changed before worker initialization.")
+        if authorized_checkpoint_version is not None:
+            from external_development import snapshot_version
+            if snapshot_version(current) != authorized_checkpoint_version:
+                raise CodingError("The authorized checkpoint snapshot changed before worker initialization.")
     additional_context = ""
     if include_workplace_memory:
         issue = fetch_issue(number)

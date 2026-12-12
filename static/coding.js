@@ -55,7 +55,7 @@ function resetOnRejectedAuthorization(error) {
   // Preserve a grant after transport failure or an active-run lock response so
   // retrying the same human-approved request remains idempotent.
   return Number.isInteger(error?.status) &&
-    !(error.status === 409 && /active coding run|active API coding run|active run|Wait for the active|Stop the active/i.test(error.message));
+    !(error.status === 409 && /active coding run|coding run is already active|active API coding run|active run|Wait for the active|Stop the active/i.test(error.message));
 }
 function selectedModels() {
   return ["model-1", "model-2", "model-3"].map(id => byId(id).value)
@@ -138,6 +138,8 @@ byId("delete-checkpoint").addEventListener("click", async () => {
 });
 for (const id of ["model-1", "model-2", "model-3"]) byId(id).addEventListener("change", () => {
   byId("approved").checked = false;
+  byId("paid-approved").checked = false;
+  pendingStartAuthorization = null;
 });
 async function refreshGitHubStatus() {
   try {
