@@ -285,6 +285,7 @@
 
 ### `tests/test_coding_routes.py`
 
+- `coding_checkpoints`
 - `coding_routes`
 - `external_development`
 - `terminal_runner`
