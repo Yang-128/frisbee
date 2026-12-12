@@ -306,13 +306,22 @@ def list_branches():
 
 
 def publish_snapshot(issue, revision, after):
-    """Publish a reviewed snapshot as one commit on a new issue-specific branch."""
+    """Publish one immutable snapshot to its deterministic issue branch, reusing it on replay."""
     token = _saved_token()
     if not token:
         raise CodingError("Connect GitHub before publishing.")
     if type(issue) is not int or not 1 <= issue <= 1_000_000:
         raise CodingError("Invalid issue number.")
     after = verified_snapshot(after)
+    raw_snapshot = json.dumps(
+        [[path, after[path]] for path in sorted(after)],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
+    snapshot_digest = hashlib.sha256(
+        revision.encode("ascii") + b"\n" + raw_snapshot
+    ).hexdigest()
+    branch = f"agent/issue-{issue}-{snapshot_digest[:16]}"
+
     with GitHubAPI(token) as api:
         repo = api.repository()
         if api.ref(repo["default_branch"]) != revision:
@@ -331,6 +340,25 @@ def publish_snapshot(issue, revision, after):
         changed = sorted(path for path in original.keys() | after.keys() if original.get(path) != after.get(path))
         if not changed or len(changed) > 40:
             raise CodingError("There are no changes to publish or too many changed files.")
+
+        def reuse_existing(existing_sha):
+            existing_commit = api.commit(existing_sha)
+            parents = existing_commit.get("parents")
+            if (existing_commit.get("sha") != existing_sha or not isinstance(parents, list)
+                    or len(parents) != 1 or not isinstance(parents[0], dict)
+                    or parents[0].get("sha") != revision):
+                raise CodingError("The deterministic publication branch exists but is not based on the approved source revision.")
+            existing_revision, existing_files = remote_source(existing_sha, api=api)
+            if existing_revision != existing_sha or existing_files != after:
+                raise CodingError("The deterministic publication branch exists with different snapshot contents.")
+            return {"branch": branch, "commit_sha": existing_sha, "base_sha": revision,
+                    "changed_paths": changed, "url": f"https://github.com/{REPOSITORY}/tree/{branch}",
+                    "default_branch": repo["default_branch"]}
+
+        existing_sha = api.ref_optional(branch)
+        if existing_sha:
+            return reuse_existing(existing_sha)
+
         tree = []
         for path in changed:
             if path not in after:
@@ -355,17 +383,25 @@ def publish_snapshot(issue, revision, after):
         commit_sha = new_commit.get("sha")
         if not isinstance(commit_sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", commit_sha):
             raise CodingError("GitHub did not create a valid commit.")
-        branch = f"agent/issue-{issue}-{uuid.uuid4().hex[:8]}"
-        api.request("POST", f"/repos/{REPOSITORY}/git/refs", {
-            "ref": "refs/heads/" + branch, "sha": commit_sha,
-        }, limit=100_000)
+        try:
+            api.request("POST", f"/repos/{REPOSITORY}/git/refs", {
+                "ref": "refs/heads/" + branch, "sha": commit_sha,
+            }, limit=100_000)
+        except CodingError:
+            # A second publisher outside this local listener may have created
+            # the deterministic ref between lookup and POST. Reuse only if its
+            # complete source snapshot and first parent match this authorization.
+            existing_sha = api.ref_optional(branch)
+            if not existing_sha:
+                raise
+            return reuse_existing(existing_sha)
         return {"branch": branch, "commit_sha": commit_sha, "base_sha": revision,
                 "changed_paths": changed, "url": f"https://github.com/{REPOSITORY}/tree/{branch}",
                 "default_branch": repo["default_branch"]}
 
 
 def open_pull_request(issue, publication, summary=""):
-    """Open a draft PR only from a previously published branch after separate approval."""
+    """Open/reuse a draft PR only from the exact, separately approved publication."""
     token = _saved_token()
     if not token:
         raise CodingError("Connect GitHub before opening a pull request.")
@@ -373,7 +409,7 @@ def open_pull_request(issue, publication, summary=""):
         raise CodingError("Invalid issue number.")
     if (not isinstance(publication, dict)
             or publication.get("issue") != issue
-            or not re.fullmatch(rf"agent/issue-{issue}-[a-f0-9]{{8}}", str(publication.get("branch", "")))
+            or not re.fullmatch(rf"agent/issue-{issue}-[a-f0-9]{{8,16}}", str(publication.get("branch", "")))
             or not re.fullmatch(r"[a-f0-9]{40,64}", str(publication.get("commit_sha", "")))
             or not re.fullmatch(r"[a-f0-9]{40,64}", str(publication.get("base_sha", "")))):
         raise CodingError("No valid approved GitHub publication is attached to this checkpoint.")
@@ -392,6 +428,31 @@ def open_pull_request(issue, publication, summary=""):
                 or not isinstance(parents[0], dict)
                 or parents[0].get("sha") != publication["base_sha"]):
             raise CodingError("The published commit is not based on this checkpoint's recorded source revision.")
+
+        # Query GitHub before creation so a lost response or process restart
+        # cannot turn a replay into a second PR for the same branch and commit.
+        owner, _name = REPOSITORY.split("/", 1)
+        head_filter = quote(f"{owner}:{publication['branch']}", safe="")
+        base_filter = quote(repo["default_branch"], safe="")
+        existing = api.request(
+            "GET",
+            f"/repos/{REPOSITORY}/pulls?state=all&head={head_filter}&base={base_filter}&per_page=100",
+            limit=1_000_000,
+        )
+        if not isinstance(existing, list):
+            raise CodingError("GitHub returned an invalid pull-request lookup response.")
+        for item in existing:
+            head = item.get("head") or {}
+            base = item.get("base") or {}
+            head_repo = head.get("repo") or {}
+            if (head.get("ref") == publication["branch"]
+                    and head.get("sha") == publication["commit_sha"]
+                    and head_repo.get("full_name", "").casefold() == REPOSITORY.casefold()
+                    and base.get("ref") == repo["default_branch"]
+                    and type(item.get("number")) is int):
+                return {"number": item["number"], "url": item.get("html_url", ""),
+                        "state": item.get("state", ""), "draft": bool(item.get("draft"))}
+
         issue_data = api.issue(issue)
         verification_text = {
             "passed": "- Standard checks: PASSED (exit code 0 recorded for this checkpoint snapshot).",
