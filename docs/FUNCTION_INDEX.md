@@ -396,7 +396,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 292 | function | `read_pull_request` |
 | 300 | function | `list_branches` |
 | 308 | function | `publish_snapshot` |
-| 405 | function | `open_pull_request` |
+| 436 | function | `open_pull_request` |
 
 ### `gmail_approval.py`
 
@@ -1187,32 +1187,32 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 120 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot` |
 | 123 | class | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI` |
 | 124 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__init__` |
-| 149 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__enter__` |
-| 152 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__exit__` |
-| 155 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.repository` |
-| 158 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.ref` |
-| 161 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.ref_optional` |
-| 164 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.commit` |
-| 167 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.tree` |
-| 170 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.blob` |
-| 173 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.request` |
-| 222 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents` |
-| 225 | class | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI` |
-| 226 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__init__` |
-| 250 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__enter__` |
-| 253 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__exit__` |
-| 256 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.repository` |
-| 259 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.ref` |
-| 262 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.ref_optional` |
-| 265 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.commit` |
-| 268 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.tree` |
-| 271 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.blob` |
-| 274 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.request` |
-| 320 | function | `GitHubBrokerTests.test_draft_pr_reuses_existing_pull_request_for_exact_branch_and_commit` |
-| 338 | function | `GitHubBrokerTests.test_draft_pr_does_not_reuse_existing_entry_with_different_commit` |
-| 355 | function | `GitHubBrokerTests.test_draft_pr_rejects_issue_branch_and_commit_parent_mismatch` |
-| 390 | function | `GitHubBrokerTests.test_draft_pr_rejects_inconsistent_publication_verification_metadata` |
-| 400 | function | `GitHubBrokerTests.test_connect_github_maps_keychain_save_failure_to_fixed_error` |
+| 150 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__enter__` |
+| 153 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__exit__` |
+| 156 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.repository` |
+| 159 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.ref` |
+| 162 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.ref_optional` |
+| 165 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.commit` |
+| 168 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.tree` |
+| 171 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.blob` |
+| 174 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.request` |
+| 223 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents` |
+| 226 | class | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI` |
+| 227 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__init__` |
+| 252 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__enter__` |
+| 255 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__exit__` |
+| 258 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.repository` |
+| 261 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.ref` |
+| 264 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.ref_optional` |
+| 267 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.commit` |
+| 270 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.tree` |
+| 273 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.blob` |
+| 276 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.request` |
+| 339 | function | `GitHubBrokerTests.test_draft_pr_reuses_existing_pull_request_for_exact_branch_and_commit` |
+| 357 | function | `GitHubBrokerTests.test_draft_pr_does_not_reuse_existing_entry_with_different_commit` |
+| 374 | function | `GitHubBrokerTests.test_draft_pr_rejects_issue_branch_and_commit_parent_mismatch` |
+| 409 | function | `GitHubBrokerTests.test_draft_pr_rejects_inconsistent_publication_verification_metadata` |
+| 419 | function | `GitHubBrokerTests.test_connect_github_maps_keychain_save_failure_to_fixed_error` |
 
 ### `tests/test_github_credential_validation.py`
 
