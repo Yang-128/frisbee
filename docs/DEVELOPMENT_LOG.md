@@ -1,3 +1,13 @@
+## 2026-12-12 — Complete README feature and navigation review
+
+- Moved the orphaned Calculations description into the main feature inventory and the Files/tools documentation, then removed the detached paragraph after the Contributing section so Contributing is again the actual final README section.
+- Documented the implemented calculation scope from `calculations.py` and its MCP exposure: decimal sum, average, division, percentage, grouped totals, and supported length, mass, and time conversions. Clarified the 28-digit Decimal arithmetic context.
+- Added the generated Feature Code Map to the README's developer-documentation links, matching the canonical `docs/README.md` index.
+- Corrected the default-model ranking description from "project recommendations" to "provider-specific model preferences", matching `providers.rank_models()`.
+- Rechecked the free-provider card ranking description against `provider_ranking.py`: model capabilities contribute 60%, daily allowance 40%, with the daily allowance score diminishing logarithmically up to 1,000 requests/day. Existing wording remains accurate.
+- Added the calculation implementation location to `docs/FEATURE_GUIDE.md`.
+- Documentation-only changes. No application code or generated indexes changed; automated tests and local macOS/browser acceptance were not run for this documentation review.
+
 ## 2026-12-12 — Refocus README on intent-first product direction
 
 - Reworked the README's product narrative around the full intended assistant workflow: understand the user's goal, clarify only material ambiguity, define the task, choose suitable AI capabilities, act with appropriate approval boundaries, and communicate progress and outcomes.
