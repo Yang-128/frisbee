@@ -278,8 +278,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 643 | function | `delete_checkpoint` |
 | 656 | function | `authorize_start` |
 | 679 | function | `start` |
-| 726 | function | `get_run` |
-| 736 | function | `stop_run` |
+| 732 | function | `get_run` |
+| 742 | function | `stop_run` |
 
 ### `coding_sandbox/policy.py`
 
@@ -1065,39 +1065,40 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 216 | function | `CodingRouteTests.test_concurrent_duplicate_start_requests_create_one_run.worker` |
 | 220 | function | `CodingRouteTests.test_concurrent_duplicate_start_requests_create_one_run.invoke` |
 | 246 | function | `CodingRouteTests.test_same_start_consent_id_cannot_be_rebound_to_changed_parameters` |
-| 261 | function | `CodingRouteTests.test_start_rejects_changed_source_or_checkpoint_state_before_worker` |
-| 274 | function | `CodingRouteTests.test_publish_requires_a_separate_human_consent_event` |
-| 285 | function | `CodingRouteTests.test_publication_records_verification_from_latest_checkpoint_event` |
-| 295 | function | `CodingRouteTests.test_publication_records_failed_checks_without_blocking_explicit_publish` |
-| 302 | function | `CodingRouteTests.test_missing_malformed_and_boolean_check_metadata_are_unavailable` |
-| 318 | function | `CodingRouteTests.test_negative_subprocess_signal_return_code_is_a_failed_check` |
-| 324 | function | `CodingRouteTests.test_newer_snapshot_without_checks_does_not_reuse_older_pass` |
-| 333 | function | `CodingRouteTests.test_replaying_successful_publish_returns_original_result_without_new_branch` |
-| 341 | function | `CodingRouteTests.test_new_approval_for_same_published_snapshot_reuses_existing_branch` |
-| 353 | function | `CodingRouteTests.test_replay_of_snapshot_A_after_checkpoint_changes_does_not_publish_B` |
-| 387 | function | `CodingRouteTests.test_publish_reapproval_for_new_snapshot_replaces_current_publication` |
-| 404 | function | `CodingRouteTests.test_publish_rejects_changed_checkpoint_before_external_write` |
-| 415 | function | `CodingRouteTests.test_publish_rejects_issue_checkpoint_and_authorization_substitution` |
-| 431 | function | `CodingRouteTests.test_publish_rejects_base_sha_substitution_before_external_write` |
-| 442 | function | `CodingRouteTests.test_browser_supplied_verification_is_ignored_for_publish_authorization` |
-| 458 | function | `CodingRouteTests.test_draft_pr_requires_a_distinct_explicit_approval` |
-| 471 | function | `CodingRouteTests.test_draft_pr_uses_server_publication_and_separate_authorization` |
-| 481 | function | `CodingRouteTests.test_draft_pr_replay_returns_original_result_without_opening_another_pr` |
-| 490 | function | `CodingRouteTests.test_fresh_draft_pr_approval_for_same_publication_reuses_existing_pr` |
-| 500 | function | `CodingRouteTests.test_old_draft_pr_approval_cannot_authorize_replacement_publication` |
-| 520 | function | `CodingRouteTests.test_draft_pr_rejects_active_run_before_checkpoint_or_github_access` |
-| 533 | function | `CodingRouteTests.test_draft_pr_rejects_checkpoint_snapshot_changed_after_publication` |
-| 545 | function | `CodingRouteTests.test_draft_pr_rejects_base_sha_substitution` |
-| 557 | function | `CodingRouteTests.test_draft_pr_rejects_server_verification_substitution` |
-| 569 | function | `CodingRouteTests.test_draft_pr_rejects_publication_branch_for_another_issue` |
-| 584 | function | `CodingRouteTests.test_draft_pr_rejects_issue_checkpoint_or_summary_substitution` |
-| 603 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes` |
-| 613 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.blocking_open` |
-| 619 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.create_pr` |
-| 622 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.start_run` |
-| 663 | function | `CodingRouteTests.test_draft_pr_api_returns_409_for_active_run` |
-| 687 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id` |
-| 693 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id.cancel_after_checkpoint` |
+| 261 | function | `CodingRouteTests.test_start_reports_local_fallback_when_github_source_is_unavailable` |
+| 269 | function | `CodingRouteTests.test_start_rejects_changed_source_or_checkpoint_state_before_worker` |
+| 282 | function | `CodingRouteTests.test_publish_requires_a_separate_human_consent_event` |
+| 293 | function | `CodingRouteTests.test_publication_records_verification_from_latest_checkpoint_event` |
+| 303 | function | `CodingRouteTests.test_publication_records_failed_checks_without_blocking_explicit_publish` |
+| 310 | function | `CodingRouteTests.test_missing_malformed_and_boolean_check_metadata_are_unavailable` |
+| 326 | function | `CodingRouteTests.test_negative_subprocess_signal_return_code_is_a_failed_check` |
+| 332 | function | `CodingRouteTests.test_newer_snapshot_without_checks_does_not_reuse_older_pass` |
+| 341 | function | `CodingRouteTests.test_replaying_successful_publish_returns_original_result_without_new_branch` |
+| 349 | function | `CodingRouteTests.test_new_approval_for_same_published_snapshot_reuses_existing_branch` |
+| 361 | function | `CodingRouteTests.test_replay_of_snapshot_A_after_checkpoint_changes_does_not_publish_B` |
+| 395 | function | `CodingRouteTests.test_publish_reapproval_for_new_snapshot_replaces_current_publication` |
+| 412 | function | `CodingRouteTests.test_publish_rejects_changed_checkpoint_before_external_write` |
+| 423 | function | `CodingRouteTests.test_publish_rejects_issue_checkpoint_and_authorization_substitution` |
+| 439 | function | `CodingRouteTests.test_publish_rejects_base_sha_substitution_before_external_write` |
+| 450 | function | `CodingRouteTests.test_browser_supplied_verification_is_ignored_for_publish_authorization` |
+| 466 | function | `CodingRouteTests.test_draft_pr_requires_a_distinct_explicit_approval` |
+| 479 | function | `CodingRouteTests.test_draft_pr_uses_server_publication_and_separate_authorization` |
+| 489 | function | `CodingRouteTests.test_draft_pr_replay_returns_original_result_without_opening_another_pr` |
+| 498 | function | `CodingRouteTests.test_fresh_draft_pr_approval_for_same_publication_reuses_existing_pr` |
+| 508 | function | `CodingRouteTests.test_old_draft_pr_approval_cannot_authorize_replacement_publication` |
+| 528 | function | `CodingRouteTests.test_draft_pr_rejects_active_run_before_checkpoint_or_github_access` |
+| 541 | function | `CodingRouteTests.test_draft_pr_rejects_checkpoint_snapshot_changed_after_publication` |
+| 553 | function | `CodingRouteTests.test_draft_pr_rejects_base_sha_substitution` |
+| 565 | function | `CodingRouteTests.test_draft_pr_rejects_server_verification_substitution` |
+| 577 | function | `CodingRouteTests.test_draft_pr_rejects_publication_branch_for_another_issue` |
+| 592 | function | `CodingRouteTests.test_draft_pr_rejects_issue_checkpoint_or_summary_substitution` |
+| 611 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes` |
+| 621 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.blocking_open` |
+| 627 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.create_pr` |
+| 630 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.start_run` |
+| 671 | function | `CodingRouteTests.test_draft_pr_api_returns_409_for_active_run` |
+| 695 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id` |
+| 701 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id.cancel_after_checkpoint` |
 
 ### `tests/test_document_generation.py`
 
