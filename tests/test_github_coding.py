@@ -66,6 +66,8 @@ class GitHubBrokerTests(unittest.TestCase):
             self.commit_sha = commit
             self.parent = parent or base
             self.pr_payload = None
+            self.existing_prs = []
+            self.requests = []
 
         def __enter__(self):
             return self
@@ -87,6 +89,9 @@ class GitHubBrokerTests(unittest.TestCase):
             return {"number": number, "title": "Fixture issue"}
 
         def request(self, method, path, payload=None, **kwargs):
+            self.requests.append((method, path, payload))
+            if method == "GET":
+                return self.existing_prs
             self.pr_payload = payload
             return {"number": 9, "html_url": "https://github.com/Yang-128/my-ai-agent/pull/9",
                     "state": "open", "draft": True}
@@ -111,6 +116,41 @@ class GitHubBrokerTests(unittest.TestCase):
                 self.assertIn("CI must be rerun and the pull request reviewed before merging.", body)
                 self.assertNotIn("Standard checks passed in the isolated workflow", body)
                 self.assertTrue(api.pr_payload["draft"])
+
+    def test_draft_pr_reuses_existing_pull_request_for_exact_branch_and_commit(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.existing_prs = [{
+            "number": 27, "html_url": "https://github.com/Yang-128/my-ai-agent/pull/27",
+            "state": "open", "draft": True,
+            "head": {"ref": publication["branch"], "sha": publication["commit_sha"],
+                     "repo": {"full_name": github_coding.REPOSITORY}},
+            "base": {"ref": "main"},
+        }]
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            result = github_coding.open_pull_request(123, publication, "Approved summary")
+        self.assertEqual(result["number"], 27)
+        self.assertEqual(result["url"], api.existing_prs[0]["html_url"])
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+
+    def test_draft_pr_does_not_reuse_existing_entry_with_different_commit(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.existing_prs = [{
+            "number": 27, "html_url": "https://github.com/Yang-128/my-ai-agent/pull/27",
+            "state": "open", "draft": True,
+            "head": {"ref": publication["branch"], "sha": "f" * 40,
+                     "repo": {"full_name": github_coding.REPOSITORY}},
+            "base": {"ref": "main"},
+        }]
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            result = github_coding.open_pull_request(123, publication, "Approved summary")
+        self.assertEqual(result["number"], 9)
+        self.assertIsNotNone(api.pr_payload)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET", "POST"])
 
     def test_draft_pr_rejects_issue_branch_and_commit_parent_mismatch(self):
         publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
