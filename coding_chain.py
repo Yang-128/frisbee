@@ -123,9 +123,10 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
         raise CodingError("Gemini 4 Hydrogen is available only through the dedicated Gemini paid coding route.")
     hydrogen_selected = bool(hydrogen_selections)
     if source is None:
-        source = remote_source if use_github_source and github_connected() else committed_source
-    if source is None and use_github_source and not github_connected():
-        emit("status", {"message": "GitHub is not connected; using the local committed source snapshot."})
+        connected_github = use_github_source and github_connected()
+        if use_github_source and not connected_github:
+            emit("status", {"message": "GitHub is not connected; using the local committed source snapshot."})
+        source = remote_source if connected_github else committed_source
     hydrogen_budget = None
     if hydrogen_selected:
         if not paid_approved or not 0.01 <= float(paid_budget_usd) <= 25:

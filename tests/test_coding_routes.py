@@ -75,10 +75,10 @@ class CodingRouteTests(unittest.TestCase):
         CONSENT_INDEX.clear()
 
     def authorize_start_request(self, *, consent_id="1" * 32, include_memory=False,
-                                paid=False, models=None, budget=0):
+                                paid=False, models=None, budget=0, use_github_source=False):
         body = StartApprovalRequest(
             issue=self.issue, approved=True, consent_id=consent_id,
-            models=models or [], checkpoint_id=None, use_github_source=False,
+            models=models or [], checkpoint_id=None, use_github_source=use_github_source,
             include_workplace_memory=include_memory, paid_approved=paid,
             paid_budget_usd=budget,
         )
@@ -257,6 +257,14 @@ class CodingRouteTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as raised:
                 authorize_start(SimpleNamespace(), changed)
         self.assertEqual(raised.exception.status_code, 409)
+
+    def test_start_reports_local_fallback_when_github_source_is_unavailable(self):
+        body = self.authorize_start_request(use_github_source=True)
+        result, worker = self.start_action(body)
+        events = RUNS[result["run_id"]]["events"]
+        self.assertEqual(events[0]["kind"], "status")
+        self.assertIn("GitHub is not connected", events[0]["data"]["message"])
+        worker.assert_called_once()
 
     def test_start_rejects_changed_source_or_checkpoint_state_before_worker(self):
         body = self.authorize_start_request()

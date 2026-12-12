@@ -697,8 +697,14 @@ def start(request: Request, body: StartRequest):
             raise HTTPException(409, detail)
         _claim_authorization(authorization)
         run_id = uuid.uuid4().hex
+        initial_events = []
+        if body.use_github_source and state["source_kind"] != "github":
+            initial_events.append({
+                "kind": "status",
+                "data": {"message": "GitHub is not connected; using the local committed source snapshot."},
+            })
         RUNS[run_id] = {
-            "status": "running", "issue": body.issue, "events": [],
+            "status": "running", "issue": body.issue, "events": initial_events,
             "stop": threading.Event(), "result": None,
         }
         data = authorization["data"]
