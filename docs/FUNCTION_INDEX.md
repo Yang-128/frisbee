@@ -1135,7 +1135,6 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 94 | function | `GitHubBrokerTests.test_draft_pr_body_reports_each_recorded_verification_state` |
 | 115 | function | `GitHubBrokerTests.test_draft_pr_rejects_issue_branch_and_commit_parent_mismatch` |
 | 150 | function | `GitHubBrokerTests.test_draft_pr_rejects_inconsistent_publication_verification_metadata` |
-
 | 160 | function | `GitHubBrokerTests.test_connect_github_maps_keychain_save_failure_to_fixed_error` |
 
 ### `tests/test_github_credential_validation.py`
