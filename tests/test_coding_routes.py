@@ -17,6 +17,7 @@ from coding_routes import (
     github_create_pr, github_publish, router, run_worker, start,
 )
 from coding_routes import _publish_state_fingerprint
+from coding_checkpoints import latest_verification
 from external_development import snapshot_version
 from terminal_runner import CodingCancelled
 
@@ -84,7 +85,7 @@ class CodingRouteTests(unittest.TestCase):
         with patch("coding_routes.local_request"), \
              patch("coding_routes._start_snapshot", return_value=(
                  dict(self.start_state), self.source_snapshot, None
-             ))
+             )):
 
             result = authorize_start(SimpleNamespace(), body)
         return StartRequest(
@@ -222,7 +223,7 @@ class CodingRouteTests(unittest.TestCase):
                 with patch("coding_routes.local_request"), \
                      patch("coding_routes._start_snapshot", return_value=(
                          dict(self.start_state), self.source_snapshot, None
-                     ))
+                     )):
 
                     results.append(start(SimpleNamespace(), body))
             except BaseException as exc:
@@ -251,7 +252,7 @@ class CodingRouteTests(unittest.TestCase):
         with patch("coding_routes.local_request"), \
              patch("coding_routes._start_snapshot", return_value=(
                  dict(self.start_state), self.source_snapshot, None
-             ))
+             )):
 
             with self.assertRaises(HTTPException) as raised:
                 authorize_start(SimpleNamespace(), changed)
@@ -411,17 +412,48 @@ class CodingRouteTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 409)
         publish.assert_not_called()
 
-    def test_publish_rejects_issue_and_authorization_substitution(self):
+    def test_publish_rejects_issue_checkpoint_and_authorization_substitution(self):
         body = self.authorize_publish()
-        wrong_issue = PublishRequest(
-            issue=self.issue + 1, checkpoint_id=self.checkpoint_id,
-            authorization_id=body.authorization_id,
-        )
-        with patch("coding_routes.local_request"), patch("coding_routes.publish_snapshot") as publish:
+        substitutions = [
+            PublishRequest(issue=self.issue + 1, checkpoint_id=self.checkpoint_id,
+                           authorization_id=body.authorization_id),
+            PublishRequest(issue=self.issue, checkpoint_id="d" * 32,
+                           authorization_id=body.authorization_id),
+        ]
+        for changed in substitutions:
+            with self.subTest(body=changed), patch("coding_routes.local_request"), \
+                 patch("coding_routes.publish_snapshot") as publish:
+                with self.assertRaises(HTTPException) as raised:
+                    github_publish(SimpleNamespace(), changed)
+                self.assertEqual(raised.exception.status_code, 409)
+                publish.assert_not_called()
+
+    def test_publish_rejects_base_sha_substitution_before_external_write(self):
+        body = self.authorize_publish()
+        changed = {**self.record, "revision": "d" * 40}
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=changed), \
+             patch("coding_routes.publish_snapshot") as publish:
             with self.assertRaises(HTTPException) as raised:
-                github_publish(SimpleNamespace(), wrong_issue)
+                github_publish(SimpleNamespace(), body)
         self.assertEqual(raised.exception.status_code, 409)
         publish.assert_not_called()
+
+    def test_browser_supplied_verification_is_ignored_for_publish_authorization(self):
+        record = {**self.record, "history": [{"checks": {"exit_code": 1}}]}
+        body = PublishApprovalRequest.model_validate({
+            "issue": self.issue, "checkpoint_id": self.checkpoint_id,
+            "approved": True, "consent_id": "e" * 32,
+            "verification": {"status": "passed", "exit_code": 0},
+        })
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=record):
+            result = authorize_github_publish(SimpleNamespace(), body)
+        authorization = AUTHORIZATIONS[result["authorization_id"]]
+        self.assertEqual(authorization["state_fingerprint"],
+                         _publish_state_fingerprint(self.issue, self.checkpoint_id, record))
+        self.assertEqual(latest_verification(record["history"]), {"status": "failed", "exit_code": 1})
+
 
     def test_draft_pr_requires_a_distinct_explicit_approval(self):
         publication = self.server_publication()
@@ -502,6 +534,18 @@ class CodingRouteTests(unittest.TestCase):
         publication = self.server_publication()
         body = self.authorize_pr(publication=publication)
         changed = {**self.record, "files": {**self.files, "chat.py": "answer = False\n"}}
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=changed), \
+             patch("coding_routes.open_pull_request") as open_pr:
+            with self.assertRaises(HTTPException) as raised:
+                github_create_pr(SimpleNamespace(), body)
+        self.assertEqual(raised.exception.status_code, 409)
+        open_pr.assert_not_called()
+
+    def test_draft_pr_rejects_base_sha_substitution(self):
+        publication = self.server_publication()
+        body = self.authorize_pr(publication=publication)
+        changed = {**self.record, "revision": "d" * 40}
         with patch("coding_routes.local_request"), \
              patch("coding_routes.CheckpointStore.read", return_value=changed), \
              patch("coding_routes.open_pull_request") as open_pr:
@@ -593,7 +637,7 @@ class CodingRouteTests(unittest.TestCase):
                  patch("coding_routes._start_snapshot", return_value=(
                      dict(self.start_state), self.source_snapshot, None
                  )), \
-                 patch("coding_routes.run_worker")
+                 patch("coding_routes.run_worker"):
 
                 route_thread.start()
                 self.assertTrue(open_started.wait(2), "PR operation did not begin")
