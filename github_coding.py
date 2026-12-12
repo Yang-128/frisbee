@@ -330,13 +330,21 @@ def publish_snapshot(issue, revision, after):
             raise CodingError("The default branch changed after this run. Start a fresh coding run before publishing.")
         commit = api.commit(revision)
         original, modes = {}, {}
-        for entry in api.tree(commit["tree"]["sha"]):
+        base_unselected_objects = {}
+        base_entries = api.tree(commit["tree"]["sha"])
+        for entry in base_entries:
             path = entry.get("path")
+            if not isinstance(path, str):
+                raise CodingError("The pinned source tree contains an invalid path.")
             if allowed_source(path):
                 if entry.get("type") != "blob" or entry.get("mode") not in {"100644", "100755"}:
                     raise CodingError("The pinned source contains an unsupported selected object.")
                 original[path] = api.blob(entry.get("sha"), entry.get("size"))
                 modes[path] = entry["mode"]
+            elif entry.get("type") != "tree":
+                base_unselected_objects[path] = (
+                    entry.get("type"), entry.get("mode"), entry.get("sha")
+                )
         if original.get("scripts/check.py") != after.get("scripts/check.py"):
             raise CodingError("The protected standard check runner cannot be published.")
         changed = sorted(path for path in original.keys() | after.keys() if original.get(path) != after.get(path))
@@ -350,6 +358,29 @@ def publish_snapshot(issue, revision, after):
                     or len(parents) != 1 or not isinstance(parents[0], dict)
                     or parents[0].get("sha") != revision):
                 raise CodingError("The deterministic publication branch exists but is not based on the approved source revision.")
+            existing_entries = api.tree((existing_commit.get("tree") or {}).get("sha"))
+            existing_unselected_objects, existing_allowed_objects = {}, {}
+            for entry in existing_entries:
+                path = entry.get("path")
+                if not isinstance(path, str):
+                    raise CodingError("The deterministic publication branch contains an invalid tree path.")
+                if entry.get("type") == "tree":
+                    continue
+                metadata = (entry.get("type"), entry.get("mode"), entry.get("sha"))
+                if allowed_source(path):
+                    if entry.get("type") != "blob" or entry.get("mode") not in {"100644", "100755"}:
+                        raise CodingError("The deterministic publication branch contains an unsupported selected object.")
+                    existing_allowed_objects[path] = metadata
+                else:
+                    existing_unselected_objects[path] = metadata
+            if existing_unselected_objects != base_unselected_objects:
+                raise CodingError("The deterministic publication branch changes files outside the approved source allowlist.")
+            if set(existing_allowed_objects) != set(after):
+                raise CodingError("The deterministic publication branch does not contain the exact approved file set.")
+            for path in after:
+                expected_mode = modes.get(path, "100644")
+                if existing_allowed_objects[path][1] != expected_mode:
+                    raise CodingError("The deterministic publication branch changes a source file mode outside the approved snapshot.")
             existing_revision, existing_files = remote_source(existing_sha, api=api)
             if existing_revision != existing_sha or existing_files != after:
                 raise CodingError("The deterministic publication branch exists with different snapshot contents.")
