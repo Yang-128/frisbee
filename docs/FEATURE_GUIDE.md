@@ -42,6 +42,7 @@ The chat router validates input and uses `intent_assessment.py` to recover clear
 - `mcp_server.py`: MCP tool definitions and implementations.
 - `google_integrations.py`: OAuth and Google API operations.
 - `web_search.py`: web search and webpage retrieval.
+- `calculations.py`: bounded decimal arithmetic, grouped totals, and common unit conversions exposed through built-in MCP operations in `mcp_server.py`.
 
 When adding a tool, verify its definition, implementation, dispatch path, user-facing description and approval requirements.
 

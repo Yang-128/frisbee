@@ -87,6 +87,7 @@ The development server uses `127.0.0.1:8000`.
 - Durable execution tracking with progress, tool events, approval pauses, failures, and recovery status.
 - Opt-in project-scoped workplace memory.
 - Local file and document browsing, image attachments, and vision-capable model support.
+- Built-in decimal calculations, grouped totals, and common unit conversions.
 - Conversation history, SQLite persistence, and usage tracking.
 - Optional Tauri desktop packaging.
 
@@ -120,6 +121,8 @@ There is no automatic image-to-text fallback. The application does not first sen
 
 **Files** opens My AI Agent Documents. Select a folder to browse it or a file to preview it. Use **Attach text to chat** to send extracted text from one document with your next message. The selected model provider receives that text. Use **Download original** to open the actual file in an app, including formats that do not have a text preview. **Tools** groups related actions together. Expand a group to enable or disable it, or expand an individual operation to inspect its parameters and try it. The chat picker uses the same groups and respects disabled operations.
 
+The built-in **Calculations** tool supports decimal sums, averages, division, percentages, grouped totals, and conversions between supported length, mass, and time units. It uses Python's `Decimal` arithmetic with a 28-digit precision context rather than binary floating-point arithmetic.
+
 The provider picker’s **Find new provider…** checks the Models.dev directory for explicitly free text-chat models with zero listed input and output prices. Built-in providers can be selected directly. External listings link to the provider and require checking their terms.
 
 Kilo Gateway and OpenCode can be added from their discovery cards. Choose **Add provider** for the official setup link and the key variable to set in the server’s `.env`. Restart the app after saving the key. The provider then appears in the chat picker and loads models listed as free in the directory. Confirm free eligibility with the provider before using it.
@@ -128,7 +131,7 @@ Each provider card names a representative free model, its practical strengths, a
 
 **Check for free models…** checks the selected provider: Groq’s Free Plan limits, Google’s Gemini free-tier pricing, or OpenRouter’s zero-price chat catalog. For connected Groq and Gemini accounts, results must also appear in the account’s model list. Free-tier eligibility depends on the account plan. Manual model choices outside the verified free list are labeled **check pricing**.
 
-**Default (best available)** automatically resolves to the highest-ranked free model on the selected connected provider. The practical ranking favors tool calling, image input, project recommendations, then context length up to 131,072 tokens and recency where available. Manual selection overrides the default for the session.
+**Default (best available)** automatically resolves to the highest-ranked free model on the selected connected provider. The practical ranking favors tool calling, image input, provider-specific model preferences, then context length up to 131,072 tokens and recency where available. Manual selection overrides the default for the session.
 
 Open **Connect an API key** for official provider links and the matching environment variable. The in-app connection form keeps a key temporary by default; on macOS, select **Remember this API key in macOS Keychain** to persist it. Alternatively, save the key in the server’s local `.env` file and restart the app. Packaged installations use the app’s data directory for this file.
 
@@ -155,6 +158,7 @@ For a live MCP integration smoke test, use the project environment to discover t
 - [Architecture](docs/ARCHITECTURE.md)
 - [Repository map](docs/REPOSITORY_MAP.md)
 - [Function index](docs/FUNCTION_INDEX.md)
+- [Feature code map](docs/FEATURE_CODE_MAP.md) — generated cross-layer implementation references.
 - [Dependency map](docs/DEPENDENCY_MAP.md)
 - [Data flow](docs/DATA_FLOW.md)
 - [Feature guide](docs/FEATURE_GUIDE.md)
@@ -170,5 +174,3 @@ Never commit `.env`, OAuth tokens, local databases, pending-action files, or per
 ## Contributing
 
 See [Contributing](CONTRIBUTING.md) for issue reports, branches, checks, and pull requests.
-
-The Calculations tool handles sums, averages, division, percentages, and common length, mass, and time conversions using decimal arithmetic.
