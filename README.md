@@ -2,45 +2,57 @@
 
 **AI doesn't always need to be smarter. Sometimes, it just needs to understand you better.**
 
-People ask AI to correct an essay, explain a lesson, write an email, or plan their day—and often get an answer that is technically reasonable but not what they actually wanted. The problem is frequently not the model's intelligence. It's that the person and the AI are not on the same page.
+People ask AI to correct an essay, explain a lesson, write an email, or plan their day. They often receive an answer that sounds reasonable but misses what they actually wanted. The problem is not always the model's intelligence. It is often a mismatch between what the person means and what the model has been told to do.
 
-Most people should not have to learn prompt engineering to get useful results from AI.
+Most people should not have to learn prompt engineering, know which model to choose, or understand how to connect tools just to get useful help from AI.
 
-**My AI Agent is built around a simple idea: understand the person before instructing the model.**
+**My AI Agent is built around a simple idea: understand the person before deciding how AI should respond or act.**
 
-Instead of immediately sending a broad or incomplete request to an AI model, the agent should help uncover what the person really means, ask a few focused questions when important details are missing, and turn the answers into clear instructions the model can follow.
+It treats a conversation as the beginning of a task, not just a prompt to forward. The agent should identify the intended outcome, relevant context, preferences, and constraints. When an important detail is missing, it should ask a focused question instead of guessing. It can then turn the clarified request into clear instructions and use suitable AI models and tools to help accomplish the task.
 
-For example, "Can you correct my essay?" could mean fixing grammar while preserving the student's own voice—or giving detailed feedback against a specific assignment rubric. Those are different jobs. The agent should find out which one the person wants instead of guessing.
+For example, "Can you correct my essay?" could mean fixing grammar while preserving the student's own voice, rewriting the essay, or giving feedback against an assignment rubric. Those are different jobs. The agent should establish which outcome the person wants before choosing how to handle the request.
 
-## The idea
+## How it should work
 
-1. **Understand the intention.** Identify what the person is trying to accomplish, not just the literal words they typed.
-2. **Don't assume.** Notice important missing details and ask targeted questions only when the answers could change the result.
-3. **Break down ambiguity.** Turn a broad request into smaller, answerable questions instead of overwhelming the user with a long questionnaire.
-4. **Translate intent into instructions.** Give the selected AI model the context, preferences, constraints, and desired outcome it needs.
-5. **Use the right model for the job.** Everyday tasks often do not need the most powerful or expensive model. Better instructions can help capable, affordable models deliver more useful results.
+1. **Understand the goal.** Identify what the person is trying to accomplish, not just the literal words they typed.
+2. **Clarify only what matters.** Detect missing details that could materially change the outcome and ask the smallest number of useful questions. Do not turn simple requests into interviews.
+3. **Define the task.** Convert the person's goal, answers, context, preferences, and constraints into a clear task the model can handle.
+4. **Choose an approach.** Use suitable model capabilities and tools, taking availability and cost into account. The longer-term direction is to make this choice increasingly automatic rather than making users manage providers and models themselves.
+5. **Act with appropriate control.** Use connected tools to do useful work, while requesting approval before consequential external actions.
+6. **Show the outcome.** Make progress, tool activity, approvals, errors, and completion understandable so the user knows what happened.
 
-## Human-like understanding: clarify when it matters
+## What makes My AI Agent different
 
-A good human assistant does not blindly act on the first interpretation of a request. They figure out what the person actually wants.
+- **Intent-first, not prompt-first.** The user describes what they want in ordinary language; the agent takes responsibility for understanding the request and preparing useful model instructions.
+- **Purposeful clarification, not constant questioning.** The agent asks when an answer would change the work, and proceeds directly when the request is already clear.
+- **Flexible AI providers, not one-model dependence.** The application supports models from multiple providers and helps users discover free options and compare practical capabilities and usage limits.
+- **Task assistance, not just text generation.** MCP tools, local files, web search, and Google integrations let the assistant work with services and information beyond the chat response.
+- **User control, not hidden automation.** Tool availability can be managed, consequential Google actions use approval workflows, and execution status is visible.
+- **Context with boundaries.** Opt-in project-scoped memory can provide relevant continuity without treating every conversation as project context.
 
-If someone asks, "Can you correct my essay?", the useful response may be: "Would you like me to revise the whole essay, or only point out issues and suggest improvements?" The person might want grammar corrections while keeping their own voice—not a complete rewrite. Those outcomes require different instructions, so the agent should clarify before choosing one.
+The goal is not to make people better at talking to AI. **The goal is to make AI better at understanding people and helping them get things done.**
 
-But clarification should be purposeful, not automatic. If someone asks, "What is 15% of 80?", just answer. There is no meaningful ambiguity to resolve.
+My AI Agent is designed primarily for everyday AI users—not as another developer-focused coding agent or vibe-coding platform. It aims to make tools such as ChatGPT and Gemini easier to use without requiring people to become prompt-engineering experts. Experimental coding functionality is separate from this primary product direction.
 
-**Human-like does not mean talking more. It means understanding when clarification is necessary.**
+## Product direction and current capabilities
 
-The agent should ask the smallest number of useful questions needed to get on the same page, then turn the clarified request into a small, well-defined task the model can handle reliably. It should not burden people with unnecessary questions or make simple interactions complicated.
+The complete experience described above is the product direction; not every part is fully automated today. The current application already provides the foundations:
 
-The goal is not to make people better at talking to AI. **The goal is to make AI better at understanding people.**
+- Bounded intent assessment that can ask one material clarification question or recognize a direct answer to a pending clarification.
+- Manual provider and model selection, provider discovery, free-model discovery, and best-available free-model selection within the connected provider.
+- MCP tool discovery and execution, with controls for enabling and disabling tools.
+- Google Calendar, Google Tasks, and Gmail integrations, with approval workflows for consequential operations.
+- Durable execution records and visible progress, tool activity, approval pauses, failures, and recovery status.
+- Opt-in, project-scoped workplace memory with restricted retrieval boundaries.
+- Local conversation persistence, document browsing, image attachments, usage tracking, and optional Tauri desktop packaging.
 
-My AI Agent is designed for everyday AI users—not for developers who want a sophisticated coding agent or another vibe-coding platform. It aims to make ordinary tasks easier for people who use tools like ChatGPT and Gemini but don't want to become prompt-engineering experts.
-
-This is the product direction and guiding philosophy. The application is being developed toward that experience; the features below describe capabilities currently available in the project.
+**What remains a longer-term goal:** automatically routing tasks across all connected providers, selecting models without requiring the user to manage provider choices, and broader autonomous task planning. The current model picker and best-available option should not be mistaken for fully automatic cross-provider orchestration.
 
 ## Current application
 
 My AI Agent is a Python/FastAPI AI assistant with a browser frontend, provider selection, MCP tools, Google integrations, conversation history, usage tracking, and an optional Tauri desktop application.
+
+The backend and conversation database run locally on macOS. "Local-first" describes the application runtime and local data storage; it does not mean model inference is performed entirely on-device. When you use an external provider or connected service, the relevant request content is sent to that provider or service under its terms.
 
 ## Requirements
 
@@ -67,13 +79,15 @@ The development server uses `127.0.0.1:8000`.
 
 ## Features
 
-- Streaming AI chat with provider and model selection.
-- Conversation history and SQLite persistence.
-- MCP tool discovery and execution.
+- Streaming AI chat with bounded intent assessment and purposeful clarification.
+- Multiple AI providers and models, including free-model discovery and provider usage comparisons.
+- MCP tool discovery, per-tool controls, and tool execution.
 - Google Calendar, Google Tasks, and Gmail integrations.
-- User approval workflows for Calendar changes and Gmail sending.
-- Local file and document browsing.
-- Usage tracking.
+- Approval workflows for Calendar changes and Gmail sending.
+- Durable execution tracking with progress, tool events, approval pauses, failures, and recovery status.
+- Opt-in project-scoped workplace memory.
+- Local file and document browsing, image attachments, and vision-capable model support.
+- Conversation history, SQLite persistence, and usage tracking.
 - Optional Tauri desktop packaging.
 
 Conversation titles are short summaries of each chat and update as the discussion develops. Empty drafts are not saved, so refreshing the page does not create blank history entries. Scroll **Recent** to reopen a conversation; on a phone, use **History**.

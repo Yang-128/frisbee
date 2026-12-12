@@ -1,3 +1,11 @@
+## 2026-12-12 — Refocus README on intent-first product direction
+
+- Reworked the README's product narrative around the full intended assistant workflow: understand the user's goal, clarify only material ambiguity, define the task, choose suitable AI capabilities, act with appropriate approval boundaries, and communicate progress and outcomes.
+- Made the differentiators explicit: intent-first interaction, purposeful clarification, multi-provider and free-model flexibility, task-oriented tool use, user control, transparent execution, and opt-in project-scoped context.
+- Separated current implementation from longer-term goals. The README now describes bounded intent assessment, current provider/model selection and free-model discovery, MCP/Google tools, approval workflows, execution recovery, and scoped memory without claiming fully automatic cross-provider routing or generalized autonomous planning.
+- Clarified that local-first refers to the local macOS application/runtime and conversation storage; requests to external model providers and connected services are still transmitted to those services.
+- Documentation-only change. No runtime behavior or generated source indexes changed; automated tests and macOS/browser acceptance were not run for this README update.
+
 ## 2026-12-11 — Remediate H-04-R1 HTML container semantics and H-04-R2 block-map fail-closed handling (PR #161)
 
 - H-04-R1: replaced suffix-based self-closing detection with HTML tag events parsed from markdown-it-py-emitted html_inline and html_block tokens. HTML's self-closing flag is ignored for every supported non-void preformatted/raw-text element, including tags with attributes and whitespace before />; a subsequent matching end tag is required to close it.
