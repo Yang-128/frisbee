@@ -124,7 +124,7 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
     hydrogen_selected = bool(hydrogen_selections)
     if source is None:
         source = remote_source if use_github_source and github_connected() else committed_source
-    if use_github_source and not github_connected():
+    if source is None and use_github_source and not github_connected():
         emit("status", {"message": "GitHub is not connected; using the local committed source snapshot."})
     hydrogen_budget = None
     if hydrogen_selected:

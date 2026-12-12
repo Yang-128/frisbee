@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from unittest.mock import patch
 
 from coding_chain import authorize, free_candidates, paid_candidates, run_chain
-from coding_routes import ModelSelection, StartRequest, start as coding_start
+from coding_routes import StartApprovalRequest, authorize_start
 import threading
 from terminal_runner import CodingError
 
@@ -68,24 +68,15 @@ class GeminiHydrogenSelectionTests(unittest.TestCase):
                 validate=lambda selection: None,
             )
 
-    def test_coding_start_rejects_provider_qualified_hydrogen_alias(self):
-        body = StartRequest(
-            issue=1,
-            approved=True,
-            models=[ModelSelection(
-                provider="openrouter",
-                model="google/gemini-4-hydrogen:free",
-            )],
-            paid_approved=True,
-            paid_budget_usd=5,
+    def test_coding_start_authorization_rejects_provider_qualified_hydrogen_alias(self):
+        body = StartApprovalRequest(
+            issue=1, approved=True, consent_id="a" * 32,
+            models=[{"provider": "openrouter", "model": "google/gemini-4-hydrogen:free"}],
+            paid_approved=True, paid_budget_usd=5,
         )
-        with (
-            patch("coding_routes.local_request"),
-            patch("coding_routes.threading.Thread") as worker,
-        ):
+        with patch("coding_routes.local_request"):
             with self.assertRaisesRegex(HTTPException, "only through the dedicated Gemini"):
-                coding_start(object(), body)
-        worker.assert_not_called()
+                authorize_start(object(), body)
 
     def test_hydrogen_requires_explicit_paid_approval(self):
         with self.assertRaisesRegex(CodingError, "explicitly approve paid use"):

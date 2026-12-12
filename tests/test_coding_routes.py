@@ -531,12 +531,16 @@ class CodingRouteTests(unittest.TestCase):
 
     def test_draft_pr_rejects_publication_branch_for_another_issue(self):
         publication = self.server_publication(branch="agent/issue-124-deadbeef")
-        body = self.authorize_pr(publication=publication)
+        PUBLISHED[self.checkpoint_id] = publication
+        body = PullRequestApprovalRequest(
+            issue=self.issue, checkpoint_id=self.checkpoint_id, approved=True,
+            consent_id="a" * 32,
+        )
         with patch("coding_routes.local_request"), \
              patch("coding_routes.CheckpointStore.read", return_value=self.record), \
              patch("coding_routes.open_pull_request") as open_pr:
             with self.assertRaises(HTTPException) as raised:
-                github_create_pr(SimpleNamespace(), body)
+                authorize_github_pr(SimpleNamespace(), body)
         self.assertEqual(raised.exception.status_code, 409)
         open_pr.assert_not_called()
 
