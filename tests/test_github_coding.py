@@ -1,7 +1,7 @@
 """Offline tests for the trusted GitHub coding broker."""
 import base64
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import httpx
 import github_coding
 from terminal_runner import CodingError
@@ -156,6 +156,30 @@ class GitHubBrokerTests(unittest.TestCase):
                 github_coding.open_pull_request(123, publication)
         self.assertIsNone(api.pr_payload)
 
+
+    def test_connect_github_maps_keychain_save_failure_to_fixed_error(self):
+        secret = "ghp_fixture_github_token_that_must_not_be_echoed_123456"
+        api = MagicMock()
+        api.__enter__.return_value = api
+        api.repository.return_value = {
+            "full_name": github_coding.REPOSITORY,
+            "default_branch": "main",
+            "private": True,
+        }
+        with (
+            patch("github_coding.keychain_supported", return_value=True),
+            patch("github_coding.GitHubAPI", return_value=api),
+            patch("github_coding.save_saved_credential",
+                  side_effect=github_coding.KeychainError(secret)),
+        ):
+            with self.assertRaises(CodingError) as caught:
+                github_coding.connect_github(secret)
+        self.assertEqual(
+            str(caught.exception),
+            "Could not save the GitHub token to macOS Keychain.",
+        )
+        self.assertNotIn(secret, str(caught.exception))
+        self.assertTrue(caught.exception.__suppress_context__)
 
 if __name__ == "__main__":
     unittest.main()

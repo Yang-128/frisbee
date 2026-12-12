@@ -361,15 +361,15 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 157 | function | `GitHubAPI.pull_request` |
 | 173 | function | `_saved_token` |
 | 183 | function | `connect_github` |
-| 200 | function | `disconnect_github` |
-| 209 | function | `github_status` |
-| 226 | function | `github_connected` |
-| 230 | function | `fetch_issue` |
-| 238 | function | `remote_source` |
-| 270 | function | `read_pull_request` |
-| 278 | function | `list_branches` |
-| 286 | function | `publish_snapshot` |
-| 345 | function | `open_pull_request` |
+| 203 | function | `disconnect_github` |
+| 212 | function | `github_status` |
+| 229 | function | `github_connected` |
+| 233 | function | `fetch_issue` |
+| 241 | function | `remote_source` |
+| 273 | function | `read_pull_request` |
+| 281 | function | `list_branches` |
+| 289 | function | `publish_snapshot` |
+| 348 | function | `open_pull_request` |
 
 ### `gmail_approval.py`
 
@@ -1136,6 +1136,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 115 | function | `GitHubBrokerTests.test_draft_pr_rejects_issue_branch_and_commit_parent_mismatch` |
 | 150 | function | `GitHubBrokerTests.test_draft_pr_rejects_inconsistent_publication_verification_metadata` |
 
+| 160 | function | `GitHubBrokerTests.test_connect_github_maps_keychain_save_failure_to_fixed_error` |
 ### `tests/test_github_credential_validation.py`
 
 | Line | Kind | Symbol |

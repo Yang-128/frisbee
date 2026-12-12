@@ -190,7 +190,10 @@ def connect_github(token):
         repo = api.repository()
         api.request("GET", f"/repos/{REPOSITORY}/contents/README.md?ref={quote(repo['default_branch'], safe='')}",
                     limit=500_000)
-    save_saved_credential(TOKEN_ACCOUNT, token, "verified")
+    try:
+        save_saved_credential(TOKEN_ACCOUNT, token, "verified")
+    except KeychainError:
+        raise CodingError("Could not save the GitHub token to macOS Keychain.") from None
     return {"configured": True, "verified": True, "repository": REPOSITORY,
             "default_branch": repo["default_branch"], "private": repo["private"],
             "storage": "macOS Keychain",

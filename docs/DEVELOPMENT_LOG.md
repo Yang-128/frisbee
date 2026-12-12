@@ -1,3 +1,29 @@
+## 2026-12-12 — Finalize PR #155 integration candidate
+
+- Mapped GitHub credential-persistence failures to a fixed, non-echoing coding error after successful remote token verification. Added an offline regression proving the submitted token is absent from the surfaced error and suppressed exception context.
+- Synchronized this candidate with `main` at `fa1d8f1d89ab0393955f46f8d9467e9c82b1c74d` using a two-parent merge commit; the existing feature-branch commits are preserved without rebasing or force-updating history. Carried forward the latest main README and Feature Guide and incorporated its two December 12 development-log entries while retaining PR #155 and PR #161 history.
+- Verified before synchronization that `workplace_memory.py` and `tests/test_workplace_memory_security.py` are byte-identical to current `main`; the already-integrated PR #161 memory implementation was not duplicated or changed.
+- Pre-synchronization exact-head Actions run [#48954900545](https://github.com/Yang-128/my-ai-agent/actions/runs/48954900545) passed 108 focused workplace-memory security tests, both generated-index comparisons, and the 458-test repository check on `d38aca5723624d341b805e0cf5efe72e527fa960`. This is prior-head evidence only; the synchronized candidate requires its own exact-head Actions run.
+- No live macOS Keychain, real GitHub token/read/write, Docker runtime, or paid Gemini Hydrogen inference/billing test is claimed. Local `.venv` commands could not be run because this execution environment has no mounted repository worktree.
+
+## 2026-12-12 — Complete README feature and navigation review
+
+- Moved the orphaned Calculations description into the main feature inventory and the Files/tools documentation, then removed the detached paragraph after the Contributing section so Contributing is again the actual final README section.
+- Documented the implemented calculation scope from `calculations.py` and its MCP exposure: decimal sum, average, division, percentage, grouped totals, and supported length, mass, and time conversions. Clarified the 28-digit Decimal arithmetic context.
+- Added the generated Feature Code Map to the README's developer-documentation links, matching the canonical `docs/README.md` index.
+- Corrected the default-model ranking description from "project recommendations" to "provider-specific model preferences", matching `providers.rank_models()`.
+- Rechecked the free-provider card ranking description against `provider_ranking.py`: model capabilities contribute 60%, daily allowance 40%, with the daily allowance score diminishing logarithmically up to 1,000 requests/day. Existing wording remains accurate.
+- Added the calculation implementation location to `docs/FEATURE_GUIDE.md`.
+- Documentation-only changes. No application code or generated indexes changed; automated tests and local macOS/browser acceptance were not run for this documentation review.
+
+## 2026-12-12 — Refocus README on intent-first product direction
+
+- Reworked the README's product narrative around the full intended assistant workflow: understand the user's goal, clarify only material ambiguity, define the task, choose suitable AI capabilities, act with appropriate approval boundaries, and communicate progress and outcomes.
+- Made the differentiators explicit: intent-first interaction, purposeful clarification, multi-provider and free-model flexibility, task-oriented tool use, user control, transparent execution, and opt-in project-scoped context.
+- Separated current implementation from longer-term goals. The README now describes bounded intent assessment, current provider/model selection and free-model discovery, MCP/Google tools, approval workflows, execution recovery, and scoped memory without claiming fully automatic cross-provider routing or generalized autonomous planning.
+- Clarified that local-first refers to the local macOS application/runtime and conversation storage; requests to external model providers and connected services are still transmitted to those services.
+- Documentation-only change. No runtime behavior or generated source indexes changed; automated tests and macOS/browser acceptance were not run for this README update.
+
 ## 2026-12-11 — Remediate H-04-R1 HTML container semantics and H-04-R2 block-map fail-closed handling (PR #161)
 
 - H-04-R1: replaced suffix-based self-closing detection with HTML tag events parsed from markdown-it-py-emitted html_inline and html_block tokens. HTML's self-closing flag is ignored for every supported non-void preformatted/raw-text element, including tags with attributes and whitespace before />; a subsequent matching end tag is required to close it.
