@@ -137,6 +137,7 @@ class GitHubBrokerTests(unittest.TestCase):
                     "app.py": "from chat import respond\n",
                     "chat.py": "def respond(): return 'base'\n",
                     "scripts/check.py": "pass\n",
+                    "README.md": "# Base README\n",
                 }
                 entries = []
                 for path, content in original.items():
@@ -238,6 +239,7 @@ class GitHubBrokerTests(unittest.TestCase):
                     "app.py": "from chat import respond\n",
                     "chat.py": "def respond(): return 'base'\n",
                     "scripts/check.py": "pass\n",
+                    "README.md": "# Base README\n",
                 }
                 entries = []
                 for path, content in original.items():
@@ -310,9 +312,26 @@ class GitHubBrokerTests(unittest.TestCase):
         with patch("github_coding._saved_token", return_value="fixture-token"), \
              patch("github_coding.GitHubAPI", return_value=api):
             first = github_coding.publish_snapshot(123, api.base, after)
-            target_sha = next(entry["sha"] for entry in api.trees[api.published_tree]
-                              if entry["path"] == "chat.py")
-            api.blobs[target_sha] = "def respond(): return 'tampered'\n"
+            branch_tree = api.trees[api.published_tree]
+            chat_entry = next(entry for entry in branch_tree if entry["path"] == "chat.py")
+            readme_entry = next(entry for entry in branch_tree if entry["path"] == "README.md")
+            original_readme_sha = readme_entry["sha"]
+
+            # A deterministic branch must preserve non-allowlisted files.
+            readme_entry["sha"] = "f" * 40
+            with self.assertRaisesRegex(CodingError, "outside the approved source allowlist"):
+                github_coding.publish_snapshot(123, api.base, after)
+            readme_entry["sha"] = original_readme_sha
+
+            # It must also retain each approved source file's original mode.
+            original_mode = chat_entry["mode"]
+            chat_entry["mode"] = "100755"
+            with self.assertRaisesRegex(CodingError, "source file mode"):
+                github_coding.publish_snapshot(123, api.base, after)
+            chat_entry["mode"] = original_mode
+
+            # Finally, the selected source blob itself must match exactly.
+            api.blobs[chat_entry["sha"]] = "def respond(): return 'tampered'\n"
             with self.assertRaisesRegex(CodingError, "different snapshot contents"):
                 github_coding.publish_snapshot(123, api.base, after)
         self.assertEqual(api.branches[first["branch"]], first["commit_sha"])
