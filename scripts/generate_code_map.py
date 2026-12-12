@@ -209,7 +209,7 @@ def inventory():
 def python_symbols(path):
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError):
         return []
 
     result = []
@@ -308,7 +308,7 @@ def rust_symbols(path):
 def imports(path):
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError):
         return set()
 
     found = set()
