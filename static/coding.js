@@ -3,6 +3,10 @@ const byId = id => document.getElementById(id);
 let runId = null, patch = "", pollTimer = null, sourceCommit = "";
 let activeToken = "";
 let catalogModels = [];
+let pendingStartAuthorization = null;
+let pendingPublishAuthorization = null;
+let pendingPrAuthorization = null;
+let publishedCheckpoint = "";
 let checkpoints = [];
 async function api(path, method = "GET", body) {
   const headers = {"X-Coding-Token": activeToken};
@@ -12,7 +16,9 @@ async function api(path, method = "GET", body) {
   if (!response.ok) {
     let error = {};
     try { error = await response.json(); } catch (_) {}
-    throw new Error(typeof error.detail === "string" ? error.detail : "Request failed: " + response.status);
+    const failure = new Error(typeof error.detail === "string" ? error.detail : "Request failed: " + response.status);
+    failure.status = response.status;
+    throw failure;
   }
   return response.json();
 }
@@ -27,6 +33,29 @@ function busy(value) {
   for (const id of ["discover", "checkpoint", "model-1", "model-2", "model-3"]) byId(id).disabled = value;
   byId("delete-checkpoint").disabled = value || !byId("checkpoint").value;
   byId("saved-patch").disabled = value || !byId("checkpoint").value;
+}
+function newConsentId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    value => value.toString(16).padStart(2, "0")).join("");
+}
+async function prepareAuthorization(path, parameters, pending, savePending) {
+  const key = JSON.stringify(parameters);
+  if (!pending || pending.key !== key) {
+    pending = {key, consent_id: newConsentId(), authorization_id: null};
+    savePending(pending);
+  }
+  if (!pending.authorization_id) {
+    const grant = await api(path, "POST", {...parameters, approved: true, consent_id: pending.consent_id});
+    pending.authorization_id = grant.authorization_id;
+    savePending(pending);
+  }
+  return pending;
+}
+function resetOnRejectedAuthorization(error) {
+  // Preserve a grant after transport failure or an active-run lock response so
+  // retrying the same human-approved request remains idempotent.
+  return Number.isInteger(error?.status) &&
+    !(error.status === 409 && /active coding run|active API coding run|active run|Wait for the active|Stop the active/i.test(error.message));
 }
 function selectedModels() {
   return ["model-1", "model-2", "model-3"].map(id => byId(id).value)
@@ -146,6 +175,8 @@ async function poll() {
     busy(false);
     const result = run.result || {};
     byId("approved").checked = false;
+    byId("paid-approved").checked = false;
+    byId("include-workplace-memory").checked = false;
     byId("status").textContent = result.message || ("Run ended: " + run.status + (result.reason ? " — " + result.reason : ""));
     if (result.checkpoint_id) {
       try { await refreshCheckpoints(result.checkpoint_id); } catch (_) { /* Saved checkpoint remains on disk. */ }
@@ -187,19 +218,37 @@ byId("start").addEventListener("click", async () => {
     }
     const keys = models.map(m => m.provider + "/" + m.model);
     if (new Set(keys).size !== keys.length) throw new Error("Choose distinct models.");
-    const run = await api("/api/coding/start", "POST", {
-      issue, approved: true, models: models.map(({provider, model}) => ({provider, model})),
+    const parameters = {
+      issue, models: models.map(({provider, model}) => ({provider, model})),
       checkpoint_id: byId("checkpoint").value || null,
       use_github_source: byId("use-github-source").checked,
       include_workplace_memory: includeWorkplaceMemory,
       paid_approved: byId("paid-approved").checked,
       paid_budget_usd: Number(byId("paid-budget-usd").value || 0)
+    };
+    pendingStartAuthorization = await prepareAuthorization(
+      "/api/coding/start/authorize", parameters, pendingStartAuthorization,
+      value => { pendingStartAuthorization = value; }
+    );
+    const run = await api("/api/coding/start", "POST", {
+      ...parameters, authorization_id: pendingStartAuthorization.authorization_id
     });
+    pendingStartAuthorization = null;
+    pendingPublishAuthorization = null;
+    pendingPrAuthorization = null;
+    publishedCheckpoint = "";
+    byId("publish-approved").checked = false;
+    byId("pr-approved").checked = false;
     runId = run.run_id;
     poll();
   } catch (error) {
+    if (resetOnRejectedAuthorization(error)) pendingStartAuthorization = null;
     byId("status").textContent = error.message;
     busy(false);
+  } finally {
+    byId("approved").checked = false;
+    byId("paid-approved").checked = false;
+    byId("include-workplace-memory").checked = false;
   }
 });
 byId("stop").addEventListener("click", async () => {
@@ -442,7 +491,8 @@ byId("external-import").addEventListener("click", async () => {
 
 refreshGitHubStatus();
 
-let publishedCheckpoint = "";
+refreshGitHubStatus();
+
 byId("publish-github").addEventListener("click", async () => {
   const checkpoint = byId("checkpoint").value;
   const issue = Number(byId("issue").value);
@@ -451,30 +501,50 @@ byId("publish-github").addEventListener("click", async () => {
     return;
   }
   activeToken = byId("token").value.trim();
+  const parameters = {issue, checkpoint_id: checkpoint};
   try {
-    const result = await api("/api/coding/github/publish", "POST", {issue, checkpoint_id: checkpoint, approved: true});
+    pendingPublishAuthorization = await prepareAuthorization(
+      "/api/coding/github/publish/authorize", parameters, pendingPublishAuthorization,
+      value => { pendingPublishAuthorization = value; }
+    );
+    const result = await api("/api/coding/github/publish", "POST", {
+      ...parameters, authorization_id: pendingPublishAuthorization.authorization_id
+    });
+    pendingPublishAuthorization = null;
+    pendingPrAuthorization = null;
     publishedCheckpoint = checkpoint;
     showCheckpointVerification(result.verification);
+    byId("pr-approved").checked = false;
     byId("github-publish-status").textContent = "Published " + result.branch + " · " + result.commit_sha.slice(0, 12) +
       " · " + result.changed_paths.length + " files · checks " + verificationText(result.verification) +
       ". Review the branch before opening a PR.";
-    byId("pr-approved").checked = false;
-  } catch (error) { byId("github-publish-status").textContent = error.message; }
-  finally { byId("publish-approved").checked = false; }
+  } catch (error) {
+    if (resetOnRejectedAuthorization(error)) pendingPublishAuthorization = null;
+    byId("github-publish-status").textContent = error.message;
+  } finally { byId("publish-approved").checked = false; }
 });
 byId("open-github-pr").addEventListener("click", async () => {
   const checkpoint = byId("checkpoint").value;
   const issue = Number(byId("issue").value);
+  const summary = byId("result").textContent;
   if (!checkpoint || checkpoint !== publishedCheckpoint || !byId("pr-approved").checked) {
     byId("github-publish-status").textContent = "Publish this checkpoint first, then separately approve opening its draft PR.";
     return;
   }
   activeToken = byId("token").value.trim();
+  const parameters = {issue, checkpoint_id: checkpoint, summary};
   try {
+    pendingPrAuthorization = await prepareAuthorization(
+      "/api/coding/github/pull-request/authorize", parameters, pendingPrAuthorization,
+      value => { pendingPrAuthorization = value; }
+    );
     const result = await api("/api/coding/github/pull-request", "POST", {
-      issue, checkpoint_id: checkpoint, approved: true, summary: byId("result").textContent
+      ...parameters, authorization_id: pendingPrAuthorization.authorization_id
     });
+    pendingPrAuthorization = null;
     byId("github-publish-status").textContent = "Draft PR #" + result.number + " opened: " + result.url;
-  } catch (error) { byId("github-publish-status").textContent = error.message; }
-  finally { byId("pr-approved").checked = false; }
+  } catch (error) {
+    if (resetOnRejectedAuthorization(error)) pendingPrAuthorization = null;
+    byId("github-publish-status").textContent = error.message;
+  } finally { byId("pr-approved").checked = false; }
 });
