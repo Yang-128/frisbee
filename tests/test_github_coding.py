@@ -137,7 +137,7 @@ class GitHubBrokerTests(unittest.TestCase):
                     "app.py": "from chat import respond\n",
                     "chat.py": "def respond(): return 'base'\n",
                     "scripts/check.py": "pass\n",
-                    "README.md": "# Base README\n",
+                    ".env": "TOKEN=fixture-secret\n",
                 }
                 entries = []
                 for path, content in original.items():
@@ -239,7 +239,7 @@ class GitHubBrokerTests(unittest.TestCase):
                     "app.py": "from chat import respond\n",
                     "chat.py": "def respond(): return 'base'\n",
                     "scripts/check.py": "pass\n",
-                    "README.md": "# Base README\n",
+                    ".env": "TOKEN=fixture-secret\n",
                 }
                 entries = []
                 for path, content in original.items():
@@ -314,7 +314,7 @@ class GitHubBrokerTests(unittest.TestCase):
             first = github_coding.publish_snapshot(123, api.base, after)
             branch_tree = api.trees[api.published_tree]
             chat_entry = next(entry for entry in branch_tree if entry["path"] == "chat.py")
-            readme_entry = next(entry for entry in branch_tree if entry["path"] == "README.md")
+            readme_entry = next(entry for entry in branch_tree if entry["path"] == ".env")
             original_readme_sha = readme_entry["sha"]
 
             # A deterministic branch must preserve non-allowlisted files.
