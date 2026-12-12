@@ -1,5 +1,7 @@
 ## 2026-12-12 — Finalize PR #155 integration candidate
 
+- Added a cross-boundary integration acceptance matrix mapping shared failure classes, security invariants, non-goals and adversarial regression suites; it distinguishes mocked offline CI from opt-in live Docker, Keychain, GitHub and paid Gemini acceptance.
+
 - Removed the duplicated GitHub coding integration section in `docs/DATA_FLOW.md`, retaining one canonical description of the host-side broker, isolated worker boundary, and separate publish/draft-PR approvals.
 
 - Mapped GitHub credential-persistence failures to a fixed, non-echoing coding error after successful remote token verification. Added an offline regression proving the submitted token is absent from the surfaced error and suppressed exception context.
