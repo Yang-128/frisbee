@@ -117,6 +117,206 @@ class GitHubBrokerTests(unittest.TestCase):
                 self.assertNotIn("Standard checks passed in the isolated workflow", body)
                 self.assertTrue(api.pr_payload["draft"])
 
+    def test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot(self):
+        import hashlib
+
+        class PublishingAPI:
+            def __init__(self):
+                self.base = "a" * 40
+                self.base_tree = "b" * 40
+                self.published_tree = "d" * 40
+                self.published_commit = "e" * 40
+                self.branches = {}
+                self.blobs = {}
+                self.trees = {}
+                self.commits = {
+                    self.base: {"sha": self.base, "tree": {"sha": self.base_tree}, "parents": []}
+                }
+                self.requests = []
+                original = {
+                    "app.py": "from chat import respond\n",
+                    "chat.py": "def respond(): return 'base'\n",
+                    "scripts/check.py": "pass\n",
+                }
+                entries = []
+                for path, content in original.items():
+                    sha = hashlib.sha1(content.encode()).hexdigest()
+                    self.blobs[sha] = content
+                    entries.append({"path": path, "type": "blob", "mode": "100644",
+                                    "sha": sha, "size": len(content.encode())})
+                self.trees[self.base_tree] = entries
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def repository(self):
+                return {"default_branch": "main"}
+
+            def ref(self, branch):
+                return self.base
+
+            def ref_optional(self, branch):
+                return self.branches.get(branch)
+
+            def commit(self, revision):
+                return self.commits[revision]
+
+            def tree(self, tree_sha):
+                return list(self.trees[tree_sha])
+
+            def blob(self, sha, size):
+                return self.blobs[sha]
+
+            def request(self, method, path, payload=None, **kwargs):
+                self.requests.append((method, path, payload))
+                if path.endswith("/git/blobs"):
+                    import base64
+                    content = base64.b64decode(payload["content"]).decode("utf-8")
+                    sha = hashlib.sha1(content.encode()).hexdigest()
+                    self.blobs[sha] = content
+                    return {"sha": sha}
+                if path.endswith("/git/trees"):
+                    current = {entry["path"]: dict(entry)
+                               for entry in self.trees[payload["base_tree"]]}
+                    for entry in payload["tree"]:
+                        if entry["sha"] is None:
+                            current.pop(entry["path"], None)
+                        else:
+                            current[entry["path"]] = {
+                                **entry, "size": len(self.blobs[entry["sha"]].encode("utf-8"))
+                            }
+                    self.trees[self.published_tree] = list(current.values())
+                    return {"sha": self.published_tree}
+                if path.endswith("/git/commits"):
+                    self.commits[self.published_commit] = {
+                        "sha": self.published_commit,
+                        "tree": {"sha": payload["tree"]},
+                        "parents": [{"sha": payload["parents"][0]}],
+                    }
+                    return {"sha": self.published_commit}
+                if path.endswith("/git/refs"):
+                    branch = payload["ref"].removeprefix("refs/heads/")
+                    self.branches[branch] = payload["sha"]
+                    return {"ref": payload["ref"], "object": {"sha": payload["sha"]}}
+                raise AssertionError(f"Unexpected GitHub API request: {method} {path}")
+
+        api = PublishingAPI()
+        before = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'base'\n",
+            "scripts/check.py": "pass\n",
+        }
+        after = {**before, "chat.py": "def respond(): return 'updated'\n"}
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            first = github_coding.publish_snapshot(123, api.base, after)
+            second = github_coding.publish_snapshot(123, api.base, after)
+        self.assertEqual(first, second)
+        self.assertRegex(first["branch"], r"^agent/issue-123-[a-f0-9]{16}$")
+        self.assertEqual(sum(path.endswith("/git/refs") for _, path, _ in api.requests), 1)
+        self.assertEqual(sum(path.endswith("/git/commits") for _, path, _ in api.requests), 1)
+
+    def test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents(self):
+        import hashlib
+
+        class PublishingAPI:
+            def __init__(self):
+                self.base = "a" * 40
+                self.base_tree = "b" * 40
+                self.published_tree = "d" * 40
+                self.published_commit = "e" * 40
+                self.branches = {}
+                self.blobs = {}
+                self.trees = {}
+                self.commits = {
+                    self.base: {"sha": self.base, "tree": {"sha": self.base_tree}, "parents": []}
+                }
+                original = {
+                    "app.py": "from chat import respond\n",
+                    "chat.py": "def respond(): return 'base'\n",
+                    "scripts/check.py": "pass\n",
+                }
+                entries = []
+                for path, content in original.items():
+                    sha = hashlib.sha1(content.encode()).hexdigest()
+                    self.blobs[sha] = content
+                    entries.append({"path": path, "type": "blob", "mode": "100644",
+                                    "sha": sha, "size": len(content.encode())})
+                self.trees[self.base_tree] = entries
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def repository(self):
+                return {"default_branch": "main"}
+
+            def ref(self, _branch):
+                return self.base
+
+            def ref_optional(self, branch):
+                return self.branches.get(branch)
+
+            def commit(self, revision):
+                return self.commits[revision]
+
+            def tree(self, tree_sha):
+                return list(self.trees[tree_sha])
+
+            def blob(self, sha, size):
+                return self.blobs[sha]
+
+            def request(self, method, path, payload=None, **kwargs):
+                if path.endswith("/git/blobs"):
+                    import base64
+                    content = base64.b64decode(payload["content"]).decode("utf-8")
+                    sha = hashlib.sha1(content.encode()).hexdigest()
+                    self.blobs[sha] = content
+                    return {"sha": sha}
+                if path.endswith("/git/trees"):
+                    current = {entry["path"]: dict(entry)
+                               for entry in self.trees[payload["base_tree"]]}
+                    for entry in payload["tree"]:
+                        current[entry["path"]] = {
+                            **entry, "size": len(self.blobs[entry["sha"]].encode("utf-8"))
+                        }
+                    self.trees[self.published_tree] = list(current.values())
+                    return {"sha": self.published_tree}
+                if path.endswith("/git/commits"):
+                    self.commits[self.published_commit] = {
+                        "sha": self.published_commit,
+                        "tree": {"sha": payload["tree"]},
+                        "parents": [{"sha": payload["parents"][0]}],
+                    }
+                    return {"sha": self.published_commit}
+                if path.endswith("/git/refs"):
+                    branch = payload["ref"].removeprefix("refs/heads/")
+                    self.branches[branch] = payload["sha"]
+                    return {"ref": payload["ref"], "object": {"sha": payload["sha"]}}
+                raise AssertionError(f"Unexpected GitHub API request: {method} {path}")
+
+        api = PublishingAPI()
+        before = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'base'\n",
+            "scripts/check.py": "pass\n",
+        }
+        after = {**before, "chat.py": "def respond(): return 'updated'\n"}
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            first = github_coding.publish_snapshot(123, api.base, after)
+            target_sha = next(entry["sha"] for entry in api.trees[api.published_tree]
+                              if entry["path"] == "chat.py")
+            api.blobs[target_sha] = "def respond(): return 'tampered'\n"
+            with self.assertRaisesRegex(CodingError, "different snapshot contents"):
+                github_coding.publish_snapshot(123, api.base, after)
+        self.assertEqual(api.branches[first["branch"]], first["commit_sha"])
+
     def test_draft_pr_reuses_existing_pull_request_for_exact_branch_and_commit(self):
         publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
         api = self.FakeAPI(base, commit, parent)
