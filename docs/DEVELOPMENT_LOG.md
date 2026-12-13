@@ -882,8 +882,11 @@ Add dated entries for meaningful architecture, documentation, validation and mai
   no longer exposes paid model options; the paid candidate and token-budget
   implementation remains in the repository as legacy reference code only.
 - Added backend enforcement for Hydrogen Free Tier acknowledgement and
-  disabled project-workplace-memory context for those runs. Hydrogen is not
-  selected when Free Tier eligibility cannot be revalidated.
+  disabled project-workplace-memory context for those runs. The UI also requires
+  explicit confirmation that this exact AI Studio project is Free Tier eligible
+  and has no active Cloud Billing account linked, because Google's terms treat
+  Gemini API access through an actively billed project as a Paid Service.
+  Hydrogen is not selected when Free Tier eligibility cannot be revalidated.
 - Redesigned the local Coding Mode page: local session token first, GitHub
   credential second; clarified that the GitHub token is saved once in macOS
   Keychain while the local session token changes when the listener restarts;
