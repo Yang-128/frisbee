@@ -729,10 +729,10 @@ def github_create_pr(request: Request, body: PullRequestRequest):
             raise HTTPException(409, detail)
         _claim_authorization(authorization)
         try:
-            result = publication.get("pull_request_result")
-            if result is None:
-                result = open_pull_request(body.issue, publication, body.summary)
-                publication["pull_request_result"] = copy.deepcopy(result)
+            # A fresh consent always validates current GitHub state; the cache
+            # is refreshed only after the broker confirms that state.
+            result = open_pull_request(body.issue, publication, body.summary)
+            publication["pull_request_result"] = copy.deepcopy(result)
             _complete_authorization(authorization, result)
             return result
         except CodingError as exc:

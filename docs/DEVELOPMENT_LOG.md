@@ -1,3 +1,12 @@
+## 2026-12-13 — Final publication-ref observation and fresh PR authorization
+
+- New publication, deterministic reuse and ambiguous-create recovery now complete all snapshot/parent/allowlist/mode checks, revalidate the approved default-branch name and exact base SHA, then read the publication ref last and require the intended commit SHA.
+- Added injected races that move the publication branch during the final `repository()` base revalidation for both new publication and deterministic reuse. Each fails closed, preserves the externally moved SHA and issues no delete/compensating ref write.
+- Fresh draft-PR consent no longer returns `PUBLISHED[checkpoint_id].pull_request_result` directly. Only a completed replay of the same authorization ID returns its saved result; every new consent calls the broker and updates the convenience cache only after current remote validation succeeds.
+- The broker now GETs the identified PR after the other approved base/head checks for existing-PR reuse, new creation and ambiguous-create recovery. It checks the exact number, repositories, head/base branch and SHA, open state, draft status and merged metadata. New broker tests inject closed, non-draft and merged transitions during final verification; the route regression checks closed, merged and ready-for-review failures despite an existing cached success.
+- The publication-ref read and individual PR GET are the last respective remote-state observations, not atomic guarantees. GitHub can still move either ref or change PR state immediately after observation. No read-then-delete cleanup is introduced.
+- Local validation is not claimed because the repository worktree is not mounted in this execution environment. Exact focused/full-suite, generated-index guard and exact-head CI results will be recorded only after push and workflow completion.
+
 ## 2026-12-12 — F-01-R1/R2 publication-race and draft-PR reuse remediation
 
 - Closed the publication base-identity gap by re-reading the approved default-branch name and exact SHA after blob/tree/commit preparation, immediately before creating the visible deterministic branch ref. Deterministic existing-branch reuse and recovery after an ambiguous ref-create response also revalidate the visible branch pointer and approved base identity before returning success.

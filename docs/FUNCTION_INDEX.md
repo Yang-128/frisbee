@@ -1047,7 +1047,6 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 92 | function | `GeminiHydrogenSelectionTests.test_hydrogen_requires_current_model_availability` |
 
 ### `tests/test_coding_routes.py`
-
 | Line | Kind | Symbol |
 |---:|---|---|
 | 31 | class | `ObservableRouteLock` |
@@ -1125,6 +1124,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 969 | function | `CodingRouteTests.test_draft_pr_api_returns_409_for_active_run` |
 | 993 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id` |
 | 999 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id.cancel_after_checkpoint` |
+| 1014 | function | `CodingRouteTests.test_fresh_pr_authorizations_revalidate_cached_result_and_fail_closed_on_remote_state` |
 
 ### `tests/test_document_generation.py`
 
@@ -1191,7 +1191,6 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 25 | function | `GeminiHydrogenProviderTests.test_hydrogen_is_hidden_by_default_and_explicitly_discoverable.CompatibilityPage.auto_paging_iter` |
 
 ### `tests/test_github_coding.py`
-
 | Line | Kind | Symbol |
 |---:|---|---|
 | 10 | class | `PublicationRaceAPI` |
@@ -1224,67 +1223,75 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 239 | function | `GitHubBrokerTests.FakeAPI.commit` |
 | 243 | function | `GitHubBrokerTests.FakeAPI.issue` |
 | 246 | function | `GitHubBrokerTests.FakeAPI.request` |
-| 267 | function | `GitHubBrokerTests.test_draft_pr_body_reports_each_recorded_verification_state` |
-| 288 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot` |
-| 291 | class | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI` |
-| 292 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__init__` |
-| 320 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__enter__` |
-| 323 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__exit__` |
-| 326 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.repository` |
-| 329 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.ref` |
-| 332 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.ref_optional` |
-| 335 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.commit` |
-| 338 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.tree` |
-| 341 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.blob` |
-| 344 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.request` |
-| 411 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents` |
-| 414 | class | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI` |
-| 415 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__init__` |
-| 442 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__enter__` |
-| 445 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__exit__` |
-| 448 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.repository` |
-| 451 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.ref` |
-| 454 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.ref_optional` |
-| 457 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.commit` |
-| 460 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.tree` |
-| 463 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.blob` |
-| 466 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.request` |
-| 529 | function | `GitHubBrokerTests.test_publish_rechecks_approved_identity_after_blob_tree_and_commit_preparation` |
-| 547 | function | `GitHubBrokerTests.test_publish_revalidates_base_during_deterministic_branch_reuse` |
-| 579 | function | `GitHubBrokerTests.test_publish_recovers_an_ambiguous_ref_creation_only_after_full_revalidation` |
-| 588 | function | `GitHubBrokerTests.test_publish_ambiguous_ref_recovery_rejects_base_drift_and_keeps_ref` |
-| 599 | function | `GitHubBrokerTests.test_publish_ambiguous_recovery_never_deletes_a_ref_moved_by_another_actor` |
-| 609 | function | `GitHubBrokerTests.test_publish_detects_post_creation_base_drift_and_leaves_branch_untouched` |
-| 629 | function | `GitHubBrokerTests.test_publish_detects_branch_movement_after_creation_without_deleting_replacement` |
-| 638 | function | `GitHubBrokerTests.test_draft_pr_reuses_existing_pull_request_for_exact_branch_and_commit` |
-| 650 | function | `GitHubBrokerTests.test_draft_pr_rejects_an_exact_matching_closed_pr_without_writing` |
-| 661 | function | `GitHubBrokerTests.test_draft_pr_rejects_an_exact_matching_merged_pr_without_writing` |
-| 674 | function | `GitHubBrokerTests.test_draft_pr_rejects_an_exact_matching_open_non_draft_pr_without_writing` |
-| 685 | function | `GitHubBrokerTests.test_draft_pr_fails_closed_on_missing_or_malformed_state_and_draft_metadata` |
-| 710 | function | `GitHubBrokerTests.test_draft_pr_never_reuses_wrong_repository_head_commit_or_base` |
-| 743 | function | `GitHubBrokerTests.test_draft_pr_rejects_multiple_conflicting_exact_matches` |
-| 757 | function | `GitHubBrokerTests.test_draft_pr_rejects_exact_and_stale_same_branch_base_conflict` |
-| 773 | function | `GitHubBrokerTests.test_draft_pr_lookup_paginates_before_reusing_an_existing_draft` |
-| 789 | function | `GitHubBrokerTests.test_draft_pr_lookup_fails_closed_when_pagination_exceeds_safety_limit` |
-| 807 | function | `GitHubBrokerTests.test_draft_pr_creation_response_must_confirm_open_draft_and_exact_identity` |
-| 839 | function | `GitHubBrokerTests.test_draft_pr_recovers_lost_create_response_by_reusing_existing_open_draft` |
-| 856 | function | `GitHubBrokerTests.test_draft_pr_post_creation_default_branch_drift_is_not_reported_as_success` |
-| 868 | function | `GitHubBrokerTests.test_draft_pr_uses_the_explicitly_approved_nondefault_named_base_branch` |
-| 880 | function | `GitHubBrokerTests.test_draft_pr_rejects_repository_default_branch_rename` |
-| 891 | function | `GitHubBrokerTests.test_draft_pr_rejects_approved_base_branch_revision_advance` |
-| 903 | function | `GitHubBrokerTests.test_existing_pr_reuse_revalidates_base_identity_after_lookup` |
-| 906 | class | `GitHubBrokerTests.test_existing_pr_reuse_revalidates_base_identity_after_lookup.ChangingAPI` |
-| 907 | function | `GitHubBrokerTests.test_existing_pr_reuse_revalidates_base_identity_after_lookup.ChangingAPI.request` |
-| 921 | function | `GitHubBrokerTests.test_draft_pr_rechecks_base_branch_name_immediately_before_creation` |
-| 924 | class | `GitHubBrokerTests.test_draft_pr_rechecks_base_branch_name_immediately_before_creation.ChangingAPI` |
-| 925 | function | `GitHubBrokerTests.test_draft_pr_rechecks_base_branch_name_immediately_before_creation.ChangingAPI.issue` |
-| 936 | function | `GitHubBrokerTests.test_draft_pr_rechecks_base_revision_immediately_before_creation` |
-| 939 | class | `GitHubBrokerTests.test_draft_pr_rechecks_base_revision_immediately_before_creation.ChangingAPI` |
-| 940 | function | `GitHubBrokerTests.test_draft_pr_rechecks_base_revision_immediately_before_creation.ChangingAPI.issue` |
-| 951 | function | `GitHubBrokerTests.test_draft_pr_rejects_existing_same_branch_entry_with_different_commit` |
-| 965 | function | `GitHubBrokerTests.test_draft_pr_rejects_issue_branch_and_commit_parent_mismatch` |
-| 1000 | function | `GitHubBrokerTests.test_draft_pr_rejects_inconsistent_publication_verification_metadata` |
-| 1010 | function | `GitHubBrokerTests.test_connect_github_maps_keychain_save_failure_to_fixed_error` |
+| 268 | function | `GitHubBrokerTests.test_draft_pr_body_reports_each_recorded_verification_state` |
+| 289 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot` |
+| 292 | class | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI` |
+| 293 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__init__` |
+| 321 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__enter__` |
+| 324 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.__exit__` |
+| 327 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.repository` |
+| 330 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.ref` |
+| 333 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.ref_optional` |
+| 336 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.commit` |
+| 339 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.tree` |
+| 342 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.blob` |
+| 345 | function | `GitHubBrokerTests.test_publish_reuses_the_deterministic_branch_for_an_unchanged_snapshot.PublishingAPI.request` |
+| 412 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents` |
+| 415 | class | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI` |
+| 416 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__init__` |
+| 443 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__enter__` |
+| 446 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.__exit__` |
+| 449 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.repository` |
+| 452 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.ref` |
+| 455 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.ref_optional` |
+| 458 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.commit` |
+| 461 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.tree` |
+| 464 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.blob` |
+| 467 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.request` |
+| 530 | function | `GitHubBrokerTests.test_publish_rechecks_approved_identity_after_blob_tree_and_commit_preparation` |
+| 548 | function | `GitHubBrokerTests.test_publish_revalidates_base_during_deterministic_branch_reuse` |
+| 580 | function | `GitHubBrokerTests.test_publish_recovers_an_ambiguous_ref_creation_only_after_full_revalidation` |
+| 589 | function | `GitHubBrokerTests.test_publish_ambiguous_ref_recovery_rejects_base_drift_and_keeps_ref` |
+| 600 | function | `GitHubBrokerTests.test_publish_ambiguous_recovery_never_deletes_a_ref_moved_by_another_actor` |
+| 610 | function | `GitHubBrokerTests.test_publish_detects_post_creation_base_drift_and_leaves_branch_untouched` |
+| 630 | function | `GitHubBrokerTests.test_publish_detects_branch_movement_after_creation_without_deleting_replacement` |
+| 639 | function | `GitHubBrokerTests.test_draft_pr_reuses_existing_pull_request_for_exact_branch_and_commit` |
+| 651 | function | `GitHubBrokerTests.test_draft_pr_rejects_an_exact_matching_closed_pr_without_writing` |
+| 662 | function | `GitHubBrokerTests.test_draft_pr_rejects_an_exact_matching_merged_pr_without_writing` |
+| 675 | function | `GitHubBrokerTests.test_draft_pr_rejects_an_exact_matching_open_non_draft_pr_without_writing` |
+| 686 | function | `GitHubBrokerTests.test_draft_pr_fails_closed_on_missing_or_malformed_state_and_draft_metadata` |
+| 711 | function | `GitHubBrokerTests.test_draft_pr_never_reuses_wrong_repository_head_commit_or_base` |
+| 744 | function | `GitHubBrokerTests.test_draft_pr_rejects_multiple_conflicting_exact_matches` |
+| 758 | function | `GitHubBrokerTests.test_draft_pr_rejects_exact_and_stale_same_branch_base_conflict` |
+| 774 | function | `GitHubBrokerTests.test_draft_pr_lookup_paginates_before_reusing_an_existing_draft` |
+| 790 | function | `GitHubBrokerTests.test_draft_pr_lookup_fails_closed_when_pagination_exceeds_safety_limit` |
+| 808 | function | `GitHubBrokerTests.test_draft_pr_creation_response_must_confirm_open_draft_and_exact_identity` |
+| 840 | function | `GitHubBrokerTests.test_draft_pr_recovers_lost_create_response_by_reusing_existing_open_draft` |
+| 857 | function | `GitHubBrokerTests.test_draft_pr_post_creation_default_branch_drift_is_not_reported_as_success` |
+| 869 | function | `GitHubBrokerTests.test_draft_pr_uses_the_explicitly_approved_nondefault_named_base_branch` |
+| 881 | function | `GitHubBrokerTests.test_draft_pr_rejects_repository_default_branch_rename` |
+| 892 | function | `GitHubBrokerTests.test_draft_pr_rejects_approved_base_branch_revision_advance` |
+| 904 | function | `GitHubBrokerTests.test_existing_pr_reuse_revalidates_base_identity_after_lookup` |
+| 907 | class | `GitHubBrokerTests.test_existing_pr_reuse_revalidates_base_identity_after_lookup.ChangingAPI` |
+| 908 | function | `GitHubBrokerTests.test_existing_pr_reuse_revalidates_base_identity_after_lookup.ChangingAPI.request` |
+| 922 | function | `GitHubBrokerTests.test_draft_pr_rechecks_base_branch_name_immediately_before_creation` |
+| 925 | class | `GitHubBrokerTests.test_draft_pr_rechecks_base_branch_name_immediately_before_creation.ChangingAPI` |
+| 926 | function | `GitHubBrokerTests.test_draft_pr_rechecks_base_branch_name_immediately_before_creation.ChangingAPI.issue` |
+| 937 | function | `GitHubBrokerTests.test_draft_pr_rechecks_base_revision_immediately_before_creation` |
+| 940 | class | `GitHubBrokerTests.test_draft_pr_rechecks_base_revision_immediately_before_creation.ChangingAPI` |
+| 941 | function | `GitHubBrokerTests.test_draft_pr_rechecks_base_revision_immediately_before_creation.ChangingAPI.issue` |
+| 952 | function | `GitHubBrokerTests.test_draft_pr_rejects_existing_same_branch_entry_with_different_commit` |
+| 966 | function | `GitHubBrokerTests.test_draft_pr_rejects_issue_branch_and_commit_parent_mismatch` |
+| 1001 | function | `GitHubBrokerTests.test_draft_pr_rejects_inconsistent_publication_verification_metadata` |
+| 1011 | function | `GitHubBrokerTests.test_connect_github_maps_keychain_save_failure_to_fixed_error` |
+| 1036 | function | `GitHubBrokerTests.test_publish_detects_ref_movement_during_final_base_revalidation` |
+| 1038 | function | `GitHubBrokerTests.test_publish_detects_ref_movement_during_final_base_revalidation.move_ref_during_final_base_read` |
+| 1051 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation` |
+| 1055 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.move_ref_during_final_base_read` |
+| 1076 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition` |
+| 1082 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition.close_during_final_identity_read` |
+| 1096 | function | `GitHubBrokerTests.test_created_pr_final_get_detects_non_draft_and_merged_transitions` |
+| 1107 | function | `GitHubBrokerTests.test_created_pr_final_get_detects_non_draft_and_merged_transitions.change_during_final_identity_read` |
 
 ### `tests/test_github_credential_validation.py`
 

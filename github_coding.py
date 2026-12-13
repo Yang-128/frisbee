@@ -416,12 +416,12 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
             # The verification above performs several Git object reads. Recheck
             # both the approved base and the visible branch pointer immediately
             # before treating deterministic reuse as a successful publication.
+            validate_approved_base("during deterministic publication reuse")
             if api.ref_optional(branch) != existing_sha:
                 raise CodingError(
                     "The deterministic publication branch changed during verification. "
                     "No successful publication was confirmed; review GitHub before retrying."
                 )
-            validate_approved_base("during deterministic publication reuse")
             return {"branch": branch, "commit_sha": existing_sha, "base_sha": revision,
                     "base_branch": approved_base_branch, "base_branch_sha": approved_base_sha,
                     "changed_paths": changed, "url": f"https://github.com/{REPOSITORY}/tree/{branch}",
@@ -486,12 +486,12 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
         # afterwards. If it drifted, leave the visible branch untouched: DELETE
         # has no expected-SHA condition, so a read-then-delete could remove a ref
         # another actor moved between those requests.
+        validate_approved_base("after the publication branch was created")
         if api.ref_optional(branch) != commit_sha:
             raise CodingError(
-                "The publication branch changed immediately after creation. "
+                "The publication branch changed during final verification. "
                 "No successful publication was confirmed; the branch was left untouched. Review GitHub before retrying."
             )
-        validate_approved_base("after the publication branch was created")
         return {"branch": branch, "commit_sha": commit_sha, "base_sha": revision,
                 "base_branch": approved_base_branch, "base_branch_sha": approved_base_sha,
                 "changed_paths": changed, "url": f"https://github.com/{REPOSITORY}/tree/{branch}",
@@ -558,12 +558,14 @@ def open_pull_request(issue, publication, summary=""):
                 raise CodingError(f"{failure_prefix} has missing or invalid state metadata. Review GitHub manually.")
             if type(draft) is not bool:
                 raise CodingError(f"{failure_prefix} has missing or invalid draft metadata. Review GitHub manually.")
-            if "merged" in item and type(item["merged"]) is not bool:
-                raise CodingError(f"{failure_prefix} has invalid merged metadata. Review GitHub manually.")
+            if type(item.get("merged")) is not bool:
+                raise CodingError(f"{failure_prefix} has missing or invalid merged metadata. Review GitHub manually.")
+            if "merged_at" not in item:
+                raise CodingError(f"{failure_prefix} has missing merged-at metadata. Review GitHub manually.")
             merged_at = item.get("merged_at")
             if merged_at is not None and not isinstance(merged_at, str):
                 raise CodingError(f"{failure_prefix} has invalid merged-at metadata. Review GitHub manually.")
-            if state != "open" or item.get("merged") is True or bool(merged_at):
+            if state != "open" or item["merged"] is True or merged_at is not None:
                 if created:
                     raise CodingError("GitHub created a pull request that is not confirmed open. Review GitHub manually.")
                 raise CodingError(
@@ -647,13 +649,35 @@ def open_pull_request(issue, publication, summary=""):
                     "does not match the approved publication. No PR was reused or created; review GitHub manually."
                 )
             # Closed/merged/ready-for-review PRs require a different approval.
-            result = confirmed_open_draft(exact_matches[0])
-            validate_approved_remote_identity("while checking an existing PR")
-            return result
+            return confirmed_open_draft(exact_matches[0])
+
+        def final_verified_pr(result, *, created=False):
+            """Revalidate approved refs, then observe and validate this exact PR last."""
+            validate_approved_remote_identity("immediately before final pull-request state verification")
+            item = api.request("GET", f"/repos/{REPOSITORY}/pulls/{result['number']}", limit=200_000)
+            if not isinstance(item, dict):
+                raise CodingError("GitHub returned an invalid final pull-request state response. Review GitHub manually.")
+            head = item.get("head")
+            base = item.get("base")
+            head_repo = head.get("repo") if isinstance(head, dict) else None
+            base_repo = base.get("repo") if isinstance(base, dict) else None
+            if (type(item.get("number")) is not int or item["number"] != result["number"]
+                    or not isinstance(head, dict) or not isinstance(base, dict)
+                    or not isinstance(head_repo, dict) or not isinstance(base_repo, dict)
+                    or not isinstance(head_repo.get("full_name"), str)
+                    or not isinstance(base_repo.get("full_name"), str)
+                    or head_repo["full_name"].casefold() != REPOSITORY.casefold()
+                    or base_repo["full_name"].casefold() != REPOSITORY.casefold()
+                    or head.get("ref") != publication["branch"]
+                    or head.get("sha") != publication["commit_sha"]
+                    or base.get("ref") != publication["base_branch"]
+                    or base.get("sha") != publication["base_branch_sha"]):
+                raise CodingError("The final pull-request identity no longer matches the approved publication. Review GitHub manually.")
+            return confirmed_open_draft(item, created=created)
 
         existing_result = lookup_existing_draft_pr()
         if existing_result is not None:
-            return existing_result
+            return final_verified_pr(existing_result)
 
         issue_data = api.issue(issue)
         verification_text = {
@@ -692,7 +716,7 @@ def open_pull_request(issue, publication, summary=""):
                     "The draft PR creation result is uncertain. Review GitHub manually before retrying."
                 ) from None
             if recovered is not None:
-                return recovered
+                return final_verified_pr(recovered)
             raise create_error
         if not isinstance(value, dict):
             raise CodingError("GitHub created a pull request but returned an invalid response. Review GitHub manually.")
@@ -717,5 +741,4 @@ def open_pull_request(issue, publication, summary=""):
         # confirms that the approved default-branch identity and published head
         # still hold after GitHub completed the write. If they drifted, report
         # an uncertain consequential result and leave the PR for manual review.
-        validate_approved_remote_identity("after draft PR creation")
-        return result
+        return final_verified_pr(result, created=True)

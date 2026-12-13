@@ -749,7 +749,7 @@ class CodingRouteTests(unittest.TestCase):
         second, open_again = self.pr_action(body_b)
         self.assertEqual(second, first)
         open_pr.assert_called_once()
-        open_again.assert_not_called()
+        open_again.assert_called_once_with(self.issue, publication, "Reviewed patch")
 
     def test_old_draft_pr_approval_cannot_authorize_replacement_publication(self):
         publication_a = self.server_publication(publication_id="publication-A")
@@ -1009,6 +1009,49 @@ class CodingRouteTests(unittest.TestCase):
         finally:
             RUNS.pop(run_id, None)
 
+
+
+    def test_fresh_pr_authorizations_revalidate_cached_result_and_fail_closed_on_remote_state(self):
+        states = [
+            ("closed", {"state": "closed", "draft": True}, "closed or merged"),
+            ("merged", {"state": "closed", "draft": True, "merged": True}, "closed or merged"),
+            ("ready", {"state": "open", "draft": False}, "open but not a draft"),
+        ]
+        for index, (label, remote_state, error_text) in enumerate(states):
+            with self.subTest(state=label):
+                PUBLISHED.clear()
+                publication = self.server_publication()
+                first_body = self.authorize_pr(publication=publication, consent_id=f"{index + 10:032x}")
+                original_result = {
+                    "number": 27, "url": "https://github.com/Yang-128/my-ai-agent/pull/27",
+                    "state": "open", "draft": True,
+                }
+                with patch("coding_routes.local_request"), \
+                     patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+                     patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
+                     patch("coding_routes.open_pull_request", return_value=original_result) as first_broker:
+                    first = github_create_pr(SimpleNamespace(), first_body)
+                self.assertEqual(first, original_result)
+                self.assertEqual(PUBLISHED[self.checkpoint_id]["pull_request_result"], original_result)
+                first_broker.assert_called_once()
+
+                fresh_body = self.authorize_pr(publication=publication, consent_id=f"{index + 20:032x}")
+                with patch("coding_routes.local_request"), \
+                     patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+                     patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
+                     patch("coding_routes.open_pull_request", side_effect=CodingError(
+                         f"Remote PR state {remote_state!r} rejected: {error_text}"
+                     )) as fresh_broker:
+                    with self.assertRaises(HTTPException) as raised:
+                        github_create_pr(SimpleNamespace(), fresh_body)
+                self.assertEqual(raised.exception.status_code, 422)
+                self.assertIn(error_text, raised.exception.detail)
+                fresh_broker.assert_called_once_with(self.issue, publication, "Reviewed patch")
+                failed = AUTHORIZATIONS[fresh_body.authorization_id]
+                self.assertEqual(failed["status"], "failed")
+                self.assertIsNone(failed["result"])
+                self.assertEqual(PUBLISHED[self.checkpoint_id]["pull_request_result"], original_result)
+                self.assertNotEqual(raised.exception.detail, original_result)
 
 if __name__ == "__main__":
     unittest.main()
