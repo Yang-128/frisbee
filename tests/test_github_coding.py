@@ -1088,7 +1088,12 @@ class GitHubBrokerTests(unittest.TestCase):
 
         def observe_final_publication_ref(current, branch_name, observed_sha):
             if branch_name == branch:
-                observed.append(("final_publication_ref_read", branch_name, observed_sha))
+                if current.final_base_ref_observed:
+                    observed.append(("final_publication_ref_read", branch_name, observed_sha))
+                elif not current.reuse_snapshot_reconstructed:
+                    observed.append(("publication_ref_probe", branch_name, observed_sha))
+                else:
+                    observed.append(("publication_ref_read_before_final_base", branch_name, observed_sha))
 
         api.on_ref = move_publication_ref_during_final_approved_base_read
         api.on_ref_optional = observe_final_publication_ref
@@ -1109,13 +1114,15 @@ class GitHubBrokerTests(unittest.TestCase):
 
         event_names = [event[0] for event in observed]
         self.assertEqual(event_names, [
+            "publication_ref_probe",
             "reuse_source_snapshot_reconstructed",
             "final_approved_base_ref_read",
             "final_publication_ref_read",
         ])
         self.assertTrue(api.final_base_ref_observed)
-        self.assertEqual(observed[1], ("final_approved_base_ref_read", "main", api.base))
-        self.assertEqual(observed[2], ("final_publication_ref_read", branch, "f" * 40))
+        self.assertEqual(observed[0], ("publication_ref_probe", branch, first["commit_sha"]))
+        self.assertEqual(observed[2], ("final_approved_base_ref_read", "main", api.base))
+        self.assertEqual(observed[3], ("final_publication_ref_read", branch, "f" * 40))
         self.assertEqual(api.branches[branch], "f" * 40)
         self.assertNotEqual(api.branches[branch], first["commit_sha"])
         new_requests = api.requests[initial_write_count:]
@@ -1212,9 +1219,14 @@ class GitHubBrokerTests(unittest.TestCase):
                         )
                     api.on_pr_get = lambda current, item, change=mutate: change(item)
                     final_get_path = f"/repos/{github_coding.REPOSITORY}/pulls/{pr_number}"
+                    effective_error = expected_error
+                    if flow != "existing-reuse" and label in {
+                        "merged flag true while open", "merged_at set while merged false",
+                    }:
+                        effective_error = "not confirmed open"
                     with patch("github_coding._saved_token", return_value="fixture-token"), \
                          patch("github_coding.GitHubAPI", return_value=api):
-                        with self.assertRaisesRegex(CodingError, expected_error):
+                        with self.assertRaisesRegex(CodingError, effective_error):
                             github_coding.open_pull_request(123, publication, "Approved summary")
                     self.assertIn(("GET", final_get_path, None), api.requests)
                     self.assertEqual(
