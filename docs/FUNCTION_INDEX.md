@@ -1292,7 +1292,6 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1076 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition` |
 | 1082 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition.close_during_final_identity_read` |
 | 1096 | function | `GitHubBrokerTests.test_created_pr_final_get_detects_non_draft_and_merged_transitions` |
-| 1107 | function | `GitHubBrokerTests.test_created_pr_final_get_detects_non_draft_and_merged_transitions.change_during_final_identity_read` |
 
 ### `tests/test_github_credential_validation.py`
 
