@@ -653,7 +653,8 @@ def open_pull_request(issue, publication, summary=""):
 
         def final_verified_pr(result, *, created=False):
             """Revalidate approved refs, then observe and validate this exact PR last."""
-            validate_approved_remote_identity("immediately before final pull-request state verification")
+            stage = "after draft PR creation" if created else "while checking an existing PR"
+            validate_approved_remote_identity(stage + ", before final pull-request state verification")
             item = api.request("GET", f"/repos/{REPOSITORY}/pulls/{result['number']}", limit=200_000)
             if not isinstance(item, dict):
                 raise CodingError("GitHub returned an invalid final pull-request state response. Review GitHub manually.")

@@ -630,7 +630,7 @@ class GitHubBrokerTests(unittest.TestCase):
     def test_publish_detects_branch_movement_after_creation_without_deleting_replacement(self):
         api = PublicationRaceAPI()
         api.on_ref_created = lambda current, branch, sha: current.branches.__setitem__(branch, "f" * 40)
-        with self.assertRaisesRegex(CodingError, "publication branch changed immediately after creation"):
+        with self.assertRaisesRegex(CodingError, "publication branch changed during final verification"):
             self.publish_fixture(api)
         branch = next(iter(api.branches))
         self.assertEqual(api.branches[branch], "f" * 40)
@@ -1095,9 +1095,9 @@ class GitHubBrokerTests(unittest.TestCase):
 
     def test_created_pr_final_get_detects_non_draft_and_merged_transitions(self):
         cases = [
-            ("ready", {"draft": False}, "open but not a draft"),
+            ("ready", {"draft": False}, "not a draft"),
             ("merged", {"state": "closed", "merged": True,
-                        "merged_at": "2026-12-12T20:00:00Z"}, "closed or merged"),
+                        "merged_at": "2026-12-12T20:00:00Z"}, "not confirmed open"),
         ]
         for label, changes, expected_error in cases:
             with self.subTest(label=label):
