@@ -1,4 +1,4 @@
-"""Ensure paid Gemini Hydrogen is hidden from ordinary provider discovery."""
+"""Ensure Gemini Hydrogen is hidden from normal chat but visible to coding free-tier discovery."""
 import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
@@ -30,7 +30,7 @@ class GeminiHydrogenProviderTests(unittest.TestCase):
         ))
         with patch("providers.get_provider_client", return_value=client):
             ordinary = get_available_models("gemini", strict=True)
-            coding = get_available_models("gemini", strict=True, include_paid_hydrogen=True)
+            coding = get_available_models("gemini", strict=True, include_hydrogen=True)
         self.assertNotIn("gemini-4-hydrogen", {model["id"] for model in ordinary})
         hydrogen = next(model for model in coding if model["id"] == "gemini-4-hydrogen")
         self.assertTrue(hydrogen["capabilities"]["tools"])
