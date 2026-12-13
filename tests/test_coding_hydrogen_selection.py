@@ -150,7 +150,7 @@ class GeminiHydrogenSelectionTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         page = (root / "static" / "coding.html").read_text(encoding="utf-8")
         script = (root / "static" / "coding.js").read_text(encoding="utf-8")
-        self.assertLess(page.index('class="session-panel"'), page.index('id="github-connection"'))
+        self.assertLess(page.index('class="panel session-panel"'), page.index('id="github-connection"'))
         self.assertLess(page.index('id="api-development"'), page.index('id="external"'))
         self.assertIn('<details class="panel advanced-panel external-card" id="external">', page)
         self.assertNotIn('id="paid-approved"', page)
