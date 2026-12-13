@@ -1,6 +1,7 @@
 """Gemini 4 Hydrogen Free Tier and hidden legacy paid-path regressions."""
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -125,6 +126,37 @@ class GeminiHydrogenSelectionTests(unittest.TestCase):
     def test_hydrogen_start_accepts_free_tier_acknowledgement_without_paid_budget(self):
         result = self._authorize_hydrogen_start(approved=True)
         self.assertIn("authorization_id", result)
+
+    def test_free_hydrogen_run_does_not_reserve_a_paid_budget(self):
+        selection = {"provider": "gemini", "model": "gemini-4-hydrogen"}
+        with (
+            patch("coding_chain.free_candidates", return_value=[selection]),
+            patch("gemini_hydrogen.HydrogenBudget", side_effect=AssertionError("paid budget must not be reserved")),
+        ):
+            result = run_chain(
+                1, threading.Event(), lambda *args, **kwargs: None,
+                selections=[selection], store=object(),
+                source=lambda: ("a" * 40, {"chat.py": "pass\\n"}),
+                stage=lambda *args, **kwargs: {"status": "review", "reason": "tests passed"},
+                interval_for=lambda provider, model: 13,
+                client=lambda provider: object(),
+                hydrogen_free_data_approved=True,
+                use_github_source=False,
+            )
+        self.assertEqual(result["status"], "review")
+        self.assertNotIn("paid_budget", result)
+
+    def test_page_orders_credentials_and_primary_workflow(self):
+        root = Path(__file__).resolve().parents[1]
+        page = (root / "static" / "coding.html").read_text(encoding="utf-8")
+        script = (root / "static" / "coding.js").read_text(encoding="utf-8")
+        self.assertLess(page.index('class="session-panel"'), page.index('id="github-connection"'))
+        self.assertLess(page.index('id="api-development"'), page.index('id="external"'))
+        self.assertIn('<details class="panel advanced-panel external-card" id="external">', page)
+        self.assertNotIn('id="paid-approved"', page)
+        self.assertNotIn('id="paid-budget-usd"', page)
+        self.assertNotIn("result.paid_models", script)
+        self.assertIn("Enter the local coding session token first.", script)
 
     def test_run_chain_enforces_free_tier_privacy_boundary(self):
         with patch("coding_chain.free_candidates", return_value=[{
