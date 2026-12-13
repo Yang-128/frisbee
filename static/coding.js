@@ -10,6 +10,7 @@ let publishedCheckpoint = "";
 let publishedPublicationIdentity = "";
 let checkpoints = [];
 async function api(path, method = "GET", body) {
+  if (!activeToken) throw new Error("Enter the local coding session token first.");
   const headers = {"X-Coding-Token": activeToken};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {method, headers, cache: "no-store",
