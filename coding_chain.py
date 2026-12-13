@@ -99,7 +99,7 @@ def model_interval(provider, model):
     if provider == "gemini":
         limits = get_gemini_limits(model)
         if limits and limits.get("rpm"):
-            # Hydrogen uses a CountTokens preflight plus the inference request.
+            # Keep Hydrogen pacing conservative until project-specific free quota is known.
             floor = 26.0 if model == "gemini-4-hydrogen" else 5.5
             return max(floor, (130 if model == "gemini-4-hydrogen" else 65) / limits["rpm"])
     return 13.0
@@ -125,7 +125,7 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
     hydrogen_selections = [s for s in selections if is_paid_coding_only_model(s.get("model"))]
     if any(s.get("provider") != "gemini" or s.get("model") != "gemini-4-hydrogen"
            for s in hydrogen_selections):
-        raise CodingError("Gemini 4 Hydrogen is available only through the dedicated Gemini paid coding route.")
+        raise CodingError("Gemini 4 Hydrogen is available only through the Google Gemini Coding Mode route.")
     hydrogen_selected = bool(hydrogen_selections)
     hydrogen_free_selected = False
     if hydrogen_selected:
