@@ -1291,15 +1291,11 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1051 | function | `GitHubBrokerTests.test_publish_detects_ref_movement_during_final_base_revalidation.move_ref_during_final_base_read` |
 | 1064 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation` |
 | 1073 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.reconstruct_reuse_source_snapshot` |
-| 1073 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.reconstruct_reuse_source_snapshot` |
 | 1082 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.move_publication_ref_during_final_approved_base_read` |
-| 1082 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.move_publication_ref_during_final_approved_base_read` |
-| 1089 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.observe_final_publication_ref` |
 | 1089 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.observe_final_publication_ref` |
 | 1125 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition` |
 | 1131 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition.close_during_final_identity_read` |
 | 1145 | function | `GitHubBrokerTests.test_created_pr_final_get_detects_non_draft_and_merged_transitions` |
-| 1171 | function | `GitHubBrokerTests.test_final_individual_pr_get_rejects_identity_and_metadata_tampering_across_all_paths` |
 | 1171 | function | `GitHubBrokerTests.test_final_individual_pr_get_rejects_identity_and_metadata_tampering_across_all_paths` |
 
 ### `tests/test_github_credential_validation.py`
