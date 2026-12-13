@@ -341,11 +341,22 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
     branch = f"agent/issue-{issue}-{snapshot_digest[:16]}"
 
     with GitHubAPI(token) as api:
+        def validate_approved_base(stage):
+            """Re-read both halves of the approved identity at a publication boundary."""
+            current_repo = api.repository()
+            if current_repo["default_branch"] != approved_base_branch:
+                raise CodingError(
+                    "The repository default branch changed " + stage
+                    + ". No successful publication was confirmed; review GitHub before retrying."
+                )
+            if api.ref(approved_base_branch) != approved_base_sha:
+                raise CodingError(
+                    "The approved base branch revision changed " + stage
+                    + ". No successful publication was confirmed; review GitHub before retrying."
+                )
+
+        validate_approved_base("after publication approval")
         repo = api.repository()
-        if repo["default_branch"] != approved_base_branch:
-            raise CodingError("The repository default branch changed after publication approval. Approve the current branch again.")
-        if api.ref(approved_base_branch) != approved_base_sha:
-            raise CodingError("The approved base branch revision changed after publication approval. Start a fresh coding run before publishing.")
         commit = api.commit(revision)
         original, modes = {}, {}
         base_unselected_objects = {}
@@ -402,6 +413,15 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
             existing_revision, existing_files = remote_source(existing_sha, api=api)
             if existing_revision != existing_sha or existing_files != after:
                 raise CodingError("The deterministic publication branch exists with different snapshot contents.")
+            # The verification above performs several Git object reads. Recheck
+            # both the approved base and the visible branch pointer immediately
+            # before treating deterministic reuse as a successful publication.
+            if api.ref_optional(branch) != existing_sha:
+                raise CodingError(
+                    "The deterministic publication branch changed during verification. "
+                    "No successful publication was confirmed; review GitHub before retrying."
+                )
+            validate_approved_base("during deterministic publication reuse")
             return {"branch": branch, "commit_sha": existing_sha, "base_sha": revision,
                     "base_branch": approved_base_branch, "base_branch_sha": approved_base_sha,
                     "changed_paths": changed, "url": f"https://github.com/{REPOSITORY}/tree/{branch}",
@@ -435,18 +455,43 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
         commit_sha = new_commit.get("sha")
         if not isinstance(commit_sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", commit_sha):
             raise CodingError("GitHub did not create a valid commit.")
+
+        # Blob/tree/commit creation writes only unreferenced Git objects. The
+        # branch ref is the first visible publication effect, so repeat the
+        # complete base-identity read at the last possible point before it.
+        validate_approved_base("during publication object preparation")
         try:
             api.request("POST", f"/repos/{REPOSITORY}/git/refs", {
                 "ref": "refs/heads/" + branch, "sha": commit_sha,
             }, limit=100_000)
-        except CodingError:
+        except CodingError as create_error:
             # A second publisher outside this local listener may have created
             # the deterministic ref between lookup and POST. Reuse only if its
-            # complete source snapshot and first parent match this authorization.
-            existing_sha = api.ref_optional(branch)
+            # complete source snapshot, first parent and still-current approved
+            # base all match this authorization. A lost response is handled by
+            # the same read/verify path; no blind retry or compensating delete.
+            try:
+                existing_sha = api.ref_optional(branch)
+            except CodingError:
+                raise CodingError(
+                    "GitHub publication ref creation has an uncertain result. "
+                    "Inspect the deterministic branch before requesting publication again."
+                ) from None
             if not existing_sha:
-                raise
+                raise create_error
             return reuse_existing(existing_sha)
+
+        # GitHub's create-ref endpoint cannot atomically compare the independent
+        # default-branch ref with this new branch write. Detect drift immediately
+        # afterwards. If it drifted, leave the visible branch untouched: DELETE
+        # has no expected-SHA condition, so a read-then-delete could remove a ref
+        # another actor moved between those requests.
+        if api.ref_optional(branch) != commit_sha:
+            raise CodingError(
+                "The publication branch changed immediately after creation. "
+                "No successful publication was confirmed; the branch was left untouched. Review GitHub before retrying."
+            )
+        validate_approved_base("after the publication branch was created")
         return {"branch": branch, "commit_sha": commit_sha, "base_sha": revision,
                 "base_branch": approved_base_branch, "base_branch_sha": approved_base_sha,
                 "changed_paths": changed, "url": f"https://github.com/{REPOSITORY}/tree/{branch}",
@@ -494,41 +539,121 @@ def open_pull_request(issue, publication, summary=""):
                 or parents[0].get("sha") != publication["base_sha"]):
             raise CodingError("The published commit is not based on this checkpoint's recorded source revision.")
 
-        # Query GitHub before creation so a lost response or process restart
-        # cannot turn a replay into a second PR for the same branch and commit.
+        # The filtered lookup is repeated after an ambiguous create response,
+        # so a lost HTTP response cannot lead to a duplicate PR on retry.
         owner, _name = REPOSITORY.split("/", 1)
         head_filter = quote(f"{owner}:{publication['branch']}", safe="")
         base_filter = quote(publication["base_branch"], safe="")
-        existing = api.request(
-            "GET",
-            f"/repos/{REPOSITORY}/pulls?state=all&head={head_filter}&base={base_filter}&per_page=100",
-            limit=1_000_000,
+        lookup_path = (
+            f"/repos/{REPOSITORY}/pulls?state=all&head={head_filter}"
+            f"&base={base_filter}&per_page=100&page="
         )
-        if not isinstance(existing, list):
-            raise CodingError("GitHub returned an invalid pull-request lookup response.")
-        for item in existing:
-            if not isinstance(item, dict):
-                continue
-            head = item.get("head") or {}
-            base = item.get("base") or {}
-            if not isinstance(head, dict) or not isinstance(base, dict):
-                continue
-            head_repo = head.get("repo") or {}
-            repository_name = head_repo.get("full_name") if isinstance(head_repo, dict) else None
-            if (head.get("ref") == publication["branch"]
-                    and head.get("sha") == publication["commit_sha"]
-                    and isinstance(repository_name, str)
-                    and repository_name.casefold() == REPOSITORY.casefold()
-                    and base.get("ref") == publication["base_branch"]
-                    and type(item.get("number")) is int):
-                # Even an idempotent read must not report success against a base
-                # identity that changed while the existing-PR lookup was running.
-                validate_approved_remote_identity("while checking an existing PR")
-                url = item.get("html_url")
-                state = item.get("state")
-                return {"number": item["number"], "url": url if isinstance(url, str) else "",
-                        "state": state if isinstance(state, str) else "",
-                        "draft": bool(item.get("draft"))}
+
+        def confirmed_open_draft(item, *, created=False):
+            """Return a result only for a fully identified, confirmed open draft PR."""
+            failure_prefix = "GitHub did not confirm the new pull request" if created else "An exact matching pull request already exists"
+            state = item.get("state")
+            draft = item.get("draft")
+            if not isinstance(state, str) or state not in {"open", "closed"}:
+                raise CodingError(f"{failure_prefix} has missing or invalid state metadata. Review GitHub manually.")
+            if type(draft) is not bool:
+                raise CodingError(f"{failure_prefix} has missing or invalid draft metadata. Review GitHub manually.")
+            if "merged" in item and type(item["merged"]) is not bool:
+                raise CodingError(f"{failure_prefix} has invalid merged metadata. Review GitHub manually.")
+            merged_at = item.get("merged_at")
+            if merged_at is not None and not isinstance(merged_at, str):
+                raise CodingError(f"{failure_prefix} has invalid merged-at metadata. Review GitHub manually.")
+            if state != "open" or item.get("merged") is True or bool(merged_at):
+                if created:
+                    raise CodingError("GitHub created a pull request that is not confirmed open. Review GitHub manually.")
+                raise CodingError(
+                    "An exact matching pull request is closed or merged. It was not reopened; review it manually."
+                )
+            if draft is not True:
+                if created:
+                    raise CodingError("GitHub created a pull request that is not a draft. It was not converted.")
+                raise CodingError(
+                    "An exact matching pull request is open but not a draft. It was not converted; review it manually."
+                )
+            number = item.get("number")
+            url = item.get("html_url")
+            expected_url = f"https://github.com/{REPOSITORY}/pull/{number}"
+            if (type(number) is not int or not 1 <= number <= 1_000_000
+                    or not isinstance(url, str) or url != expected_url):
+                raise CodingError(f"{failure_prefix} has invalid number or URL metadata. Review GitHub manually.")
+            return {"number": number, "url": url, "state": "open", "draft": True}
+
+        def lookup_existing_draft_pr():
+            """Return only one exact open draft; reject conflicting same-ref candidates."""
+            existing = []
+            for page in range(1, 21):
+                page_items = api.request(
+                    "GET", lookup_path + str(page), limit=1_000_000,
+                )
+                if not isinstance(page_items, list):
+                    raise CodingError("GitHub returned an invalid pull-request lookup response.")
+                if len(page_items) > 100:
+                    raise CodingError("GitHub returned an oversized pull-request lookup page.")
+                existing.extend(page_items)
+                if len(page_items) < 100:
+                    break
+            else:
+                raise CodingError(
+                    "The matching pull-request lookup exceeded its safety limit. Review GitHub before retrying."
+                )
+
+            publication_candidates = []
+            exact_matches = []
+            for item in existing:
+                if not isinstance(item, dict):
+                    raise CodingError("GitHub returned an invalid pull-request lookup entry.")
+                head = item.get("head")
+                base = item.get("base")
+                if not isinstance(head, dict) or not isinstance(base, dict):
+                    raise CodingError("GitHub returned incomplete pull-request identity metadata.")
+                # The lookup is filtered by this repository's owner/head and exact
+                # base name, but still verify the complete identity from the object.
+                if head.get("ref") != publication["branch"] or base.get("ref") != publication["base_branch"]:
+                    continue
+                head_repo = head.get("repo")
+                base_repo = base.get("repo")
+                if not isinstance(head_repo, dict) or not isinstance(base_repo, dict):
+                    raise CodingError("GitHub returned incomplete pull-request repository metadata.")
+                head_repository = head_repo.get("full_name")
+                base_repository = base_repo.get("full_name")
+                head_sha = head.get("sha")
+                base_sha = base.get("sha")
+                if (not isinstance(head_repository, str) or not isinstance(base_repository, str)
+                        or not isinstance(head_sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", head_sha)
+                        or not isinstance(base_sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", base_sha)):
+                    raise CodingError("GitHub returned incomplete pull-request revision metadata.")
+                publication_candidates.append(item)
+                if (head_repository.casefold() == REPOSITORY.casefold()
+                        and base_repository.casefold() == REPOSITORY.casefold()
+                        and head_sha == publication["commit_sha"]
+                        and base_sha == publication["base_branch_sha"]):
+                    exact_matches.append(item)
+
+            if len(publication_candidates) > 1:
+                raise CodingError(
+                    "Multiple pull requests already use this publication branch and base. "
+                    "No PR was reused; review GitHub manually."
+                )
+            if not publication_candidates:
+                return None
+            if len(exact_matches) != 1:
+                raise CodingError(
+                    "A pull request already uses this publication branch and base, but its repository or revision "
+                    "does not match the approved publication. No PR was reused or created; review GitHub manually."
+                )
+            # Closed/merged/ready-for-review PRs require a different approval.
+            result = confirmed_open_draft(exact_matches[0])
+            validate_approved_remote_identity("while checking an existing PR")
+            return result
+
+        existing_result = lookup_existing_draft_pr()
+        if existing_result is not None:
+            return existing_result
 
         issue_data = api.issue(issue)
         verification_text = {
@@ -551,9 +676,46 @@ def open_pull_request(issue, publication, summary=""):
         # Re-read the approved base and published head immediately before the
         # write so a branch advance/rename during preparation cannot retarget PR.
         validate_approved_remote_identity("before draft PR creation")
-        value = api.request("POST", f"/repos/{REPOSITORY}/pulls", {
-            "title": f"Fix #{issue}: {issue_data['title']}"[:250],
-            "head": publication["branch"], "base": publication["base_branch"], "body": body, "draft": True,
-        }, limit=200_000)
-        return {"number": value.get("number"), "url": value.get("html_url", ""),
-                "state": value.get("state", ""), "draft": bool(value.get("draft"))}
+        try:
+            value = api.request("POST", f"/repos/{REPOSITORY}/pulls", {
+                "title": f"Fix #{issue}: {issue_data['title']}"[:250],
+                "head": publication["branch"], "base": publication["base_branch"], "body": body, "draft": True,
+            }, limit=200_000)
+        except CodingError as create_error:
+            # The request may have committed remotely even when its response was
+            # lost. Recover only through the same fully paginated identity/state
+            # check; never blindly replay the create request.
+            try:
+                recovered = lookup_existing_draft_pr()
+            except CodingError:
+                raise CodingError(
+                    "The draft PR creation result is uncertain. Review GitHub manually before retrying."
+                ) from None
+            if recovered is not None:
+                return recovered
+            raise create_error
+        if not isinstance(value, dict):
+            raise CodingError("GitHub created a pull request but returned an invalid response. Review GitHub manually.")
+        response_head = value.get("head")
+        response_base = value.get("base")
+        if not isinstance(response_head, dict) or not isinstance(response_base, dict):
+            raise CodingError("GitHub created a pull request but omitted its identity metadata. Review GitHub manually.")
+        response_head_repo = response_head.get("repo")
+        response_base_repo = response_base.get("repo")
+        response_head_repository = response_head_repo.get("full_name") if isinstance(response_head_repo, dict) else None
+        response_base_repository = response_base_repo.get("full_name") if isinstance(response_base_repo, dict) else None
+        if (not isinstance(response_head_repository, str) or not isinstance(response_base_repository, str)
+                or response_head_repository.casefold() != REPOSITORY.casefold()
+                or response_base_repository.casefold() != REPOSITORY.casefold()
+                or response_head.get("ref") != publication["branch"]
+                or response_head.get("sha") != publication["commit_sha"]
+                or response_base.get("ref") != publication["base_branch"]
+                or response_base.get("sha") != publication["base_branch_sha"]):
+            raise CodingError("GitHub created a pull request that does not match the approved publication. Review GitHub manually.")
+        result = confirmed_open_draft(value, created=True)
+        # The PR response describes the explicit base, while this final read
+        # confirms that the approved default-branch identity and published head
+        # still hold after GitHub completed the write. If they drifted, report
+        # an uncertain consequential result and leave the PR for manual review.
+        validate_approved_remote_identity("after draft PR creation")
+        return result

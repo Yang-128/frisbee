@@ -108,16 +108,40 @@ Configured scopes include Calendar events, Google Tasks access (including approv
    remote side effects and cached results.
 8. Publication approval captures the repository default-branch name and exact
    ref SHA; the SHA must equal the checkpoint's pinned source revision. The route
-   and GitHub broker revalidate both before any write. The publication record and
-   identity retain this explicit base-branch pair. An unchanged snapshot reuses
-   its deterministic issue branch; a changed snapshot requires fresh consent.
+   and GitHub broker revalidate both before object writes, and the broker repeats
+   the check after blob/tree/commit preparation immediately before creating the
+   visible branch ref. It reads back the new ref and revalidates the base before
+   reporting success. Deterministic reuse and ambiguous ref-create recovery also
+   revalidate the base identity and exact branch pointer after full snapshot
+   verification. A detectable post-create drift fails the operation and leaves
+   the branch untouched; no read-then-delete cleanup is attempted because GitHub
+   ref deletion has no expected-SHA condition. GitHub does not offer an atomic
+   compare-and-swap between the default-branch ref and creation of another ref,
+   so a change after either final observation, or an ABA change/reversion
+   between observations, remains an external race limitation. The publication
+   record and identity retain the explicit base-branch pair. An unchanged
+   snapshot reuses its deterministic issue branch; a
+   changed snapshot requires fresh consent.
 9. Draft-PR consent binds the exact publication, branch, commit, approved base
    branch name and revision, workspace version, verification and summary. The
    action route and broker revalidate the approved base identity, and the broker
-   checks it again immediately before PR creation. Existing-PR lookup and the
-   creation payload use that exact approved branch, never a newly resolved
-   default. Neither operation merges a pull request; automatic merging is not
-   enabled.
+   checks it again immediately before PR creation. Existing-PR lookup is
+   paginated (up to 20 pages of 100, failing closed if the limit is exhausted)
+   and must match repository, head branch/SHA and base repository,
+   branch/SHA. Reuse is allowed only for a confirmed open draft PR. Closed,
+   merged, ready-for-review, malformed or conflicting exact matches fail closed;
+   a same-branch/base candidate with a different repository or revision also
+   blocks creation rather than being treated as absent. The broker does not
+   reopen, convert or silently create a replacement. After an ambiguous create
+   response, the broker repeats this same lookup and recovers only one exact open
+   draft; it never blindly replays the create POST. The creation response is
+   validated as an exact open draft, then the approved default-branch identity
+   and published head are revalidated after creation before the frontend reports
+   success. If that final check fails, the newly created PR is left for manual
+   inspection and is not reported as successfully opened. The creation payload
+   uses the explicitly approved branch,
+   never a newly resolved default. Neither operation merges a pull request;
+   automatic merging is not enabled.
 10. The browser consumes one-time approval controls on every attempt and
     invalidates pending grants when the associated issue, checkpoint, model,
     source, memory, paid-use/budget, token, GitHub connection or publication

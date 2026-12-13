@@ -25,7 +25,7 @@ from coding_routes import (
 from coding_routes import _publish_state_fingerprint, _pull_request_state_fingerprint
 from coding_checkpoints import latest_verification
 from external_development import snapshot_version
-from terminal_runner import CodingCancelled
+from terminal_runner import CodingCancelled, CodingError
 
 
 class ObservableRouteLock:
@@ -713,6 +713,32 @@ class CodingRouteTests(unittest.TestCase):
         replay, replay_open = self.pr_action(body)
         self.assertEqual(replay, first)
         open_pr.assert_called_once()
+        replay_open.assert_not_called()
+
+    def test_draft_pr_broker_rejection_is_cached_as_failure_not_reported_as_opened(self):
+        publication = self.server_publication()
+        body = self.authorize_pr(publication=publication)
+        error = CodingError(
+            "An exact matching pull request is closed or merged. It was not reopened; review it manually."
+        )
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
+             patch("coding_routes.open_pull_request", side_effect=error) as open_pr:
+            with self.assertRaises(HTTPException) as first:
+                github_create_pr(SimpleNamespace(), body)
+        self.assertEqual(first.exception.status_code, 422)
+        record = AUTHORIZATIONS[body.authorization_id]
+        self.assertEqual(record["status"], "failed")
+        self.assertIsNone(record["result"])
+        open_pr.assert_called_once()
+
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.open_pull_request") as replay_open:
+            with self.assertRaises(HTTPException) as replay:
+                github_create_pr(SimpleNamespace(), body)
+        self.assertEqual(replay.exception.status_code, 422)
+        self.assertIn("closed or merged", replay.exception.detail)
         replay_open.assert_not_called()
 
     def test_fresh_draft_pr_approval_for_same_publication_reuses_existing_pr(self):

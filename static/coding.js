@@ -625,6 +625,10 @@ byId("open-github-pr").addEventListener("click", async () => {
       ...parameters, authorization_id: pendingPrAuthorization.authorization_id
     });
     pendingPrAuthorization = null;
+    if (!result || result.state !== "open" || result.draft !== true
+        || !Number.isInteger(result.number) || typeof result.url !== "string" || !result.url) {
+      throw new Error("GitHub did not confirm an open draft pull request. Review GitHub manually before retrying.");
+    }
     byId("github-publish-status").textContent = "Draft PR #" + result.number + " opened: " + result.url;
   } catch (error) {
     if (resetOnRejectedAuthorization(error)) pendingPrAuthorization = null;

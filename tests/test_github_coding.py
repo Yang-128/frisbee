@@ -7,6 +7,120 @@ import github_coding
 from terminal_runner import CodingError
 
 
+class PublicationRaceAPI:
+    """Mutable offline GitHub fixture for publication-boundary race tests."""
+
+    def __init__(self):
+        import hashlib
+
+        self.base = "a" * 40
+        self.default_branch = "main"
+        self.base_ref = self.base
+        self.base_tree = "b" * 40
+        self.published_tree = "d" * 40
+        self.published_commit = "e" * 40
+        self.branches = {}
+        self.blobs = {}
+        self.trees = {}
+        self.commits = {
+            self.base: {"sha": self.base, "tree": {"sha": self.base_tree}, "parents": []}
+        }
+        self.requests = []
+        self.on_prepare = {}
+        self.on_blob_read = None
+        self.on_ref_created = None
+        self.raise_after_ref_create = False
+        self.blob_read_count = 0
+        original = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'base'\n",
+            "scripts/check.py": "pass\n",
+            ".env": "TOKEN=fixture-secret\n",
+        }
+        entries = []
+        for path, content in original.items():
+            sha = hashlib.sha1(content.encode()).hexdigest()
+            self.blobs[sha] = content
+            entries.append({"path": path, "type": "blob", "mode": "100644",
+                            "sha": sha, "size": len(content.encode())})
+        self.trees[self.base_tree] = entries
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def repository(self):
+        return {"default_branch": self.default_branch}
+
+    def ref(self, branch):
+        return self.base_ref if branch == "main" else self.branches.get(branch)
+
+    def ref_optional(self, branch):
+        return self.branches.get(branch)
+
+    def commit(self, revision):
+        if revision not in self.commits:
+            raise CodingError("GitHub resource not found or not accessible to this token.")
+        return self.commits[revision]
+
+    def tree(self, tree_sha):
+        return list(self.trees[tree_sha])
+
+    def blob(self, sha, size):
+        self.blob_read_count += 1
+        if self.on_blob_read:
+            self.on_blob_read(self)
+        return self.blobs[sha]
+
+    def _prepare(self, stage):
+        callback = self.on_prepare.pop(stage, None)
+        if callback:
+            callback(self)
+
+    def request(self, method, path, payload=None, **kwargs):
+        import base64
+        import hashlib
+
+        self.requests.append((method, path, payload))
+        if path.endswith("/git/blobs"):
+            content = base64.b64decode(payload["content"]).decode("utf-8")
+            sha = hashlib.sha1(content.encode()).hexdigest()
+            self.blobs[sha] = content
+            self._prepare("blob")
+            return {"sha": sha}
+        if path.endswith("/git/trees"):
+            current = {entry["path"]: dict(entry) for entry in self.trees[payload["base_tree"]]}
+            for entry in payload["tree"]:
+                if entry["sha"] is None:
+                    current.pop(entry["path"], None)
+                else:
+                    current[entry["path"]] = {
+                        **entry, "size": len(self.blobs[entry["sha"]].encode("utf-8"))
+                    }
+            self.trees[self.published_tree] = list(current.values())
+            self._prepare("tree")
+            return {"sha": self.published_tree}
+        if path.endswith("/git/commits"):
+            self.commits[self.published_commit] = {
+                "sha": self.published_commit,
+                "tree": {"sha": payload["tree"]},
+                "parents": [{"sha": payload["parents"][0]}],
+            }
+            self._prepare("commit")
+            return {"sha": self.published_commit}
+        if path.endswith("/git/refs"):
+            branch = payload["ref"].removeprefix("refs/heads/")
+            self.branches[branch] = payload["sha"]
+            if self.on_ref_created:
+                self.on_ref_created(self, branch, payload["sha"])
+            if self.raise_after_ref_create:
+                raise CodingError("Simulated connection loss after GitHub created the ref.")
+            return {"ref": payload["ref"], "object": {"sha": payload["sha"]}}
+        raise AssertionError(f"Unexpected GitHub API request: {method} {path}")
+
+
 class GitHubBrokerTests(unittest.TestCase):
     def test_client_rejects_arbitrary_urls_and_non_repo_paths(self):
         with github_coding.GitHubAPI("x" * 40) as api:
@@ -63,6 +177,39 @@ class GitHubBrokerTests(unittest.TestCase):
             "verification": verification,
         }, base, commit, parent or base
 
+    def matching_pr(self, publication, *, number=27, **overrides):
+        value = {
+            "number": number,
+            "html_url": f"https://github.com/{github_coding.REPOSITORY}/pull/{number}",
+            "state": "open",
+            "draft": True,
+            "merged": False,
+            "merged_at": None,
+            "head": {
+                "ref": publication["branch"], "sha": publication["commit_sha"],
+                "repo": {"full_name": github_coding.REPOSITORY},
+            },
+            "base": {
+                "ref": publication["base_branch"], "sha": publication["base_branch_sha"],
+                "repo": {"full_name": github_coding.REPOSITORY},
+            },
+        }
+        value.update(overrides)
+        return value
+
+    def publish_fixture(self, api):
+        before = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'base'\n",
+            "scripts/check.py": "pass\n",
+        }
+        after = {**before, "chat.py": "def respond(): return 'updated'\n"}
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            return github_coding.publish_snapshot(
+                123, api.base, after, approved_base_branch="main", approved_base_sha=api.base,
+            )
+
     class FakeAPI:
         def __init__(self, base, commit, parent=None):
             self.base = base
@@ -72,6 +219,9 @@ class GitHubBrokerTests(unittest.TestCase):
             self.parent = parent or base
             self.pr_payload = None
             self.existing_prs = []
+            self.existing_pr_pages = None
+            self.on_pr_create = None
+            self.raise_after_pr_create = False
             self.requests = []
 
         def __enter__(self):
@@ -96,10 +246,23 @@ class GitHubBrokerTests(unittest.TestCase):
         def request(self, method, path, payload=None, **kwargs):
             self.requests.append((method, path, payload))
             if method == "GET":
+                if self.existing_pr_pages is not None:
+                    page = int(path.rsplit("page=", 1)[1])
+                    return self.existing_pr_pages.get(page, [])
                 return self.existing_prs
             self.pr_payload = payload
-            return {"number": 9, "html_url": "https://github.com/Yang-128/my-ai-agent/pull/9",
-                    "state": "open", "draft": True}
+            if self.on_pr_create:
+                self.on_pr_create(self)
+            if self.raise_after_pr_create:
+                raise CodingError("Simulated connection loss after GitHub created the draft PR.")
+            return {
+                "number": 9, "html_url": f"https://github.com/{github_coding.REPOSITORY}/pull/9",
+                "state": "open", "draft": True, "merged": False, "merged_at": None,
+                "head": {"ref": payload["head"], "sha": self.commit_sha,
+                         "repo": {"full_name": github_coding.REPOSITORY}},
+                "base": {"ref": payload["base"], "sha": self.base_ref,
+                         "repo": {"full_name": github_coding.REPOSITORY}},
+            }
 
     def test_draft_pr_body_reports_each_recorded_verification_state(self):
         cases = [
@@ -363,16 +526,119 @@ class GitHubBrokerTests(unittest.TestCase):
                 github_coding.publish_snapshot(123, api.base, after, approved_base_branch="main", approved_base_sha=api.base)
         self.assertEqual(api.branches[first["branch"]], first["commit_sha"])
 
+    def test_publish_rechecks_approved_identity_after_blob_tree_and_commit_preparation(self):
+        cases = [
+            (stage, drift)
+            for stage in ("blob", "tree", "commit")
+            for drift in ("rename", "advance")
+        ]
+        for stage, drift in cases:
+            with self.subTest(stage=stage, drift=drift):
+                api = PublicationRaceAPI()
+                if drift == "rename":
+                    api.on_prepare[stage] = lambda current: setattr(current, "default_branch", "release")
+                else:
+                    api.on_prepare[stage] = lambda current: setattr(current, "base_ref", "f" * 40)
+                with self.assertRaisesRegex(CodingError, "changed during publication object preparation"):
+                    self.publish_fixture(api)
+                self.assertFalse(any(path.endswith("/git/refs") for _, path, _ in api.requests))
+                self.assertEqual(api.branches, {})
+
+    def test_publish_revalidates_base_during_deterministic_branch_reuse(self):
+        original_remote_source = github_coding.remote_source
+        after = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'updated'\n",
+            "scripts/check.py": "pass\n",
+        }
+        for drift in ("rename", "advance"):
+            with self.subTest(drift=drift):
+                api = PublicationRaceAPI()
+                first = self.publish_fixture(api)
+
+                def drift_after_existing_snapshot_read(revision, *, api=None):
+                    result = original_remote_source(revision, api=api)
+                    if drift == "rename":
+                        api.default_branch = "release"
+                    else:
+                        api.base_ref = "f" * 40
+                    return result
+
+                with patch("github_coding._saved_token", return_value="fixture-token"), \
+                     patch("github_coding.GitHubAPI", return_value=api), \
+                     patch("github_coding.remote_source", side_effect=drift_after_existing_snapshot_read):
+                    with self.assertRaisesRegex(CodingError, "during deterministic publication reuse"):
+                        github_coding.publish_snapshot(
+                            123, api.base, after,
+                            approved_base_branch="main", approved_base_sha=api.base,
+                        )
+                self.assertEqual(api.branches[first["branch"]], first["commit_sha"])
+                self.assertEqual(sum(path.endswith("/git/refs") for _, path, _ in api.requests), 1)
+                self.assertFalse(any(method == "DELETE" for method, _, _ in api.requests))
+
+    def test_publish_recovers_an_ambiguous_ref_creation_only_after_full_revalidation(self):
+        api = PublicationRaceAPI()
+        api.raise_after_ref_create = True
+        result = self.publish_fixture(api)
+        self.assertEqual(api.branches[result["branch"]], result["commit_sha"])
+        self.assertEqual(result["base_branch"], "main")
+        self.assertEqual(result["base_branch_sha"], api.base)
+        self.assertEqual(sum(path.endswith("/git/refs") for _, path, _ in api.requests), 1)
+
+    def test_publish_ambiguous_ref_recovery_rejects_base_drift_and_keeps_ref(self):
+        api = PublicationRaceAPI()
+        api.raise_after_ref_create = True
+        api.on_ref_created = lambda current, branch, sha: setattr(current, "base_ref", "f" * 40)
+        with self.assertRaisesRegex(CodingError, "changed during deterministic publication reuse"):
+            self.publish_fixture(api)
+        branch, created_sha = next(iter(api.branches.items()))
+        self.assertEqual(created_sha, api.published_commit)
+        self.assertEqual(api.branches[branch], created_sha)
+        self.assertFalse(any(method == "DELETE" for method, _, _ in api.requests))
+
+    def test_publish_ambiguous_recovery_never_deletes_a_ref_moved_by_another_actor(self):
+        api = PublicationRaceAPI()
+        api.raise_after_ref_create = True
+        api.on_ref_created = lambda current, branch, sha: current.branches.__setitem__(branch, "f" * 40)
+        with self.assertRaises(CodingError):
+            self.publish_fixture(api)
+        branch = next(iter(api.branches))
+        self.assertEqual(api.branches[branch], "f" * 40)
+        self.assertFalse(any(method == "DELETE" for method, _, _ in api.requests))
+
+    def test_publish_detects_post_creation_base_drift_and_leaves_branch_untouched(self):
+        for drift in ("rename", "advance"):
+            with self.subTest(drift=drift):
+                api = PublicationRaceAPI()
+
+                def change_base(current, branch, sha):
+                    if drift == "rename":
+                        current.default_branch = "release"
+                    else:
+                        current.base_ref = "f" * 40
+
+                api.on_ref_created = change_base
+                with self.assertRaisesRegex(CodingError, "after the publication branch was created"):
+                    self.publish_fixture(api)
+                branch, created_sha = next(iter(api.branches.items()))
+                self.assertEqual(created_sha, api.published_commit)
+                self.assertEqual(api.branches[branch], created_sha)
+                self.assertEqual(sum(path.endswith("/git/refs") for _, path, _ in api.requests), 1)
+                self.assertFalse(any(method == "DELETE" for method, _, _ in api.requests))
+
+    def test_publish_detects_branch_movement_after_creation_without_deleting_replacement(self):
+        api = PublicationRaceAPI()
+        api.on_ref_created = lambda current, branch, sha: current.branches.__setitem__(branch, "f" * 40)
+        with self.assertRaisesRegex(CodingError, "publication branch changed immediately after creation"):
+            self.publish_fixture(api)
+        branch = next(iter(api.branches))
+        self.assertEqual(api.branches[branch], "f" * 40)
+        self.assertFalse(any(method == "DELETE" for method, _, _ in api.requests))
+
     def test_draft_pr_reuses_existing_pull_request_for_exact_branch_and_commit(self):
         publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
         api = self.FakeAPI(base, commit, parent)
-        api.existing_prs = [{
-            "number": 27, "html_url": "https://github.com/Yang-128/my-ai-agent/pull/27",
-            "state": "open", "draft": True,
-            "head": {"ref": publication["branch"], "sha": publication["commit_sha"],
-                     "repo": {"full_name": github_coding.REPOSITORY}},
-            "base": {"ref": "main"},
-        }]
+        api.existing_prs = [self.matching_pr(publication)]
         with patch("github_coding._saved_token", return_value="fixture-token"), \
              patch("github_coding.GitHubAPI", return_value=api):
             result = github_coding.open_pull_request(123, publication, "Approved summary")
@@ -380,6 +646,224 @@ class GitHubBrokerTests(unittest.TestCase):
         self.assertEqual(result["url"], api.existing_prs[0]["html_url"])
         self.assertIsNone(api.pr_payload)
         self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+
+    def test_draft_pr_rejects_an_exact_matching_closed_pr_without_writing(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.existing_prs = [self.matching_pr(publication, state="closed")]
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "closed or merged"):
+                github_coding.open_pull_request(123, publication)
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+
+    def test_draft_pr_rejects_an_exact_matching_merged_pr_without_writing(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.existing_prs = [self.matching_pr(
+            publication, state="closed", merged=True, merged_at="2026-12-12T20:00:00Z",
+        )]
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "closed or merged"):
+                github_coding.open_pull_request(123, publication)
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+
+    def test_draft_pr_rejects_an_exact_matching_open_non_draft_pr_without_writing(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.existing_prs = [self.matching_pr(publication, draft=False)]
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "open but not a draft"):
+                github_coding.open_pull_request(123, publication)
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+
+    def test_draft_pr_fails_closed_on_missing_or_malformed_state_and_draft_metadata(self):
+        cases = [
+            ({"state": None}, None, "state metadata"),
+            ({"draft": None}, None, "draft metadata"),
+            ({"draft": "false"}, None, "draft metadata"),
+            ({"state": []}, None, "state metadata"),
+            ({}, "state", "state metadata"),
+            ({}, "draft", "draft metadata"),
+            ({"merged": "false"}, None, "merged metadata"),
+        ]
+        for changes, missing_key, message in cases:
+            with self.subTest(changes=changes, missing_key=missing_key):
+                publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+                api = self.FakeAPI(base, commit, parent)
+                item = self.matching_pr(publication, **changes)
+                if missing_key:
+                    item.pop(missing_key)
+                api.existing_prs = [item]
+                with patch("github_coding._saved_token", return_value="fixture-token"), \
+                     patch("github_coding.GitHubAPI", return_value=api):
+                    with self.assertRaisesRegex(CodingError, message):
+                        github_coding.open_pull_request(123, publication)
+                self.assertIsNone(api.pr_payload)
+                self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+
+    def test_draft_pr_never_reuses_wrong_repository_head_commit_or_base(self):
+        cases = [
+            ("head_repository", {"head": {"ref": "agent/issue-123-deadbeef", "sha": "b" * 40,
+                                           "repo": {"full_name": "other/repo"}}}, True),
+            ("head_branch", {"head": {"ref": "agent/issue-123-other", "sha": "b" * 40,
+                                      "repo": {"full_name": github_coding.REPOSITORY}}}, False),
+            ("head_commit", {"head": {"ref": "agent/issue-123-deadbeef", "sha": "f" * 40,
+                                      "repo": {"full_name": github_coding.REPOSITORY}}}, True),
+            ("base_repository", {"base": {"ref": "main", "sha": "a" * 40,
+                                           "repo": {"full_name": "other/repo"}}}, True),
+            ("base_branch", {"base": {"ref": "release", "sha": "a" * 40,
+                                       "repo": {"full_name": github_coding.REPOSITORY}}}, False),
+            ("base_revision", {"base": {"ref": "main", "sha": "f" * 40,
+                                         "repo": {"full_name": github_coding.REPOSITORY}}}, True),
+        ]
+        for label, change, conflicting_identity in cases:
+            with self.subTest(label=label):
+                publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+                api = self.FakeAPI(base, commit, parent)
+                api.existing_prs = [self.matching_pr(publication, **change)]
+                with patch("github_coding._saved_token", return_value="fixture-token"), \
+                     patch("github_coding.GitHubAPI", return_value=api):
+                    if conflicting_identity:
+                        with self.assertRaisesRegex(CodingError, "does not match the approved publication"):
+                            github_coding.open_pull_request(123, publication)
+                        self.assertIsNone(api.pr_payload)
+                        self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+                    else:
+                        result = github_coding.open_pull_request(123, publication)
+                        self.assertEqual(result["number"], 9)
+                        self.assertIsNotNone(api.pr_payload)
+                        self.assertEqual(api.pr_payload["draft"], True)
+
+    def test_draft_pr_rejects_multiple_conflicting_exact_matches(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.existing_prs = [
+            self.matching_pr(publication, number=27),
+            self.matching_pr(publication, number=28, draft=False),
+        ]
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "Multiple pull requests already use this publication branch"):
+                github_coding.open_pull_request(123, publication)
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+
+    def test_draft_pr_rejects_exact_and_stale_same_branch_base_conflict(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        stale = self.matching_pr(
+            publication, number=28,
+            head={"ref": publication["branch"], "sha": "f" * 40,
+                  "repo": {"full_name": github_coding.REPOSITORY}},
+        )
+        api.existing_prs = [self.matching_pr(publication), stale]
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "Multiple pull requests already use this publication branch"):
+                github_coding.open_pull_request(123, publication)
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+
+    def test_draft_pr_lookup_paginates_before_reusing_an_existing_draft(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        page_one = [self.matching_pr(
+            publication, number=index + 1,
+            head={"ref": "agent/issue-123-other", "sha": publication["commit_sha"],
+                  "repo": {"full_name": github_coding.REPOSITORY}},
+        ) for index in range(100)]
+        api.existing_pr_pages = {1: page_one, 2: [self.matching_pr(publication, number=200)]}
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            result = github_coding.open_pull_request(123, publication)
+        self.assertEqual(result["number"], 200)
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET", "GET"])
+
+    def test_draft_pr_lookup_fails_closed_when_pagination_exceeds_safety_limit(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.existing_pr_pages = {
+            page: [self.matching_pr(
+                publication, number=(page - 1) * 100 + index + 1,
+                head={"ref": "agent/issue-123-other", "sha": publication["commit_sha"],
+                      "repo": {"full_name": github_coding.REPOSITORY}},
+            ) for index in range(100)]
+            for page in range(1, 21)
+        }
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "exceeded its safety limit"):
+                github_coding.open_pull_request(123, publication)
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET"] * 20)
+
+    def test_draft_pr_creation_response_must_confirm_open_draft_and_exact_identity(self):
+        cases = [
+            ({"state": "closed"}, "not confirmed open"),
+            ({"state": None}, "state metadata"),
+            ({"draft": False}, "not a draft"),
+            ({"draft": None}, "draft metadata"),
+            ({"head": {"ref": "agent/issue-123-deadbeef", "sha": "f" * 40,
+                       "repo": {"full_name": github_coding.REPOSITORY}}}, "does not match the approved publication"),
+            ({"base": {"ref": "main", "sha": "f" * 40,
+                       "repo": {"full_name": github_coding.REPOSITORY}}}, "does not match the approved publication"),
+            ({"head": {"ref": "agent/issue-123-deadbeef", "sha": "b" * 40,
+                       "repo": {"full_name": "other/repo"}}}, "does not match the approved publication"),
+        ]
+        for changes, message in cases:
+            with self.subTest(changes=changes):
+                publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+                api = self.FakeAPI(base, commit, parent)
+                original_request = api.request
+
+                def changed_response(method, path, payload=None, **kwargs):
+                    result = original_request(method, path, payload, **kwargs)
+                    if method == "POST":
+                        result.update(changes)
+                    return result
+
+                api.request = changed_response
+                with patch("github_coding._saved_token", return_value="fixture-token"), \
+                     patch("github_coding.GitHubAPI", return_value=api):
+                    with self.assertRaisesRegex(CodingError, message):
+                        github_coding.open_pull_request(123, publication)
+                self.assertIsNotNone(api.pr_payload)
+
+    def test_draft_pr_recovers_lost_create_response_by_reusing_existing_open_draft(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.raise_after_pr_create = True
+        api.on_pr_create = lambda current: setattr(
+            current, "existing_prs", [self.matching_pr(publication, number=33)],
+        )
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            result = github_coding.open_pull_request(123, publication, "Approved summary")
+        self.assertEqual(result["number"], 33)
+        self.assertEqual(result["state"], "open")
+        self.assertIs(result["draft"], True)
+        self.assertEqual(api.pr_payload["draft"], True)
+        self.assertEqual([method for method, _, _ in api.requests].count("POST"), 1)
+        self.assertEqual([method for method, _, _ in api.requests].count("GET"), 2)
+
+    def test_draft_pr_post_creation_default_branch_drift_is_not_reported_as_success(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.on_pr_create = lambda current: setattr(current, "default_branch", "release")
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "after draft PR creation"):
+                github_coding.open_pull_request(123, publication, "Approved summary")
+        self.assertIsNotNone(api.pr_payload)
+        self.assertEqual(api.pr_payload["draft"], True)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET", "POST"])
 
     def test_draft_pr_uses_the_explicitly_approved_nondefault_named_base_branch(self):
         publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
@@ -427,13 +911,7 @@ class GitHubBrokerTests(unittest.TestCase):
                 return result
 
         api = ChangingAPI(base, commit, parent)
-        api.existing_prs = [{
-            "number": 9, "html_url": "https://github.com/Yang-128/my-ai-agent/pull/9",
-            "state": "open", "draft": True,
-            "head": {"ref": publication["branch"], "sha": publication["commit_sha"],
-                     "repo": {"full_name": "Yang-128/my-ai-agent"}},
-            "base": {"ref": publication["base_branch"]},
-        }]
+        api.existing_prs = [self.matching_pr(publication, number=9)]
         with patch("github_coding._saved_token", return_value="fixture-token"), \
              patch("github_coding.GitHubAPI", return_value=api):
             with self.assertRaisesRegex(CodingError, "default branch changed while checking an existing PR"):
@@ -470,22 +948,19 @@ class GitHubBrokerTests(unittest.TestCase):
                 github_coding.open_pull_request(123, publication)
         self.assertFalse(any(method == "POST" for method, _, _ in api.requests))
 
-    def test_draft_pr_does_not_reuse_existing_entry_with_different_commit(self):
+    def test_draft_pr_rejects_existing_same_branch_entry_with_different_commit(self):
         publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
         api = self.FakeAPI(base, commit, parent)
-        api.existing_prs = [{
-            "number": 27, "html_url": "https://github.com/Yang-128/my-ai-agent/pull/27",
-            "state": "open", "draft": True,
-            "head": {"ref": publication["branch"], "sha": "f" * 40,
-                     "repo": {"full_name": github_coding.REPOSITORY}},
-            "base": {"ref": "main"},
-        }]
+        api.existing_prs = [self.matching_pr(
+            publication, head={"ref": publication["branch"], "sha": "f" * 40,
+                               "repo": {"full_name": github_coding.REPOSITORY}},
+        )]
         with patch("github_coding._saved_token", return_value="fixture-token"), \
              patch("github_coding.GitHubAPI", return_value=api):
-            result = github_coding.open_pull_request(123, publication, "Approved summary")
-        self.assertEqual(result["number"], 9)
-        self.assertIsNotNone(api.pr_payload)
-        self.assertEqual([method for method, _, _ in api.requests], ["GET", "POST"])
+            with self.assertRaisesRegex(CodingError, "does not match the approved publication"):
+                github_coding.open_pull_request(123, publication, "Approved summary")
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual([method for method, _, _ in api.requests], ["GET"])
 
     def test_draft_pr_rejects_issue_branch_and_commit_parent_mismatch(self):
         publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})

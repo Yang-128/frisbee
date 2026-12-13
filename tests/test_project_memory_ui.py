@@ -128,6 +128,13 @@ class CodingAuthorizationLifecycleUITests(unittest.TestCase):
         self.assertIn("status === 429", source)
         self.assertIn("status >= 500", source)
 
+    def test_pr_success_message_requires_confirmed_open_draft_response(self):
+        pr = self.source[self.source.index('byId("open-github-pr").addEventListener'):]
+        guard = pr.index('result.state !== "open" || result.draft !== true')
+        success = pr.index('"Draft PR #" + result.number + " opened: " + result.url')
+        self.assertLess(guard, success)
+        self.assertIn("Review GitHub manually before retrying.", pr[guard:success])
+
 
 if __name__ == "__main__":
     unittest.main()
