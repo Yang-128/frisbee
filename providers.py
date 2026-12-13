@@ -470,7 +470,9 @@ def discover_free_models(provider="openrouter"):
     else:
         ids = free_plan_ids(provider, public_catalog(FREE_TIER_PAGES[provider]).text)
         ids = [model_id for model_id in ids if is_supported_chat_model(provider, model_id)]
-        available = {m["id"]: m for m in get_available_models(provider, strict=True)} if provider_key(provider) else None
+        available = {m["id"]: m for m in get_available_models(
+            provider, strict=True, include_hydrogen=(provider == "gemini")
+        )} if provider_key(provider) else None
         models = []
         for model_id in ids:
             if available is not None and model_id not in available:
@@ -490,7 +492,7 @@ def discover_free_models(provider="openrouter"):
     return rank_models(models, provider)
 
 
-def get_available_models(provider_name, *, strict=False, include_paid_hydrogen=False):
+def get_available_models(provider_name, *, strict=False, include_hydrogen=False):
     if provider_name not in PROVIDERS:
         raise ValueError("Unsupported provider")
 
@@ -585,7 +587,7 @@ def get_available_models(provider_name, *, strict=False, include_paid_hydrogen=F
                 )
                 methods = model.get("supportedGenerationMethods", [])
 
-                if model_id == "gemini-4-hydrogen" and not include_paid_hydrogen:
+                if model_id == "gemini-4-hydrogen" and not include_hydrogen:
                     continue
 
                 if (
