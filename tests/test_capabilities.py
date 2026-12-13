@@ -137,7 +137,7 @@ class CapabilityTests(unittest.TestCase):
             patch("providers.httpx.get", return_value=Response()),
         ):
             models = get_available_models("gemini")
-            paid_models = get_available_models("gemini", include_paid_hydrogen=True)
+            paid_models = get_available_models("gemini", include_hydrogen=True)
 
         by_id = {model["id"]: model for model in models}
         self.assertEqual(set(by_id), {
