@@ -872,3 +872,25 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Validation is offline/mock-based for provider, Keychain and GitHub API effects. No live macOS Keychain operation, real GitHub write, Docker runtime-isolation smoke test, or billed Gemini Hydrogen CountTokens/inference transaction was performed. No local \`.venv\` run or local worktree status is claimed because the repository worktree was not mounted in this execution environment.
 - The prior Agent B REQUEST CHANGES disposition for F-01 applied to the earlier candidate only. The exact candidate above is awaiting a fresh, independent Agent B review; the previous review or its evidence is not treated as approval of this remediation. PR #155 remains open and draft.
 
+## 2026-12-13 — Coding Mode Hydrogen Free Tier and workflow redesign
+
+- Re-verified Google's Gemini API Standard Free Tier pricing: `gemini-4-hydrogen`
+  has free input and output tokens; the published paid tier is a separate
+  pricing tier. Free model discovery now includes Hydrogen only when the pricing
+  parser and the configured Gemini API model listings both verify it.
+- Kept the ordinary-chat Hydrogen restriction intact. The Coding Mode catalog
+  no longer exposes paid model options; the paid candidate and token-budget
+  implementation remains in the repository as legacy reference code only.
+- Added backend enforcement for Hydrogen Free Tier acknowledgement and
+  disabled project-workplace-memory context for those runs. Hydrogen is not
+  selected when Free Tier eligibility cannot be revalidated.
+- Redesigned the local Coding Mode page: local session token first, GitHub
+  credential second; clarified that the GitHub token is saved once in macOS
+  Keychain while the local session token changes when the listener restarts;
+  moved issue-to-patch self-development to the primary open panel; collapsed
+  the external web-model workflow and optional fallback selectors.
+- Added a per-run Free Tier notice covering Google data use, human review,
+  sensitive/confidential/personal data prohibition, age, and developer-purpose
+  restrictions. This path remains local-only and separate from ordinary chat.
+- Validation is pending CI and the user's local browser/API test. No Gemini
+  inference or project-specific quota check has been performed by this change.
