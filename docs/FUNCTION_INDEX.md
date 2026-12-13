@@ -1432,10 +1432,10 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 63 | class | `CodingAuthorizationLifecycleUITests` |
 | 65 | function | `CodingAuthorizationLifecycleUITests.setUpClass` |
 | 68 | function | `CodingAuthorizationLifecycleUITests.test_start_context_changes_invalidate_pending_start_authorization` |
-| 84 | function | `CodingAuthorizationLifecycleUITests.test_issue_checkpoint_and_github_identity_changes_invalidate_publication_and_pr` |
-| 100 | function | `CodingAuthorizationLifecycleUITests.test_one_time_start_approval_is_consumed_even_for_validation_failure` |
-| 112 | function | `CodingAuthorizationLifecycleUITests.test_publish_and_pr_approvals_are_consumed_locked_and_summary_is_bound` |
-| 131 | function | `CodingAuthorizationLifecycleUITests.test_pr_success_message_requires_confirmed_open_draft_response` |
+| 83 | function | `CodingAuthorizationLifecycleUITests.test_issue_checkpoint_and_github_identity_changes_invalidate_publication_and_pr` |
+| 99 | function | `CodingAuthorizationLifecycleUITests.test_one_time_start_approval_is_consumed_even_for_validation_failure` |
+| 111 | function | `CodingAuthorizationLifecycleUITests.test_publish_and_pr_approvals_are_consumed_locked_and_summary_is_bound` |
+| 130 | function | `CodingAuthorizationLifecycleUITests.test_pr_success_message_requires_confirmed_open_draft_response` |
 
 ### `tests/test_provider_compatibility.py`
 
