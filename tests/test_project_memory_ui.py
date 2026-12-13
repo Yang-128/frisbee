@@ -71,13 +71,12 @@ class CodingAuthorizationLifecycleUITests(unittest.TestCase):
         for event in (
             'byId("use-github-source").addEventListener("change"',
             'byId("include-workplace-memory").addEventListener("change"',
-            'byId("paid-budget-usd").addEventListener("change"',
+            'byId("hydrogen-free-approved").addEventListener("change"',
         ):
             self.assertIn(event, source)
-        paid = source[source.index('byId("paid-approved").addEventListener'):source.index('byId("paid-budget-usd").addEventListener')]
-        self.assertIn('pendingStartAuthorization = null;', paid)
-        self.assertIn('byId("approved").checked = false;', paid)
-        self.assertIn('byId("include-workplace-memory").checked = false;', paid)
+        hydrogen = source[source.index('byId("hydrogen-free-approved").addEventListener'):source.index('async function refreshGitHubStatus')]
+        self.assertIn('pendingStartAuthorization = null;', hydrogen)
+        self.assertIn('byId("approved").checked = false;', hydrogen)
         catalog = source[source.index('byId("discover").addEventListener'):source.index('byId("delete-checkpoint").addEventListener')]
         self.assertIn("invalidateStartConsent();", catalog)
 
@@ -105,7 +104,7 @@ class CodingAuthorizationLifecycleUITests(unittest.TestCase):
         self.assertLess(capture, consume)
         self.assertLess(consume, validation)
         self.assertIn('finally {\n    byId("approved").checked = false;', start)
-        self.assertIn('byId("paid-approved").checked = false;', start)
+        self.assertIn('byId("hydrogen-free-approved").checked = false;', start)
         self.assertIn('byId("include-workplace-memory").checked = false;', start)
         self.assertIn('pendingStartAuthorization = null;', start)
 
