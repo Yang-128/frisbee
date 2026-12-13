@@ -22,7 +22,8 @@ def free_candidates(provider):
          "context_length": m.get("context_length", 0)}
         for m in models if m.get("capabilities", {}).get("tools")
         and (m.get("free_tier") is True or m.get("free") is True)
-        and not is_paid_coding_only_model(m["id"])
+        and (not is_paid_coding_only_model(m["id"])
+             or (provider == "gemini" and m["id"] == "gemini-4-hydrogen"))
         and (provider != "openrouter" or m["id"].endswith(":free"))
         # Require sufficient advertised context for the bounded stage.
         and (m.get("context_length") or 0) >= 65536
@@ -30,7 +31,11 @@ def free_candidates(provider):
 
 
 def paid_candidates():
-    """Return only the explicitly supported paid Hydrogen coding route."""
+    """Legacy paid Hydrogen candidate, retained for future reference only.
+
+    The Coding Mode catalog does not expose this route. Hydrogen is selected
+    through the published Gemini Free Tier when Google lists it as free.
+    """
     from providers import get_available_models, provider_enabled, provider_key
     if not provider_enabled("gemini") or not provider_key("gemini"):
         return []
@@ -56,28 +61,27 @@ def catalog():
             models.extend(free_candidates(provider))
         except Exception:
             unavailable.append(provider)
-    try:
-        paid = paid_candidates()
-    except Exception:
-        paid = []
-        unavailable.append("gemini-paid")
-    return {"models": models, "paid_models": paid, "unavailable": unavailable}
+    # Never expose the legacy paid Hydrogen route in the Coding Mode selector.
+    # paid_candidates() remains available for explicitly reviewed future work.
+    return {"models": models, "paid_models": [], "unavailable": unavailable}
 
 
 def authorize(selection, *, allow_paid=False):
     """Revalidate exact provider/model immediately before each dispatch."""
     provider, model = selection["provider"], selection["model"]
     from providers import is_paid_coding_only_model
+    candidates = free_candidates(provider)
+    if any(m["model"] == model for m in candidates):
+        return
     if is_paid_coding_only_model(model):
         if provider != "gemini" or model != "gemini-4-hydrogen":
-            raise CodingError("Gemini 4 Hydrogen is available only through the dedicated Gemini paid coding route.")
+            raise CodingError("Gemini 4 Hydrogen is available only through the dedicated Gemini route.")
         if not allow_paid:
-            raise CodingError("Gemini 4 Hydrogen is paid; explicitly approve paid use and set a per-run budget.")
+            raise CodingError("Gemini 4 Hydrogen is not currently listed as free for this Google API project.")
         if not paid_candidates():
             raise CodingError("Gemini 4 Hydrogen is not currently available with verified tool support.")
         return
-    if not any(m["model"] == model for m in free_candidates(provider)):
-        raise CodingError("Selected model is not currently verified as free, available and tool-capable.")
+    raise CodingError("Selected model is not currently verified as free, available and tool-capable.")
 
 
 def model_interval(provider, model):
@@ -112,6 +116,7 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
               validate=authorize, interval_for=model_interval, client=client_for,
               use_github_source=True, include_workplace_memory=False,
               paid_approved=False, paid_budget_usd=0,
+              hydrogen_free_data_approved=False,
               authorized_checkpoint=None, authorized_checkpoint_version=None):
     """Each stage starts fresh model context, but restores the same verified source."""
     store = store if store is not None else CheckpointStore()
@@ -122,13 +127,26 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
            for s in hydrogen_selections):
         raise CodingError("Gemini 4 Hydrogen is available only through the dedicated Gemini paid coding route.")
     hydrogen_selected = bool(hydrogen_selections)
+    hydrogen_free_selected = False
+    if hydrogen_selected:
+        # Google must list Hydrogen as free, and this API project must expose it.
+        hydrogen_free_selected = any(
+            item["model"] == "gemini-4-hydrogen"
+            for item in free_candidates("gemini")
+        )
+        if hydrogen_free_selected:
+            if not hydrogen_free_data_approved:
+                raise CodingError("Confirm Google's Gemini Free Tier data-use terms before using Hydrogen.")
+            if include_workplace_memory:
+                raise CodingError("Workplace memory is disabled for Gemini Free Tier Hydrogen; do not send personal or confidential history.")
+    legacy_paid_hydrogen_selected = hydrogen_selected and not hydrogen_free_selected
     if source is None:
         connected_github = use_github_source and github_connected()
         if use_github_source and not connected_github:
             emit("status", {"message": "GitHub is not connected; using the local committed source snapshot."})
         source = remote_source if connected_github else committed_source
     hydrogen_budget = None
-    if hydrogen_selected:
+    if legacy_paid_hydrogen_selected:
         if not paid_approved or not 0.01 <= float(paid_budget_usd) <= 25:
             raise CodingError("Gemini 4 Hydrogen requires explicit paid-use approval and a per-run budget between $0.01 and $25.")
         from providers import provider_key
@@ -200,7 +218,7 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
                        additional_context=additional_context,
                        budget_guard=hydrogen_budget if is_paid_coding_only_model(model) else None)
         last = result
-        if hydrogen_budget:
+        if hydrogen_budget is not None:
             result["paid_budget"] = hydrogen_budget.report()
         if result["status"] == "review":
             break
