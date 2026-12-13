@@ -97,6 +97,13 @@
     .advanced-panel>summary{display:block;padding:19px 22px;list-style-position:inside;background:rgba(126,146,177,.035)}
     .advanced-panel[open]>summary{border-bottom:1px solid var(--line)}
     .advanced-content{padding:18px 22px 22px}
+    .primary-workflow-panel .advanced-content{padding:0}
+    .primary-workflow-panel .advanced-content>p{color:var(--muted);font-size:11px;line-height:1.7}
+    .policy-panel{margin:16px 0;padding:15px;border:1px solid rgba(184,167,255,.25);border-radius:12px;background:rgba(184,167,255,.07)}
+    .policy-panel h3{margin:0 0 8px;color:#e4ddff;font-size:12px}
+    .policy-panel p{margin:7px 0;color:#aebbd0;font-size:10px;line-height:1.7}
+    .policy-panel a{color:#c8bdff}
+    .external-card{margin-top:2px}
     .advanced-content h3{margin:18px 0 8px;color:#e1e9f4;font-size:12px}
     .advanced-content>p{color:#91a0b5;font-size:10px;line-height:1.7}
     .advanced-actions{display:flex;flex-wrap:wrap;gap:8px}
@@ -130,14 +137,6 @@
 
       <div class="workspace-grid">
         <aside class="coding-rail">
-          <section class="panel" id="github-connection">
-            <div class="panel-heading"><span class="step-label">GITHUB ACCESS</span><h2>Connect repository</h2></div>
-            <p class="muted-note">Connect a fine-grained token scoped to <code>Yang-128/my-ai-agent</code>. It is stored in macOS Keychain.</p>
-            <label class="field">GitHub fine-grained token<input id="github-token" type="password" autocomplete="off" spellcheck="false"></label>
-            <div class="session-actions"><button id="github-connect" type="button">Connect GitHub</button><button id="github-disconnect" type="button">Disconnect</button></div>
-            <p id="github-status" role="status">Checking connection…</p>
-            <p class="muted-note">Requires repository metadata and contents read access. Publishing checks write permissions when used; no Actions, administration, or secrets access is needed.</p>
-          </section>
           <section class="panel session-panel">
             <div class="panel-heading"><span class="step-label">SESSION SETUP</span><h2>Choose an issue</h2><p hidden></p></div>
             <label class="field">Local coding session token<input id="token" type="password" autocomplete="off" spellcheck="false"></label>
@@ -149,7 +148,15 @@
             <label class="field">Resume checkpoint<select id="checkpoint"><option value="">New coding session</option></select></label>
             <p id="checkpoint-verification" role="status">Select a checkpoint to see its latest recorded verification result.</p>
             <button id="delete-checkpoint" type="button" disabled>Delete selected checkpoint</button>
-            <div class="session-note">Saved sessions keep their original base commit.</div>
+            <div class="session-note">Enter this local token once per server session. It changes when the coding server restarts. Saved checkpoints keep their original base commit.</div>
+          </section>
+          <section class="panel" id="github-connection">
+            <div class="panel-heading"><span class="step-label">GITHUB ACCESS</span><h2>Connect repository</h2></div>
+            <p class="muted-note">Optional. Connect a fine-grained token scoped to <code>Yang-128/my-ai-agent</code>. It is saved in macOS Keychain after a successful connection; you normally enter it once.</p>
+            <label class="field">GitHub fine-grained token<input id="github-token" type="password" autocomplete="off" spellcheck="false"></label>
+            <div class="session-actions"><button id="github-connect" type="button">Connect GitHub</button><button id="github-disconnect" type="button">Disconnect</button></div>
+            <p id="github-status" role="status">Enter the local session token first to check GitHub connection status.</p>
+            <p class="muted-note">Requires repository metadata and contents read access. Publishing checks write permissions when used; no Actions, administration, or secrets access is needed.</p>
           </section>
 
           <section id="review" class="panel review-panel" hidden>
@@ -168,10 +175,38 @@
         </aside>
 
         <div class="coding-workspace">
-          <section class="panel workflow-panel" id="external">
-            <div class="panel-top"><span class="step-label">01 / EXTERNAL MODEL WORKFLOW</span><h2>Develop with a web model</h2><p hidden></p></div>
+          <section class="panel primary-workflow-panel" id="api-development">
+            <div class="panel-top"><span class="step-label">01 / PRIMARY WORKFLOW</span><h2>Build directly from a GitHub issue</h2><p>My AI Agent selects the issue context, edits the committed source in an isolated worker, runs checks, and gives you a patch to review. Nothing is applied or published automatically.</p></div>
+            <div class="advanced-content"><p class="muted-note">Choose a Google, Groq, or OpenRouter model currently listed as free, then optionally add fallback models. Hydrogen appears here only when Google’s free pricing listing and your configured Gemini API project both expose it.</p>
+              <button id="discover" type="button">Load available models and saved sessions</button>
+              <div id="models" hidden>
+                <label class="field">Primary model<select id="model-1"></select></label>
+                <details id="model-fallbacks"><summary>Optional fallback models (up to two)</summary>
+                  <label class="field">Fallback model<select id="model-2"></select></label>
+                  <label class="field">Final fallback model<select id="model-3"></select></label>
+                </details>
+              </div>
+              <section id="hydrogen-free-policy" class="policy-panel" hidden>
+                <h3>Gemini 4 Hydrogen · Google Free Tier</h3>
+                <p>Google lists Hydrogen input and output tokens as free of charge on the Standard Free Tier. Your Google API project must still have Free Tier access and available quota; model discovery does not guarantee quota or prevent Google from rejecting a request.</p>
+                <p>Google may use Free Tier prompts and responses to improve its products, and human reviewers may process them. Do not send personal, sensitive, or confidential information. Workplace-memory context is disabled for this model.</p>
+                <p><a href="https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen" target="_blank" rel="noopener noreferrer">Google pricing</a> · <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API terms</a></p>
+                <label class="check-line"><input type="checkbox" id="hydrogen-free-approved"><span>I have inspected the selected source and confirm it contains no personal, sensitive, or confidential information. I accept Google's Free Tier data-use terms for this run.</span></label>
+              </section>
+              <label class="check-line"><input type="checkbox" id="use-github-source" checked><span>Use an authenticated GitHub source snapshot when connected.</span></label>
+              <label class="check-line"><input type="checkbox" id="include-workplace-memory"><span>Include relevant, explicitly project-associated workplace memory (unavailable with Gemini Free Tier Hydrogen).</span></label>
+              <label class="check-line"><input id="approved" type="checkbox"><span>I approve sending the selected issue and committed source to these providers, running isolated tests, and saving local checkpoints. Nothing is applied or pushed. I have checked provider billing.</span></label>
+              <p>Only selected committed text is sent. Local edits, credentials, and runtime files are excluded. Check source for secrets before starting.</p>
+              <div class="advanced-actions"><button id="start" type="button">Fix or resume issue</button><button id="stop" type="button" disabled>Stop</button></div>
+              <p id="status" role="status">Ready. Start the dedicated local coding server and build the worker image first.</p>
+              <h3>API activity</h3><pre id="activity" aria-live="polite"></pre>
+            </div>
+          </section>
 
-            <div class="workflow-section">
+          <details class="panel advanced-panel external-card" id="external">
+            <summary><span class="step-label">ALTERNATIVE WORKFLOW</span><h2>Use an external web model</h2><p class="muted-note">Prepare a controlled source package for ChatGPT, Gemini, Claude, DeepSeek, or another web model, then import and test its response.</p></summary>
+            <div class="advanced-content">
+              <div class="workflow-section">
               <h3>Prepare the context</h3>
               <p hidden></p>
               <div class="field-grid">
@@ -206,32 +241,11 @@
               <label class="check-line"><input type="checkbox" id="external-import-approved"><span>I approve saving these edits and testing them in the isolated worker. Nothing is applied to the live repository.</span></label>
               <button id="external-import" type="button">Import edits and test</button>
               <section id="external-roadmap" hidden><h3>Issue roadmap</h3><p id="external-current-task"></p><p id="external-coverage"></p><progress id="external-coverage-bar" max="1" value="0"></progress><details><summary>Requirements and reported evidence</summary><ol id="external-roadmap-items"></ol></details></section>
-              <p id="external-status" role="status">Ready. Enter your local session token and issue above.</p>
+              <p id="external-status" role="status">Enter your local session token and issue above to use this alternative workflow.</p>
               <details id="external-details" hidden><summary>Development report and test results</summary><pre id="external-summary"></pre><pre id="external-checks" hidden></pre></details>
             </div>
-          </section>
-
-          <details class="panel advanced-panel" id="api-development">
-            <summary><span class="step-label">OPTIONAL / ADVANCED</span><h2>Autonomous API development</h2><p class="muted-note">Experimental. External web development remains the recommended workflow. Review account billing before enabling an API run.</p></summary>
-            <div class="advanced-content">
-              <p>Default: Gemini 3.5 Flash-Lite.</p>
-              <button id="discover" type="button">Load API models and saved sessions</button>
-              <div id="models" hidden><p>Fallback order:</p>
-                <label class="field">First model<select id="model-1"></select></label><label class="field">Fallback model<select id="model-2"></select></label><label class="field">Final fallback model<select id="model-3"></select></label>
-                <label class="check-line"><input type="checkbox" id="paid-approved"><span>I explicitly authorize paid Gemini 4 Hydrogen usage for this run.</span></label>
-                <label class="field">Maximum spend for this run (USD)<input id="paid-budget-usd" type="number" min="0.01" max="25" step="0.01" placeholder="Required when Hydrogen is selected"></label>
-                <p class="muted-note">Hydrogen is paid separately from free-listed models. Input is pre-counted before each request and the request is blocked if input plus maximum output cost would exceed this budget. Failed preflight blocks paid inference.</p>
-              </div>
-              <label class="check-line"><input type="checkbox" id="use-github-source" checked><span>Use an authenticated GitHub source snapshot when connected.</span></label>
-              <label class="check-line"><input type="checkbox" id="include-workplace-memory"><span>Include relevant, explicitly project-associated workplace memory in this run.</span></label>
-              <label class="check-line"><input id="approved" type="checkbox"><span>I approve sending the selected issue and committed source to these providers, running isolated tests, and saving local checkpoints. Nothing is applied or pushed. I have checked provider billing.</span></label>
-              <p>Only selected committed text is sent. Local edits, credentials, and runtime files are excluded. Check source for secrets before starting.</p>
-              <div class="advanced-actions"><button id="start" type="button">Fix or resume issue</button><button id="stop" type="button" disabled>Stop</button></div>
-              <p id="status" role="status">Ready. Start the dedicated local coding server and build the worker image first.</p>
-              <h3>API activity</h3><pre id="activity" aria-live="polite"></pre>
             </div>
-          </details>
-        </div>
+          </details>        </div>
       </div>
     </main>
   </div>
