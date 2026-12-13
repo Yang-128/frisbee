@@ -389,9 +389,9 @@ class CodingRouteTests(unittest.TestCase):
                 models=[{"provider": "gemini", "model": "gemini-4-hydrogen"}],
             )
             first, worker = self.start_action(body)
-        RUNS[first["run_id"]]["status"] = "review"
-        with patch("coding_routes.local_request"):
-            second = start(SimpleNamespace(), body)
+            RUNS[first["run_id"]]["status"] = "review"
+            with patch("coding_routes.local_request"):
+                second = start(SimpleNamespace(), body)
         self.assertEqual(second["run_id"], first["run_id"])
         worker.assert_called_once()
         args = worker.call_args.kwargs["args"]
