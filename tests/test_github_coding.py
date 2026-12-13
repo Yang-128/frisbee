@@ -1220,10 +1220,10 @@ class GitHubBrokerTests(unittest.TestCase):
                     api.on_pr_get = lambda current, item, change=mutate: change(item)
                     final_get_path = f"/repos/{github_coding.REPOSITORY}/pulls/{pr_number}"
                     effective_error = expected_error
-                    if flow != "existing-reuse" and label in {
-                        "merged flag true while open", "merged_at set while merged false",
-                    }:
-                        effective_error = "not confirmed open"
+                    if label in {"merged flag true while open", "merged_at set while merged false"}:
+                        effective_error = (
+                            "not confirmed open" if flow == "new-create" else "closed or merged"
+                        )
                     with patch("github_coding._saved_token", return_value="fixture-token"), \
                          patch("github_coding.GitHubAPI", return_value=api):
                         with self.assertRaisesRegex(CodingError, effective_error):
