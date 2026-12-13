@@ -895,5 +895,9 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Added a per-run Free Tier notice covering Google data use, human review,
   sensitive/confidential/personal data prohibition, age, and developer-purpose
   restrictions. This path remains local-only and separate from ordinary chat.
-- Validation is pending CI and the user's local browser/API test. No Gemini
-  inference or project-specific quota check has been performed by this change.
+- CI passed on implementation commit `a7b9563614b4da75952022203114cb565568707a`
+  (workflow run [49105248415](https://github.com/Yang-128/my-ai-agent/actions/runs/49105248415)):
+  108 workplace-memory security tests, 41 GitHub broker tests, 53 Coding Mode
+  authorization/replay tests, 9 frontend lifecycle tests, Coding Mode JavaScript
+  syntax, and the complete 540-test suite. No Gemini inference or project-specific
+  quota check has been performed; user browser/API testing remains pending.
