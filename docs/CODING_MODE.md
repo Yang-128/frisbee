@@ -67,27 +67,49 @@ CI to be rerun and the PR reviewed before merging. Verification status supplied
 by the browser is ignored.
 
 
-## Gemini 4 Hydrogen paid-request accounting
+## Gemini 4 Hydrogen Free Tier in Coding Mode
 
-Gemini 4 Hydrogen is an explicitly selected paid coding model and requires a
-separate paid-use approval plus a positive per-run spending limit. Before each
-inference request, Coding Mode calls Google's CountTokens endpoint for the
-exact request contents, system instruction and tool declarations. The response
-must contain `totalTokens` as a non-negative JSON integer; booleans, missing
-fields, strings, fractional values and malformed responses fail closed before
-paid inference.
+Google's Gemini API Standard Free Tier pricing table lists both input and output
+tokens for `gemini-4-hydrogen` as **Free of charge**. The separate Standard Paid
+Tier lists $1.50 input and $7.50 output per million tokens. Coding Mode treats
+Hydrogen as a free-listed Gemini model only when all of the following hold:
 
-Each request reserves the counted input cost plus the configured maximum
-4,096 output tokens using the existing input/output price assumptions. Only one
-reservation may be outstanding. Settlement requires non-negative integer
-usage values and an active reservation. Usage above the reserved input or
-maximum output marks the budget overrun and stops subsequent paid requests.
-If request outcome or usage telemetry is uncertain, Coding Mode charges the
-reserved maximum and stops paid inference; a known HTTP 429 releases the
-reservation before a bounded retry. Releasing, settling or charging the
-maximum without an active reservation is rejected. The per-run spending limit,
-maximum output reservation, prices and explicit approval boundary remain in
-force; accounting does not certify the provider's final invoice.
+- Google's current Gemini pricing page lists both Standard Free Tier input and
+  output prices as free.
+- The configured Gemini API project exposes Hydrogen through both the native
+  model list and the OpenAI-compatible Chat Completions model list.
+- The model passes the existing function-calling and minimum-context checks.
+
+The ordinary chat model catalog still hides Hydrogen, and
+`is_paid_coding_only_model()` remains in place so Hydrogen cannot be selected in
+normal consumer chat. The local Coding Mode catalog does not return the legacy
+paid-model list. If Google's Free Tier listing or the project's model access
+disappears, Hydrogen is omitted or rejected; Coding Mode does not silently fall
+back to paid inference.
+
+**Free Tier is not a per-account quota guarantee.** Gemini API limits are
+project-specific, change over time, and must be inspected in the Google AI
+Studio dashboard. A model appearing in the public Free Tier pricing table and
+the project's model listing does not guarantee available requests or tokens.
+Quota or policy rejection is surfaced as a failed stage, with no automatic paid
+fallback.
+
+Google's Unpaid Services terms allow submitted prompts and generated responses
+to be used to improve Google products, including possible human review. Do not
+send personal, sensitive, or confidential information. The Coding Mode UI
+requires a per-run acknowledgement before Hydrogen can start, blocks
+workplace-memory retrieval for that run, and explains that the selected source
+must be inspected and sanitized. The Gemini API terms also require use by an
+adult developer for professional or business purposes, not consumer use, and
+prohibit API clients directed to or likely accessed by under-18s. This path
+therefore remains confined to the loopback-only developer workspace; it must
+not be exposed through ordinary chat or an under-18-accessible consumer service.
+
+The existing `paid_candidates()`, `gemini_hydrogen.py`, CountTokens preflight,
+reservation/settlement logic, and explicit paid budget checks are retained as
+legacy reference code for possible future use. They are not returned by the
+current Coding Mode catalog and are not available as a dropdown choice.
+
 
 ## Free-model continuation and saved sessions
 
