@@ -1047,6 +1047,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 92 | function | `GeminiHydrogenSelectionTests.test_hydrogen_requires_current_model_availability` |
 
 ### `tests/test_coding_routes.py`
+
 | Line | Kind | Symbol |
 |---:|---|---|
 | 31 | class | `ObservableRouteLock` |
@@ -1192,6 +1193,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 25 | function | `GeminiHydrogenProviderTests.test_hydrogen_is_hidden_by_default_and_explicitly_discoverable.CompatibilityPage.auto_paging_iter` |
 
 ### `tests/test_github_coding.py`
+
 | Line | Kind | Symbol |
 |---:|---|---|
 | 10 | class | `PublicationRaceAPI` |
