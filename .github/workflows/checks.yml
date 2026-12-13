@@ -26,5 +26,13 @@ jobs:
           git diff --exit-code -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
           python scripts/generate_code_map.py
           git diff --exit-code -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
+      - name: Run focused GitHub publication and draft-PR broker tests
+        run: python -m unittest discover -s tests -p 'test_github_coding.py' -v
+      - name: Run Coding Mode authorization and replay tests
+        run: python -m unittest discover -s tests -p 'test_coding_routes.py' -v
+      - name: Run frontend lifecycle tests
+        run: python -m unittest discover -s tests -p 'test_project_memory_ui.py' -v
+      - name: Check Coding Mode frontend syntax
+        run: node --check static/coding.js
       - name: Check source and run unit tests
         run: python scripts/check.py
