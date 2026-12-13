@@ -1,12 +1,12 @@
-"""Tests for the paid-model boundary in coding model selection."""
+"""Gemini 4 Hydrogen Free Tier and hidden legacy paid-path regressions."""
+import threading
 import unittest
-
-from fastapi import HTTPException
 from unittest.mock import patch
 
-from coding_chain import authorize, free_candidates, paid_candidates, run_chain
+from fastapi import HTTPException
+
+from coding_chain import authorize, catalog, free_candidates, paid_candidates, run_chain
 from coding_routes import StartApprovalRequest, authorize_start
-import threading
 from terminal_runner import CodingError
 
 
@@ -15,28 +15,40 @@ HYDROGEN = {
     "name": "Gemini 4 Hydrogen",
     "context_length": 1_048_576,
     "capabilities": {"text": True, "tools": True},
+    "free_tier": True,
 }
 
 
 class GeminiHydrogenSelectionTests(unittest.TestCase):
-    @patch("providers.get_available_models", return_value=[HYDROGEN])
-    @patch("providers.provider_key", return_value="fixture-key")
-    @patch("providers.provider_enabled", return_value=True)
-    def test_hydrogen_is_a_paid_candidate_not_a_free_candidate(self, enabled, key, available):
-        self.assertEqual(paid_candidates()[0]["model"], "gemini-4-hydrogen")
-        available.assert_called_once_with("gemini", strict=True, include_paid_hydrogen=True)
-        with patch("providers.discover_free_models", return_value=[{
-            **HYDROGEN, "free": False, "capabilities": {"tools": True}
-        }]):
-            self.assertEqual(free_candidates("gemini"), [])
+    def test_free_candidates_include_hydrogen_only_from_exact_gemini_free_listing(self):
+        with (
+            patch("providers.provider_enabled", return_value=True),
+            patch("providers.provider_key", return_value="fixture-key"),
+            patch("providers.discover_free_models", return_value=[HYDROGEN]),
+        ):
+            self.assertEqual(
+                [item["model"] for item in free_candidates("gemini")],
+                ["gemini-4-hydrogen"],
+            )
 
+    def test_free_candidates_require_published_free_tools_and_context(self):
+        variants = [
+            {**HYDROGEN, "free_tier": False},
+            {**HYDROGEN, "capabilities": {"tools": False}},
+            {**HYDROGEN, "context_length": 65_535},
+        ]
+        with (
+            patch("providers.provider_enabled", return_value=True),
+            patch("providers.provider_key", return_value="fixture-key"),
+        ):
+            for model in variants:
+                with patch("providers.discover_free_models", return_value=[model]):
+                    self.assertEqual(free_candidates("gemini"), [])
 
-    def test_provider_qualified_hydrogen_is_never_a_free_candidate(self):
+    def test_provider_qualified_hydrogen_alias_is_never_a_free_candidate(self):
         alias = {
+            **HYDROGEN,
             "id": "google/gemini-4-hydrogen:free",
-            "name": "Hydrogen alias",
-            "context_length": 131072,
-            "capabilities": {"tools": True},
             "free": True,
         }
         with (
@@ -46,52 +58,94 @@ class GeminiHydrogenSelectionTests(unittest.TestCase):
         ):
             self.assertEqual(free_candidates("openrouter"), [])
 
-    def test_authorize_rejects_provider_qualified_hydrogen_alias(self):
-        with self.assertRaisesRegex(CodingError, "only through the dedicated Gemini"):
-            authorize({
-                "provider": "openrouter",
-                "model": "google/gemini-4-hydrogen:free",
-            }, allow_paid=True)
-
-    def test_run_chain_rejects_hydrogen_alias_before_source_or_validation(self):
-        with self.assertRaisesRegex(CodingError, "only through the dedicated Gemini"):
-            run_chain(
-                1,
-                threading.Event(),
-                lambda *args, **kwargs: None,
-                selections=[{
-                    "provider": "openrouter",
-                    "model": "google/gemini-4-hydrogen:free",
-                }],
-                source=lambda: self.fail("Source must not be loaded for a rejected alias"),
-                use_github_source=False,
-                validate=lambda selection: None,
-            )
-
-    def test_coding_start_authorization_rejects_provider_qualified_hydrogen_alias(self):
-        body = StartApprovalRequest(
-            issue=1, approved=True, consent_id="a" * 32,
-            models=[{"provider": "openrouter", "model": "google/gemini-4-hydrogen:free"}],
-            paid_approved=True, paid_budget_usd=5,
-        )
-        with patch("coding_routes.local_request"):
-            with self.assertRaisesRegex(HTTPException, "only through the dedicated Gemini"):
-                authorize_start(object(), body)
-
-    def test_hydrogen_requires_explicit_paid_approval(self):
-        with self.assertRaisesRegex(CodingError, "explicitly approve paid use"):
+    def test_free_hydrogen_is_authorized_without_paid_approval(self):
+        with patch("coding_chain.free_candidates", return_value=[{
+            "provider": "gemini", "model": "gemini-4-hydrogen"
+        }]):
             authorize({"provider": "gemini", "model": "gemini-4-hydrogen"})
 
-    @patch("coding_chain.paid_candidates", return_value=[{
-        "provider": "gemini", "model": "gemini-4-hydrogen"
-    }])
-    def test_hydrogen_is_authorized_only_when_paid_route_is_enabled(self, available):
-        authorize({"provider": "gemini", "model": "gemini-4-hydrogen"}, allow_paid=True)
+    def test_catalog_never_exposes_a_paid_hydrogen_option(self):
+        with (
+            patch("coding_chain.free_candidates", return_value=[]),
+            patch("coding_chain.SUPPORTED", ("gemini",)),
+        ):
+            result = catalog()
+        self.assertEqual(result["models"], [])
+        self.assertEqual(result["paid_models"], [])
 
-    @patch("coding_chain.paid_candidates", return_value=[])
-    def test_hydrogen_requires_current_model_availability(self, available):
-        with self.assertRaisesRegex(CodingError, "not currently available"):
+    @patch("providers.get_available_models", return_value=[HYDROGEN])
+    @patch("providers.provider_key", return_value="fixture-key")
+    @patch("providers.provider_enabled", return_value=True)
+    def test_legacy_paid_candidate_remains_available_for_future_reference(self, enabled, key, available):
+        candidate = paid_candidates()
+        self.assertEqual(candidate[0]["model"], "gemini-4-hydrogen")
+        self.assertTrue(candidate[0]["paid"])
+        available.assert_called_once_with("gemini", strict=True, include_hydrogen=True)
+
+    def test_paid_hydrogen_legacy_path_requires_explicit_approval(self):
+        with (
+            patch("coding_chain.free_candidates", return_value=[]),
+            patch("coding_chain.paid_candidates", return_value=[{"model": "gemini-4-hydrogen"}]),
+        ):
+            with self.assertRaisesRegex(CodingError, "not currently listed as free"):
+                authorize({"provider": "gemini", "model": "gemini-4-hydrogen"})
             authorize({"provider": "gemini", "model": "gemini-4-hydrogen"}, allow_paid=True)
+
+    def _authorize_hydrogen_start(self, *, approved=False, memory=False):
+        body = StartApprovalRequest(
+            issue=1,
+            approved=True,
+            consent_id="a" * 32,
+            models=[{"provider": "gemini", "model": "gemini-4-hydrogen"}],
+            include_workplace_memory=memory,
+            hydrogen_free_data_approved=approved,
+        )
+        with (
+            patch("coding_routes.local_request"),
+            patch("coding_routes._start_snapshot", return_value=(
+                {"source_kind": "local", "source_revision": "a" * 40,
+                 "source_version": "workspace", "checkpoint_workspace_version": None,
+                 "checkpoint_history_version": None},
+                ("a" * 40, {"chat.py": "pass\n"}), None
+            )),
+            patch("coding_chain.free_candidates", return_value=[{
+                "provider": "gemini", "model": "gemini-4-hydrogen"
+            }]),
+        ):
+            return authorize_start(object(), body)
+
+    def test_hydrogen_start_requires_explicit_google_free_tier_data_acknowledgement(self):
+        with self.assertRaisesRegex(HTTPException, "data-use terms"):
+            self._authorize_hydrogen_start(approved=False)
+
+    def test_hydrogen_start_rejects_workplace_memory_even_with_acknowledgement(self):
+        with self.assertRaisesRegex(HTTPException, "Workplace memory"):
+            self._authorize_hydrogen_start(approved=True, memory=True)
+
+    def test_hydrogen_start_accepts_free_tier_acknowledgement_without_paid_budget(self):
+        result = self._authorize_hydrogen_start(approved=True)
+        self.assertIn("authorization_id", result)
+
+    def test_run_chain_enforces_free_tier_privacy_boundary(self):
+        with patch("coding_chain.free_candidates", return_value=[{
+            "provider": "gemini", "model": "gemini-4-hydrogen"
+        }]):
+            with self.assertRaisesRegex(CodingError, "Confirm Google's Gemini Free Tier"):
+                run_chain(
+                    1, threading.Event(), lambda *args, **kwargs: None,
+                    selections=[{"provider": "gemini", "model": "gemini-4-hydrogen"}],
+                    source=lambda: self.fail("Must reject before loading source"),
+                    use_github_source=False,
+                )
+            with self.assertRaisesRegex(CodingError, "Workplace memory is disabled"):
+                run_chain(
+                    1, threading.Event(), lambda *args, **kwargs: None,
+                    selections=[{"provider": "gemini", "model": "gemini-4-hydrogen"}],
+                    source=lambda: self.fail("Must reject before loading source"),
+                    include_workplace_memory=True,
+                    hydrogen_free_data_approved=True,
+                    use_github_source=False,
+                )
 
 
 if __name__ == "__main__":
