@@ -40,7 +40,7 @@ def paid_candidates():
     if not provider_enabled("gemini") or not provider_key("gemini"):
         return []
     try:
-        available = {m["id"]: m for m in get_available_models("gemini", strict=True, include_paid_hydrogen=True)}
+        available = {m["id"]: m for m in get_available_models("gemini", strict=True, include_hydrogen=True)}
     except Exception:
         return []
     model = available.get("gemini-4-hydrogen")
