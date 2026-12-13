@@ -639,33 +639,33 @@ def github_publish(request: Request, body: PublishRequest):
         _claim_authorization(authorization)
         try:
             current = PUBLISHED.get(body.checkpoint_id)
-            if current and current.get("publication_id") == state_fingerprint:
-                result = copy.deepcopy(current["publish_result"])
-            else:
-                verification = latest_verification(record["history"])
-                publication = publish_snapshot(
-                    body.issue, record["revision"], record["files"],
-                    approved_base_branch=approved_base["base_branch"],
-                    approved_base_sha=approved_base["base_branch_sha"],
-                )
-                publication = {
-                    **publication,
-                    "base_sha": base_identity["sha"],
-                    "base_branch": base_identity["branch"],
-                    "base_branch_sha": base_identity["sha"],
-                }
-                result = {**publication, "checkpoint_id": body.checkpoint_id,
-                          "issue": body.issue, "source_revision": record["revision"],
-                          "verification": dict(verification)}
-                server_record = {
-                    **publication, "checkpoint_id": body.checkpoint_id, "issue": body.issue,
-                    "source_revision": record["revision"], "workspace_version": snapshot_version(record["files"]),
-                    "verification": dict(verification), "publication_id": state_fingerprint,
-                    "publish_result": copy.deepcopy(result),
-                    "pull_request_result": copy.deepcopy(current.get("pull_request_result"))
-                        if current and current.get("publication_id") == state_fingerprint else None,
-                }
-                PUBLISHED[body.checkpoint_id] = server_record
+            # A fresh consent re-enters the broker even for an unchanged snapshot.
+            # The cached result is retained only as an associated, validated record.
+            # Deterministic branch reuse must observe the current visible ref again.
+            verification = latest_verification(record["history"])
+            publication = publish_snapshot(
+                body.issue, record["revision"], record["files"],
+                approved_base_branch=approved_base["base_branch"],
+                approved_base_sha=approved_base["base_branch_sha"],
+            )
+            publication = {
+                **publication,
+                "base_sha": base_identity["sha"],
+                "base_branch": base_identity["branch"],
+                "base_branch_sha": base_identity["sha"],
+            }
+            result = {**publication, "checkpoint_id": body.checkpoint_id,
+                      "issue": body.issue, "source_revision": record["revision"],
+                      "verification": dict(verification)}
+            server_record = {
+                **publication, "checkpoint_id": body.checkpoint_id, "issue": body.issue,
+                "source_revision": record["revision"], "workspace_version": snapshot_version(record["files"]),
+                "verification": dict(verification), "publication_id": state_fingerprint,
+                "publish_result": copy.deepcopy(result),
+                "pull_request_result": copy.deepcopy(current.get("pull_request_result"))
+                    if current and current.get("publication_id") == state_fingerprint else None,
+            }
+            PUBLISHED[body.checkpoint_id] = server_record
             _complete_authorization(authorization, result)
             return result
         except CodingError as exc:

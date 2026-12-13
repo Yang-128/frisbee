@@ -121,8 +121,8 @@ Configured scopes include Calendar events, Google Tasks access (including approv
    its read and before the final publication-ref read, either ref may move just
    after observation, and an ABA change/reversion is undetectable. The ordering
    narrows but does not eliminate cross-reference concurrency. The publication
-   record retains the explicit base pair; unchanged snapshots reuse their
-   deterministic issue branch.
+   record retains the explicit base pair; fresh authorization of an unchanged
+   snapshot still re-enters the broker to verify the deterministic branch ref.
 9. A completed replay of the same draft-PR authorization ID returns its original
    result for the 24-hour replay window without another broker action. A fresh
    consent ID is a distinct authorization event and always invokes the GitHub

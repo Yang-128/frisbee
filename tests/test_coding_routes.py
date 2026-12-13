@@ -543,14 +543,20 @@ class CodingRouteTests(unittest.TestCase):
         first_body = self.authorize_publish(consent_id="6" * 32)
         first, publish = self.publish_action(first_body)
         second_body = self.authorize_publish(consent_id="7" * 32)
+        verified_publication = {
+            **self.publication, "base_branch": "main", "base_branch_sha": self.revision,
+        }
         with patch("coding_routes.local_request"), \
              patch("coding_routes.CheckpointStore.read", return_value=self.record), \
              patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
-             patch("coding_routes.publish_snapshot") as duplicate:
+             patch("coding_routes.publish_snapshot", return_value=verified_publication) as duplicate:
             second = github_publish(SimpleNamespace(), second_body)
         self.assertEqual(second, first)
         publish.assert_called_once()
-        duplicate.assert_not_called()
+        duplicate.assert_called_once_with(
+            self.issue, self.revision, self.files,
+            approved_base_branch="main", approved_base_sha=self.revision,
+        )
 
     def test_replay_of_snapshot_A_after_checkpoint_changes_does_not_publish_B(self):
         body_a = self.authorize_publish(consent_id="8" * 32)
@@ -1052,6 +1058,29 @@ class CodingRouteTests(unittest.TestCase):
                 self.assertIsNone(failed["result"])
                 self.assertEqual(PUBLISHED[self.checkpoint_id]["pull_request_result"], original_result)
                 self.assertNotEqual(raised.exception.detail, original_result)
+
+
+    def test_fresh_publish_authorization_revalidates_cached_success_and_caches_failure(self):
+        first_body = self.authorize_publish(consent_id="c" * 32)
+        first_result, first_broker = self.publish_action(first_body)
+        fresh_body = self.authorize_publish(consent_id="d" * 32)
+        failure = CodingError("The publication branch changed during final verification.")
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
+             patch("coding_routes.publish_snapshot", side_effect=failure) as fresh_broker:
+            with self.assertRaises(HTTPException) as raised:
+                github_publish(SimpleNamespace(), fresh_body)
+        self.assertEqual(raised.exception.status_code, 422)
+        self.assertIn("final verification", raised.exception.detail)
+        fresh_broker.assert_called_once_with(
+            self.issue, self.revision, self.files,
+            approved_base_branch="main", approved_base_sha=self.revision,
+        )
+        self.assertEqual(AUTHORIZATIONS[fresh_body.authorization_id]["status"], "failed")
+        self.assertIsNone(AUTHORIZATIONS[fresh_body.authorization_id]["result"])
+        self.assertEqual(PUBLISHED[self.checkpoint_id]["publish_result"], first_result)
+        first_broker.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

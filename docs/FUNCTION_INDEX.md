@@ -1125,6 +1125,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 993 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id` |
 | 999 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id.cancel_after_checkpoint` |
 | 1014 | function | `CodingRouteTests.test_fresh_pr_authorizations_revalidate_cached_result_and_fail_closed_on_remote_state` |
+| 1063 | function | `CodingRouteTests.test_fresh_publish_authorization_revalidates_cached_success_and_caches_failure` |
 
 ### `tests/test_document_generation.py`
 
