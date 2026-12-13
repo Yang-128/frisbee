@@ -1253,12 +1253,10 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 480 | function | `GitHubBrokerTests.test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents.PublishingAPI.request` |
 | 543 | function | `GitHubBrokerTests.test_publish_rechecks_approved_identity_after_blob_tree_and_commit_preparation` |
 | 561 | function | `GitHubBrokerTests.test_publish_revalidates_base_during_deterministic_branch_reuse` |
-| 573 | function | `GitHubBrokerTests.test_publish_revalidates_base_during_deterministic_branch_reuse.drift_after_existing_snapshot_read` |
 | 593 | function | `GitHubBrokerTests.test_publish_recovers_an_ambiguous_ref_creation_only_after_full_revalidation` |
 | 602 | function | `GitHubBrokerTests.test_publish_ambiguous_ref_recovery_rejects_base_drift_and_keeps_ref` |
 | 613 | function | `GitHubBrokerTests.test_publish_ambiguous_recovery_never_deletes_a_ref_moved_by_another_actor` |
 | 623 | function | `GitHubBrokerTests.test_publish_detects_post_creation_base_drift_and_leaves_branch_untouched` |
-| 628 | function | `GitHubBrokerTests.test_publish_detects_post_creation_base_drift_and_leaves_branch_untouched.change_base` |
 | 643 | function | `GitHubBrokerTests.test_publish_detects_branch_movement_after_creation_without_deleting_replacement` |
 | 652 | function | `GitHubBrokerTests.test_draft_pr_reuses_existing_pull_request_for_exact_branch_and_commit` |
 | 664 | function | `GitHubBrokerTests.test_draft_pr_rejects_an_exact_matching_closed_pr_without_writing` |
@@ -1271,7 +1269,6 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 787 | function | `GitHubBrokerTests.test_draft_pr_lookup_paginates_before_reusing_an_existing_draft` |
 | 803 | function | `GitHubBrokerTests.test_draft_pr_lookup_fails_closed_when_pagination_exceeds_safety_limit` |
 | 821 | function | `GitHubBrokerTests.test_draft_pr_creation_response_must_confirm_open_draft_and_exact_identity` |
-| 840 | function | `GitHubBrokerTests.test_draft_pr_creation_response_must_confirm_open_draft_and_exact_identity.changed_response` |
 | 853 | function | `GitHubBrokerTests.test_draft_pr_recovers_lost_create_response_by_reusing_existing_open_draft` |
 | 870 | function | `GitHubBrokerTests.test_draft_pr_post_creation_default_branch_drift_is_not_reported_as_success` |
 | 882 | function | `GitHubBrokerTests.test_draft_pr_uses_the_explicitly_approved_nondefault_named_base_branch` |
@@ -1299,7 +1296,6 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1132 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition` |
 | 1138 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition.close_during_final_identity_read` |
 | 1152 | function | `GitHubBrokerTests.test_created_pr_final_get_detects_non_draft_and_merged_transitions` |
-| 1163 | function | `GitHubBrokerTests.test_created_pr_final_get_detects_non_draft_and_merged_transitions.change_during_final_identity_read` |
 | 1178 | function | `GitHubBrokerTests.test_final_individual_pr_get_rejects_identity_and_metadata_tampering_across_all_paths` |
 
 ### `tests/test_github_credential_validation.py`
