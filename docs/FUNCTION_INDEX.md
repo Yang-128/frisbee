@@ -260,8 +260,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 362 | function | `_pull_request_state_fingerprint` |
 | 376 | function | `_revalidate_publication_base` |
 | 388 | function | `_current_publication` |
-| 429 | function | `external_operation` |
-| 413 | function | `external_export` |
+| 413 | function | `external_operation` |
+| 429 | function | `external_export` |
 | 435 | function | `external_import` |
 | 441 | function | `coding_page` |
 | 450 | function | `run_worker` |
@@ -269,11 +269,11 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 504 | function | `github_connection_status` |
 | 513 | async function | `github_connection_create` |
 | 538 | function | `github_connection_delete` |
-| 587 | function | `github_issue` |
-| 578 | function | `workplace_memory_search` |
-| 551 | function | `github_branches` |
-| 560 | function | `github_pull_request` |
-| 569 | function | `authorize_github_publish` |
+| 551 | function | `github_issue` |
+| 560 | function | `workplace_memory_search` |
+| 569 | function | `github_branches` |
+| 578 | function | `github_pull_request` |
+| 587 | function | `authorize_github_publish` |
 | 620 | function | `github_publish` |
 | 698 | function | `authorize_github_pr` |
 | 720 | function | `github_create_pr` |
@@ -878,6 +878,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 185 | function | `CapabilityTests.test_groq_catalog_includes_all_active_chat_models` |
 | 221 | function | `CapabilityTests.test_unconfigured_gemini_free_discovery_includes_current_models` |
 | 234 | class | `CapabilityTests.test_unconfigured_gemini_free_discovery_includes_current_models.Page` |
+| 251 | function | `CapabilityTests.test_configured_gemini_free_discovery_exposes_hydrogen_from_free_pricing` |
+| 267 | class | `CapabilityTests.test_configured_gemini_free_discovery_exposes_hydrogen_from_free_pricing.Page` |
 | 284 | function | `CapabilityTests.test_openrouter_authenticated_catalog_keeps_paid_and_free_chat_models` |
 | 359 | class | `CapabilityTests.test_openrouter_authenticated_catalog_keeps_paid_and_free_chat_models.Response` |
 | 360 | function | `CapabilityTests.test_openrouter_authenticated_catalog_keeps_paid_and_free_chat_models.Response.raise_for_status` |
@@ -1051,6 +1053,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 130 | function | `GeminiHydrogenSelectionTests.test_free_hydrogen_run_does_not_reserve_a_paid_budget` |
 | 149 | function | `GeminiHydrogenSelectionTests.test_page_orders_credentials_and_primary_workflow` |
 | 161 | function | `GeminiHydrogenSelectionTests.test_run_chain_enforces_free_tier_privacy_boundary` |
+
 ### `tests/test_coding_routes.py`
 
 | Line | Kind | Symbol |
@@ -1125,8 +1128,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 898 | function | `CodingRouteTests.test_draft_pr_rejects_issue_checkpoint_or_summary_substitution` |
 | 917 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes` |
 | 927 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.blocking_open` |
-| 936 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.create_pr` |
-| 933 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.start_run` |
+| 933 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.create_pr` |
+| 936 | function | `CodingRouteTests.test_new_run_cannot_start_until_draft_pr_operation_finishes.start_run` |
 | 978 | function | `CodingRouteTests.test_draft_pr_api_returns_409_for_active_run` |
 | 1002 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id` |
 | 1008 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id.cancel_after_checkpoint` |
@@ -2058,6 +2061,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 428 | function | `showExternalReport` |
 | 437 | function | `externalNextStatus` |
 | 451 | function | `clearExternalPrompt` |
+
 ### `static/service-worker.js`
 
 | Line | Kind | Symbol |
