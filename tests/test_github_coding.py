@@ -57,12 +57,17 @@ class GitHubBrokerTests(unittest.TestCase):
             "branch": branch or f"agent/issue-{issue}-deadbeef",
             "commit_sha": commit,
             "base_sha": base,
+            "base_branch": "main",
+            "base_branch_sha": base,
+            "source_revision": base,
             "verification": verification,
         }, base, commit, parent or base
 
     class FakeAPI:
         def __init__(self, base, commit, parent=None):
             self.base = base
+            self.base_ref = base
+            self.default_branch = "main"
             self.commit_sha = commit
             self.parent = parent or base
             self.pr_payload = None
@@ -76,10 +81,10 @@ class GitHubBrokerTests(unittest.TestCase):
             pass
 
         def repository(self):
-            return {"default_branch": "main"}
+            return {"default_branch": self.default_branch}
 
         def ref(self, branch):
-            return self.commit_sha
+            return self.base_ref if branch == self.default_branch else self.commit_sha
 
         def commit(self, revision):
             return {"sha": revision, "tree": {"sha": "d" * 40},
@@ -123,6 +128,8 @@ class GitHubBrokerTests(unittest.TestCase):
         class PublishingAPI:
             def __init__(self):
                 self.base = "a" * 40
+                self.default_branch = "main"
+                self.base_ref = self.base
                 self.base_tree = "b" * 40
                 self.published_tree = "d" * 40
                 self.published_commit = "e" * 40
@@ -154,10 +161,10 @@ class GitHubBrokerTests(unittest.TestCase):
                 pass
 
             def repository(self):
-                return {"default_branch": "main"}
+                return {"default_branch": self.default_branch}
 
             def ref(self, branch):
-                return self.base
+                return self.base_ref if branch == "main" else self.branches.get(branch)
 
             def ref_optional(self, branch):
                 return self.branches.get(branch)
@@ -213,12 +220,30 @@ class GitHubBrokerTests(unittest.TestCase):
         after = {**before, "chat.py": "def respond(): return 'updated'\n"}
         with patch("github_coding._saved_token", return_value="fixture-token"), \
              patch("github_coding.GitHubAPI", return_value=api):
-            first = github_coding.publish_snapshot(123, api.base, after)
-            second = github_coding.publish_snapshot(123, api.base, after)
-        self.assertEqual(first, second)
-        self.assertRegex(first["branch"], r"^agent/issue-123-[a-f0-9]{16}$")
-        self.assertEqual(sum(path.endswith("/git/refs") for _, path, _ in api.requests), 1)
-        self.assertEqual(sum(path.endswith("/git/commits") for _, path, _ in api.requests), 1)
+            first = github_coding.publish_snapshot(123, api.base, after, approved_base_branch="main", approved_base_sha=api.base)
+            second = github_coding.publish_snapshot(123, api.base, after, approved_base_branch="main", approved_base_sha=api.base)
+            self.assertEqual(first, second)
+            self.assertRegex(first["branch"], r"^agent/issue-123-[a-f0-9]{16}$")
+            self.assertEqual(sum(path.endswith("/git/refs") for _, path, _ in api.requests), 1)
+            self.assertEqual(sum(path.endswith("/git/commits") for _, path, _ in api.requests), 1)
+            self.assertEqual(first["base_branch"], "main")
+            self.assertEqual(first["base_branch_sha"], api.base)
+
+            write_count = sum(method == "POST" for method, _, _ in api.requests)
+            api.default_branch = "release"
+            with self.assertRaisesRegex(CodingError, "default branch changed"):
+                github_coding.publish_snapshot(
+                    123, api.base, after,
+                    approved_base_branch="main", approved_base_sha=api.base,
+                )
+            api.default_branch = "main"
+            api.base_ref = "f" * 40
+            with self.assertRaisesRegex(CodingError, "base branch revision changed"):
+                github_coding.publish_snapshot(
+                    123, api.base, after,
+                    approved_base_branch="main", approved_base_sha=api.base,
+                )
+            self.assertEqual(sum(method == "POST" for method, _, _ in api.requests), write_count)
 
     def test_publish_refuses_to_reuse_a_deterministic_branch_with_tampered_contents(self):
         import hashlib
@@ -226,6 +251,8 @@ class GitHubBrokerTests(unittest.TestCase):
         class PublishingAPI:
             def __init__(self):
                 self.base = "a" * 40
+                self.default_branch = "main"
+                self.base_ref = self.base
                 self.base_tree = "b" * 40
                 self.published_tree = "d" * 40
                 self.published_commit = "e" * 40
@@ -256,10 +283,10 @@ class GitHubBrokerTests(unittest.TestCase):
                 pass
 
             def repository(self):
-                return {"default_branch": "main"}
+                return {"default_branch": self.default_branch}
 
-            def ref(self, _branch):
-                return self.base
+            def ref(self, branch):
+                return self.base_ref if branch == "main" else self.branches.get(branch)
 
             def ref_optional(self, branch):
                 return self.branches.get(branch)
@@ -311,7 +338,7 @@ class GitHubBrokerTests(unittest.TestCase):
         after = {**before, "chat.py": "def respond(): return 'updated'\n"}
         with patch("github_coding._saved_token", return_value="fixture-token"), \
              patch("github_coding.GitHubAPI", return_value=api):
-            first = github_coding.publish_snapshot(123, api.base, after)
+            first = github_coding.publish_snapshot(123, api.base, after, approved_base_branch="main", approved_base_sha=api.base)
             branch_tree = api.trees[api.published_tree]
             chat_entry = next(entry for entry in branch_tree if entry["path"] == "chat.py")
             readme_entry = next(entry for entry in branch_tree if entry["path"] == ".env")
@@ -320,20 +347,20 @@ class GitHubBrokerTests(unittest.TestCase):
             # A deterministic branch must preserve non-allowlisted files.
             readme_entry["sha"] = "f" * 40
             with self.assertRaisesRegex(CodingError, "outside the approved source allowlist"):
-                github_coding.publish_snapshot(123, api.base, after)
+                github_coding.publish_snapshot(123, api.base, after, approved_base_branch="main", approved_base_sha=api.base)
             readme_entry["sha"] = original_readme_sha
 
             # It must also retain each approved source file's original mode.
             original_mode = chat_entry["mode"]
             chat_entry["mode"] = "100755"
             with self.assertRaisesRegex(CodingError, "source file mode"):
-                github_coding.publish_snapshot(123, api.base, after)
+                github_coding.publish_snapshot(123, api.base, after, approved_base_branch="main", approved_base_sha=api.base)
             chat_entry["mode"] = original_mode
 
             # Finally, the selected source blob itself must match exactly.
             api.blobs[chat_entry["sha"]] = "def respond(): return 'tampered'\n"
             with self.assertRaisesRegex(CodingError, "different snapshot contents"):
-                github_coding.publish_snapshot(123, api.base, after)
+                github_coding.publish_snapshot(123, api.base, after, approved_base_branch="main", approved_base_sha=api.base)
         self.assertEqual(api.branches[first["branch"]], first["commit_sha"])
 
     def test_draft_pr_reuses_existing_pull_request_for_exact_branch_and_commit(self):
@@ -353,6 +380,95 @@ class GitHubBrokerTests(unittest.TestCase):
         self.assertEqual(result["url"], api.existing_prs[0]["html_url"])
         self.assertIsNone(api.pr_payload)
         self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+
+    def test_draft_pr_uses_the_explicitly_approved_nondefault_named_base_branch(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        publication["base_branch"] = "release/stable"
+        api = self.FakeAPI(base, commit, parent)
+        api.default_branch = "release/stable"
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            result = github_coding.open_pull_request(123, publication, "Approved summary")
+        self.assertEqual(result["number"], 9)
+        self.assertEqual(api.pr_payload["base"], "release/stable")
+        self.assertIn("base=release%2Fstable", api.requests[0][1])
+
+    def test_draft_pr_rejects_repository_default_branch_rename(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.default_branch = "release"
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "default branch changed"):
+                github_coding.open_pull_request(123, publication)
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual(api.requests, [])
+
+    def test_draft_pr_rejects_approved_base_branch_revision_advance(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+        api = self.FakeAPI(base, commit, parent)
+        api.base_ref = "f" * 40
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "base branch revision changed"):
+                github_coding.open_pull_request(123, publication)
+        self.assertIsNone(api.pr_payload)
+        self.assertEqual(api.requests, [])
+
+
+    def test_existing_pr_reuse_revalidates_base_identity_after_lookup(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+
+        class ChangingAPI(self.FakeAPI):
+            def request(self, method, path, payload=None, **kwargs):
+                result = super().request(method, path, payload, **kwargs)
+                if method == "GET":
+                    self.default_branch = "release"
+                return result
+
+        api = ChangingAPI(base, commit, parent)
+        api.existing_prs = [{
+            "number": 9, "html_url": "https://github.com/Yang-128/my-ai-agent/pull/9",
+            "state": "open", "draft": True,
+            "head": {"ref": publication["branch"], "sha": publication["commit_sha"],
+                     "repo": {"full_name": "Yang-128/my-ai-agent"}},
+            "base": {"ref": publication["base_branch"]},
+        }]
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "default branch changed while checking an existing PR"):
+                github_coding.open_pull_request(123, publication)
+        self.assertFalse(any(method == "POST" for method, _, _ in api.requests))
+
+    def test_draft_pr_rechecks_base_branch_name_immediately_before_creation(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+
+        class ChangingAPI(self.FakeAPI):
+            def issue(self, number):
+                self.default_branch = "release"
+                return super().issue(number)
+
+        api = ChangingAPI(base, commit, parent)
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "default branch changed before draft PR creation"):
+                github_coding.open_pull_request(123, publication)
+        self.assertFalse(any(method == "POST" for method, _, _ in api.requests))
+
+    def test_draft_pr_rechecks_base_revision_immediately_before_creation(self):
+        publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+
+        class ChangingAPI(self.FakeAPI):
+            def issue(self, number):
+                self.base_ref = "f" * 40
+                return super().issue(number)
+
+        api = ChangingAPI(base, commit, parent)
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "base branch revision changed before draft PR creation"):
+                github_coding.open_pull_request(123, publication)
+        self.assertFalse(any(method == "POST" for method, _, _ in api.requests))
 
     def test_draft_pr_does_not_reuse_existing_entry_with_different_commit(self):
         publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})

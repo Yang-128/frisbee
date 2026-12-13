@@ -97,19 +97,39 @@ Configured scopes include Calendar events, Google Tasks access (including approv
 6. The isolated worker receives no GitHub token, no host credential store, and no
    external network access.
 7. Start, publish and draft-PR consent is issued by separate server routes.
-   Each grant is single-use and bound to canonical request parameters plus the
-   exact server-side source/checkpoint/publication snapshot. The local route lock
-   atomically protects grant consumption, remote side effects and cached results.
-8. Publishing revalidates the approved checkpoint revision, workspace hash and
-   latest verification. An unchanged snapshot reuses its deterministic issue
-   branch; a changed snapshot requires fresh publish consent and replaces the
-   current publication record.
-9. Draft-PR consent binds the exact current publication, branch, commit, base,
-   workspace version, verification and approved summary. The host broker checks
-   for an existing PR for that exact branch/commit before creating one. Neither
-   operation merges a pull request; automatic merging is not enabled.
-10. The browser clears each one-time consent control after the relevant action.
-    These UI resets are defense in depth; they do not replace server authorization.
+   Each grant is bound to canonical request parameters plus the exact server-side
+   source/checkpoint/publication snapshot. Consent IDs are globally unique across
+   operations and retained as listener-lifetime tombstones independently of the
+   bounded authorization/result records. Unused grants expire after 15 minutes;
+   completed results replay for 24 hours from completion. The 512-record grant
+   registry never evicts live/processing/unexpired replay records, and the
+   4096-entry tombstone registry never evicts old consent IDs. Capacity exhaustion
+   fails closed with HTTP 503. The local route lock protects grant consumption,
+   remote side effects and cached results.
+8. Publication approval captures the repository default-branch name and exact
+   ref SHA; the SHA must equal the checkpoint's pinned source revision. The route
+   and GitHub broker revalidate both before any write. The publication record and
+   identity retain this explicit base-branch pair. An unchanged snapshot reuses
+   its deterministic issue branch; a changed snapshot requires fresh consent.
+9. Draft-PR consent binds the exact publication, branch, commit, approved base
+   branch name and revision, workspace version, verification and summary. The
+   action route and broker revalidate the approved base identity, and the broker
+   checks it again immediately before PR creation. Existing-PR lookup and the
+   creation payload use that exact approved branch, never a newly resolved
+   default. Neither operation merges a pull request; automatic merging is not
+   enabled.
+10. The browser consumes one-time approval controls on every attempt and
+    invalidates pending grants when the associated issue, checkpoint, model,
+    source, memory, paid-use/budget, token, GitHub connection or publication
+    context changes. Publish and draft-PR handlers lock the full approval
+    context while authorization/action requests are in flight, so a late
+    response cannot restore a grant after a context-change invalidation.
+    Successful GitHub connect/disconnect operations are also serialized by the
+    backend route lock and advance a credential epoch included in publish and
+    draft-PR authorization fingerprints; a credential change therefore makes
+    an already-issued remote-action grant stale. Transport retries retain the
+    same pending request identity; stale/non-transient rejections clear it.
+    These UI resets and locks are defense in depth.
 
 ## Persistence
 

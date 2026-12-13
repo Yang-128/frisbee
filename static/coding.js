@@ -7,6 +7,7 @@ let pendingStartAuthorization = null;
 let pendingPublishAuthorization = null;
 let pendingPrAuthorization = null;
 let publishedCheckpoint = "";
+let publishedPublicationIdentity = "";
 let checkpoints = [];
 async function api(path, method = "GET", body) {
   const headers = {"X-Coding-Token": activeToken};
@@ -52,10 +53,46 @@ async function prepareAuthorization(path, parameters, pending, savePending) {
   return pending;
 }
 function resetOnRejectedAuthorization(error) {
-  // Preserve a grant after transport failure or an active-run lock response so
-  // retrying the same human-approved request remains idempotent.
-  return Number.isInteger(error?.status) &&
-    !(error.status === 409 && /active coding run|coding run is already active|active API coding run|active run|Wait for the active|Stop the active/i.test(error.message));
+  // Keep the same consent ID after an ambiguous transport/server failure. A
+  // retry must replay the original authorization, never silently mint a new one.
+  const status = error?.status;
+  const transient = !Number.isInteger(status) || status === 408 || status === 425 ||
+    status === 429 || status >= 500 ||
+    (status === 409 && /active coding run|coding run is already active|active API coding run|active run|Wait for the active|Stop the active/i.test(error.message));
+  return !transient;
+}
+function invalidateStartConsent({clearMemory = true} = {}) {
+  pendingStartAuthorization = null;
+  byId("approved").checked = false;
+  byId("paid-approved").checked = false;
+  if (clearMemory) byId("include-workplace-memory").checked = false;
+}
+function invalidatePullRequestConsent() {
+  pendingPrAuthorization = null;
+  byId("pr-approved").checked = false;
+}
+function invalidatePublicationConsent() {
+  pendingPublishAuthorization = null;
+  publishedCheckpoint = "";
+  publishedPublicationIdentity = "";
+  byId("publish-approved").checked = false;
+  invalidatePullRequestConsent();
+}
+function invalidateAllCodingConsent() {
+  invalidateStartConsent();
+  invalidatePublicationConsent();
+}
+function publicationIdentity(publication) {
+  return JSON.stringify([
+    publication?.issue, publication?.checkpoint_id, publication?.branch,
+    publication?.commit_sha, publication?.base_branch, publication?.base_branch_sha,
+    publication?.base_sha, publication?.source_revision
+  ]);
+}
+function setRunSummary(value) {
+  const summary = String(value || "");
+  if (byId("result").textContent !== summary) invalidatePullRequestConsent();
+  byId("result").textContent = summary;
 }
 function selectedModels() {
   return ["model-1", "model-2", "model-3"].map(id => byId(id).value)
@@ -85,12 +122,14 @@ function showCheckpointVerification(verification) {
 function fillCheckpoints(items, selected = "") {
   checkpoints = items;
   const select = byId("checkpoint");
+  const previous = select.value;
   select.replaceChildren(new Option("New coding session", ""));
   for (const item of items) select.add(new Option(
     "Issue #" + item.issue + " — " + (item.last_model || "saved") + " — checks " +
     (item.verification_status || item.verification?.status || "unavailable") +
     " — base " + item.revision.slice(0, 8) + " — " + item.id.slice(0, 8), item.id));
   select.value = selected;
+  if (select.value !== previous) invalidateAllCodingConsent();
   byId("delete-checkpoint").disabled = !select.value;
   byId("saved-patch").disabled = !select.value;
   const chosen = items.find(item => item.id === select.value);
@@ -106,7 +145,7 @@ byId("checkpoint").addEventListener("change", () => {
   byId("delete-checkpoint").disabled = !record;
   byId("saved-patch").disabled = !record;
   patch = ""; sourceCommit = ""; byId("review").hidden = true;
-  byId("approved").checked = false;
+  invalidateAllCodingConsent();
   showCheckpointVerification(record?.verification);
 });
 byId("discover").addEventListener("click", async () => {
@@ -115,6 +154,7 @@ byId("discover").addEventListener("click", async () => {
   try {
     await refreshCheckpoints();
     const result = await api("/api/coding/catalog");
+    invalidateStartConsent();
     catalogModels = [...(result.models || []), ...(result.paid_models || [])];
     for (const id of ["model-1", "model-2", "model-3"]) {
       const select = byId(id);
@@ -137,10 +177,16 @@ byId("delete-checkpoint").addEventListener("click", async () => {
   } catch (error) { byId("status").textContent = error.message; }
 });
 for (const id of ["model-1", "model-2", "model-3"]) byId(id).addEventListener("change", () => {
-  byId("approved").checked = false;
-  byId("paid-approved").checked = false;
-  pendingStartAuthorization = null;
+  invalidateStartConsent();
 });
+byId("use-github-source").addEventListener("change", () => invalidateStartConsent());
+byId("include-workplace-memory").addEventListener("change", () => invalidateStartConsent({clearMemory: false}));
+byId("paid-approved").addEventListener("change", () => {
+  pendingStartAuthorization = null;
+  byId("approved").checked = false;
+  byId("include-workplace-memory").checked = false;
+});
+byId("paid-budget-usd").addEventListener("change", () => invalidateStartConsent());
 async function refreshGitHubStatus() {
   try {
     const result = await api("/api/coding/github/status");
@@ -153,16 +199,25 @@ byId("github-connect").addEventListener("click", async () => {
   if (!token) { byId("github-status").textContent = "Enter a fine-grained GitHub token."; return; }
   try {
     const result = await api("/api/coding/github/connect", "POST", {token});
+    invalidateAllCodingConsent();
     byId("github-token").value = "";
     byId("github-status").textContent = "Connected · " + result.repository + " · " + result.default_branch + " · " + result.storage;
   } catch (error) { byId("github-status").textContent = error.message; }
 });
 byId("github-disconnect").addEventListener("click", async () => {
   activeToken = byId("token").value.trim();
-  try { await api("/api/coding/github/connect", "DELETE"); await refreshGitHubStatus(); }
+  try {
+    await api("/api/coding/github/connect", "DELETE");
+    invalidateAllCodingConsent();
+    await refreshGitHubStatus();
+  }
   catch (error) { byId("github-status").textContent = error.message; }
 });
-byId("token").addEventListener("change", refreshGitHubStatus);
+byId("token").addEventListener("change", () => {
+  invalidateAllCodingConsent();
+  activeToken = byId("token").value.trim();
+  refreshGitHubStatus();
+});
 async function poll() {
   try {
     const run = await api("/api/coding/" + encodeURIComponent(runId));
@@ -187,9 +242,10 @@ async function poll() {
     sourceCommit = result.source_commit || "";
     byId("review").hidden = !patch;
     if (patch) {
-      byId("result").textContent = (run.status === "review" ? "Standard checks returned exit code 0. Review before applying." :
+      const summary = (run.status === "review" ? "Standard checks returned exit code 0. Review before applying." :
         run.status === "partial_review" ? "Partial patch: standard checks passed, but the issue is not confirmed complete." :
         "Standard checks did not pass; this is an unverified proposed patch.") + "\n" + (result.summary || "");
+      setRunSummary(summary);
       byId("commit").textContent = "Source commit: " + sourceCommit;
       byId("patch").textContent = patch;
     }
@@ -200,18 +256,23 @@ async function poll() {
 }
 byId("start").addEventListener("click", async () => {
   const issue = Number(byId("issue").value);
-  if (!Number.isInteger(issue) || issue < 1 || issue > 1000000 || !byId("approved").checked) {
-    byId("status").textContent = "Enter an issue number and approve the workspace and data sharing.";
-    return;
-  }
-  activeToken = byId("token").value.trim();
-  clearTimeout(pollTimer);
-  byId("review").hidden = true;
-  byId("activity").textContent = "";
-  busy(true);
+  const approved = byId("approved").checked;
   const includeWorkplaceMemory = byId("include-workplace-memory").checked;
+  const paidApproved = byId("paid-approved").checked;
+  // Capture and consume every one-run consent before any validation/early exit.
+  byId("approved").checked = false;
+  byId("paid-approved").checked = false;
   byId("include-workplace-memory").checked = false;
   try {
+    if (!Number.isInteger(issue) || issue < 1 || issue > 1000000 || !approved) {
+      pendingStartAuthorization = null;
+      throw new Error("Enter an issue number and approve the workspace and data sharing.");
+    }
+    activeToken = byId("token").value.trim();
+    clearTimeout(pollTimer);
+    byId("review").hidden = true;
+    byId("activity").textContent = "";
+    busy(true);
     let models = selectedModels();
     if (!byId("model-1").value && models.length) {
       const primary = catalogModels.find(m => m.provider === "gemini" && m.model === "gemini-3.5-flash-lite");
@@ -225,22 +286,20 @@ byId("start").addEventListener("click", async () => {
       checkpoint_id: byId("checkpoint").value || null,
       use_github_source: byId("use-github-source").checked,
       include_workplace_memory: includeWorkplaceMemory,
-      paid_approved: byId("paid-approved").checked,
+      paid_approved: paidApproved,
       paid_budget_usd: Number(byId("paid-budget-usd").value || 0)
     };
     pendingStartAuthorization = await prepareAuthorization(
       "/api/coding/start/authorize", parameters, pendingStartAuthorization,
       value => { pendingStartAuthorization = value; }
     );
+    // A start attempt may replace the source/checkpoint context even when its
+    // response is lost. Do not leave a previous publication eligible for PR.
+    invalidatePublicationConsent();
     const run = await api("/api/coding/start", "POST", {
       ...parameters, authorization_id: pendingStartAuthorization.authorization_id
     });
     pendingStartAuthorization = null;
-    pendingPublishAuthorization = null;
-    pendingPrAuthorization = null;
-    publishedCheckpoint = "";
-    byId("publish-approved").checked = false;
-    byId("pr-approved").checked = false;
     runId = run.run_id;
     poll();
   } catch (error) {
@@ -271,8 +330,8 @@ byId("saved-patch").addEventListener("click", async () => {
     patch = result.patch || "";
     sourceCommit = result.source_commit || "";
     byId("review").hidden = !patch;
-    byId("result").textContent = verificationStatus(result) === "passed" ?
-      "Standard checks passed. Review before applying." : "Saved proposed changes are not verified.";
+    setRunSummary(verificationStatus(result) === "passed" ?
+      "Standard checks passed. Review before applying." : "Saved proposed changes are not verified.");
     showCheckpointVerification(result.verification);
     byId("commit").textContent = "Source commit: " + sourceCommit;
     byId("patch").textContent = patch;
@@ -376,7 +435,11 @@ byId("external-manual").addEventListener("change", () => {
   byId("external-files").readOnly = !byId("external-manual").checked;
 });
 byId("checkpoint").addEventListener("change", () => { clearExternalPrompt(); showSavedRoadmap(); });
-byId("issue").addEventListener("change", () => { clearExternalPrompt(); showIssueRoadmap(null); });
+byId("issue").addEventListener("change", () => {
+  invalidateAllCodingConsent();
+  clearExternalPrompt();
+  showIssueRoadmap(null);
+});
 byId("external-sessions").addEventListener("click", async () => {
   if (externalBusy) return;
   activeToken = byId("token").value.trim();
@@ -386,7 +449,11 @@ byId("external-sessions").addEventListener("click", async () => {
     await refreshCheckpoints(selected);
     if (!selected) {
       const latest = checkpoints.find(c => c.issue === Number(byId("issue").value));
-      if (latest) byId("checkpoint").value = latest.id;
+      if (latest) {
+        byId("checkpoint").value = latest.id;
+        invalidateAllCodingConsent();
+        showCheckpointVerification(latest.verification);
+      }
     }
     clearExternalPrompt();
     showExternalReport("", null);
@@ -458,6 +525,7 @@ byId("external-import").addEventListener("click", async () => {
     const result = await api("/api/coding/external/import", "POST", {
       issue, checkpoint_id: checkpoint, response, provider, approved: true
     });
+    invalidateAllCodingConsent();
     await refreshCheckpoints(result.checkpoint_id);
     const priorPaths = byId("external-files").value.split(/\n/).map(x => x.trim()).filter(Boolean);
     if (byId("external-manual").checked) {
@@ -479,8 +547,8 @@ byId("external-import").addEventListener("click", async () => {
     patch = result.patch || "";
     sourceCommit = result.source_commit || "";
     byId("review").hidden = !patch;
-    byId("result").textContent = verificationStatus(result) === "passed" ?
-      "Standard checks passed. Issue coverage still requires review." : "Saved proposed changes are not verified.";
+    setRunSummary(verificationStatus(result) === "passed" ?
+      "Standard checks passed. Issue coverage still requires review." : "Saved proposed changes are not verified.");
     byId("commit").textContent = "Source commit: " + sourceCommit;
     byId("patch").textContent = patch;
   } catch (error) {
@@ -493,18 +561,21 @@ byId("external-import").addEventListener("click", async () => {
 
 refreshGitHubStatus();
 
-refreshGitHubStatus();
-
 byId("publish-github").addEventListener("click", async () => {
   const checkpoint = byId("checkpoint").value;
   const issue = Number(byId("issue").value);
-  if (!checkpoint || !byId("publish-approved").checked) {
-    byId("github-publish-status").textContent = "Select a saved checkpoint and explicitly approve branch publication.";
-    return;
-  }
-  activeToken = byId("token").value.trim();
-  const parameters = {issue, checkpoint_id: checkpoint};
+  const approved = byId("publish-approved").checked;
   try {
+    if (!checkpoint || !approved) {
+      pendingPublishAuthorization = null;
+      throw new Error("Select a saved checkpoint and explicitly approve branch publication.");
+    }
+    // Freeze the complete approval context until authorization and publication
+    // finish; otherwise a change event could invalidate the ID during an await.
+    busy(true);
+    byId("stop").disabled = true;
+    activeToken = byId("token").value.trim();
+    const parameters = {issue, checkpoint_id: checkpoint};
     pendingPublishAuthorization = await prepareAuthorization(
       "/api/coding/github/publish/authorize", parameters, pendingPublishAuthorization,
       value => { pendingPublishAuthorization = value; }
@@ -513,29 +584,39 @@ byId("publish-github").addEventListener("click", async () => {
       ...parameters, authorization_id: pendingPublishAuthorization.authorization_id
     });
     pendingPublishAuthorization = null;
-    pendingPrAuthorization = null;
+    const nextPublicationIdentity = publicationIdentity(result);
+    if (publishedCheckpoint !== checkpoint || publishedPublicationIdentity !== nextPublicationIdentity)
+      invalidatePullRequestConsent();
     publishedCheckpoint = checkpoint;
+    publishedPublicationIdentity = nextPublicationIdentity;
     showCheckpointVerification(result.verification);
-    byId("pr-approved").checked = false;
     byId("github-publish-status").textContent = "Published " + result.branch + " · " + result.commit_sha.slice(0, 12) +
       " · " + result.changed_paths.length + " files · checks " + verificationText(result.verification) +
       ". Review the branch before opening a PR.";
   } catch (error) {
     if (resetOnRejectedAuthorization(error)) pendingPublishAuthorization = null;
     byId("github-publish-status").textContent = error.message;
-  } finally { byId("publish-approved").checked = false; }
+  } finally {
+    byId("publish-approved").checked = false;
+    busy(false);
+  }
 });
 byId("open-github-pr").addEventListener("click", async () => {
   const checkpoint = byId("checkpoint").value;
   const issue = Number(byId("issue").value);
   const summary = byId("result").textContent;
-  if (!checkpoint || checkpoint !== publishedCheckpoint || !byId("pr-approved").checked) {
-    byId("github-publish-status").textContent = "Publish this checkpoint first, then separately approve opening its draft PR.";
-    return;
-  }
-  activeToken = byId("token").value.trim();
-  const parameters = {issue, checkpoint_id: checkpoint, summary};
+  const approved = byId("pr-approved").checked;
   try {
+    if (!checkpoint || checkpoint !== publishedCheckpoint || !publishedPublicationIdentity || !approved) {
+      pendingPrAuthorization = null;
+      throw new Error("Publish this checkpoint first, then separately approve opening its draft PR.");
+    }
+    // Freeze issue/checkpoint/summary and repository identity while the
+    // separately approved draft-PR operation is in flight.
+    busy(true);
+    byId("stop").disabled = true;
+    activeToken = byId("token").value.trim();
+    const parameters = {issue, checkpoint_id: checkpoint, summary};
     pendingPrAuthorization = await prepareAuthorization(
       "/api/coding/github/pull-request/authorize", parameters, pendingPrAuthorization,
       value => { pendingPrAuthorization = value; }
@@ -548,5 +629,8 @@ byId("open-github-pr").addEventListener("click", async () => {
   } catch (error) {
     if (resetOnRejectedAuthorization(error)) pendingPrAuthorization = null;
     byId("github-publish-status").textContent = error.message;
-  } finally { byId("pr-approved").checked = false; }
+  } finally {
+    byId("pr-approved").checked = false;
+    busy(false);
+  }
 });

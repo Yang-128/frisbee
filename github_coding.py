@@ -305,7 +305,17 @@ def list_branches():
         return api.list_branches()
 
 
-def publish_snapshot(issue, revision, after):
+def default_branch_identity():
+    """Return the current default branch name and exact ref revision."""
+    token = _saved_token()
+    if not token:
+        raise CodingError("Connect GitHub before approving publication.")
+    with GitHubAPI(token) as api:
+        repo = api.repository()
+        return {"branch": repo["default_branch"], "sha": api.ref(repo["default_branch"])}
+
+
+def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_base_sha):
     """Publish one immutable snapshot to its deterministic issue branch, reusing it on replay."""
     token = _saved_token()
     if not token:
@@ -314,6 +324,12 @@ def publish_snapshot(issue, revision, after):
         raise CodingError("Invalid issue number.")
     if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40,64}", revision):
         raise CodingError("Invalid GitHub source revision.")
+    if (not isinstance(approved_base_branch, str)
+            or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", approved_base_branch)
+            or not isinstance(approved_base_sha, str)
+            or not re.fullmatch(r"[a-f0-9]{40,64}", approved_base_sha)
+            or approved_base_sha != revision):
+        raise CodingError("The approved base branch identity does not match the pinned source revision.")
     after = verified_snapshot(after)
     raw_snapshot = json.dumps(
         [[path, after[path]] for path in sorted(after)],
@@ -326,8 +342,10 @@ def publish_snapshot(issue, revision, after):
 
     with GitHubAPI(token) as api:
         repo = api.repository()
-        if api.ref(repo["default_branch"]) != revision:
-            raise CodingError("The default branch changed after this run. Start a fresh coding run before publishing.")
+        if repo["default_branch"] != approved_base_branch:
+            raise CodingError("The repository default branch changed after publication approval. Approve the current branch again.")
+        if api.ref(approved_base_branch) != approved_base_sha:
+            raise CodingError("The approved base branch revision changed after publication approval. Start a fresh coding run before publishing.")
         commit = api.commit(revision)
         original, modes = {}, {}
         base_unselected_objects = {}
@@ -385,6 +403,7 @@ def publish_snapshot(issue, revision, after):
             if existing_revision != existing_sha or existing_files != after:
                 raise CodingError("The deterministic publication branch exists with different snapshot contents.")
             return {"branch": branch, "commit_sha": existing_sha, "base_sha": revision,
+                    "base_branch": approved_base_branch, "base_branch_sha": approved_base_sha,
                     "changed_paths": changed, "url": f"https://github.com/{REPOSITORY}/tree/{branch}",
                     "default_branch": repo["default_branch"]}
 
@@ -429,6 +448,7 @@ def publish_snapshot(issue, revision, after):
                 raise
             return reuse_existing(existing_sha)
         return {"branch": branch, "commit_sha": commit_sha, "base_sha": revision,
+                "base_branch": approved_base_branch, "base_branch_sha": approved_base_sha,
                 "changed_paths": changed, "url": f"https://github.com/{REPOSITORY}/tree/{branch}",
                 "default_branch": repo["default_branch"]}
 
@@ -444,15 +464,27 @@ def open_pull_request(issue, publication, summary=""):
             or publication.get("issue") != issue
             or not re.fullmatch(rf"agent/issue-{issue}-[a-f0-9]{{8,16}}", str(publication.get("branch", "")))
             or not re.fullmatch(r"[a-f0-9]{40,64}", str(publication.get("commit_sha", "")))
-            or not re.fullmatch(r"[a-f0-9]{40,64}", str(publication.get("base_sha", "")))):
+            or not re.fullmatch(r"[a-f0-9]{40,64}", str(publication.get("base_sha", "")))
+            or not isinstance(publication.get("base_branch"), str)
+            or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", publication.get("base_branch", ""))
+            or not re.fullmatch(r"[a-f0-9]{40,64}", str(publication.get("base_branch_sha", "")))
+            or publication.get("base_branch_sha") != publication.get("base_sha")
+            or publication.get("source_revision") != publication.get("base_branch_sha")):
         raise CodingError("No valid approved GitHub publication is attached to this checkpoint.")
     if not re.fullmatch(r"[a-f0-9]{32}", str(publication.get("checkpoint_id", ""))):
         raise CodingError("The publication is not bound to a valid checkpoint.")
     verification = validate_verification(publication.get("verification"))
     with GitHubAPI(token) as api:
-        repo = api.repository()
-        if api.ref(publication["branch"]) != publication["commit_sha"]:
-            raise CodingError("The published branch changed. Review its current state before opening a PR.")
+        def validate_approved_remote_identity(stage="after publication approval"):
+            repo = api.repository()
+            if repo["default_branch"] != publication["base_branch"]:
+                raise CodingError(f"The repository default branch changed {stage}. Review the publication and approve a new base branch.")
+            if api.ref(publication["base_branch"]) != publication["base_branch_sha"]:
+                raise CodingError(f"The approved base branch revision changed {stage}. Review the source and approve a new publication.")
+            if api.ref(publication["branch"]) != publication["commit_sha"]:
+                raise CodingError(f"The published branch changed {stage}. Review its current state before opening a PR.")
+
+        validate_approved_remote_identity()
         commit = api.commit(publication["commit_sha"])
         if not isinstance(commit, dict) or commit.get("sha") != publication["commit_sha"]:
             raise CodingError("GitHub returned a commit that does not match the published branch revision.")
@@ -466,7 +498,7 @@ def open_pull_request(issue, publication, summary=""):
         # cannot turn a replay into a second PR for the same branch and commit.
         owner, _name = REPOSITORY.split("/", 1)
         head_filter = quote(f"{owner}:{publication['branch']}", safe="")
-        base_filter = quote(repo["default_branch"], safe="")
+        base_filter = quote(publication["base_branch"], safe="")
         existing = api.request(
             "GET",
             f"/repos/{REPOSITORY}/pulls?state=all&head={head_filter}&base={base_filter}&per_page=100",
@@ -487,8 +519,11 @@ def open_pull_request(issue, publication, summary=""):
                     and head.get("sha") == publication["commit_sha"]
                     and isinstance(repository_name, str)
                     and repository_name.casefold() == REPOSITORY.casefold()
-                    and base.get("ref") == repo["default_branch"]
+                    and base.get("ref") == publication["base_branch"]
                     and type(item.get("number")) is int):
+                # Even an idempotent read must not report success against a base
+                # identity that changed while the existing-PR lookup was running.
+                validate_approved_remote_identity("while checking an existing PR")
                 url = item.get("html_url")
                 state = item.get("state")
                 return {"number": item["number"], "url": url if isinstance(url, str) else "",
@@ -504,15 +539,21 @@ def open_pull_request(issue, publication, summary=""):
         body = (
             f"## Summary\n\n{str(summary).strip()[:5000] or 'Implements the reviewed coding-mode patch.'}\n\n"
             f"## Verification\n\n- Source base: {publication['base_sha']}\n"
+            f"- Base branch: {publication['base_branch']}\n"
+            f"- Approved base revision: {publication['base_branch_sha']}\n"
             f"- Published commit: {publication['commit_sha']}\n"
             f"- Branch: {publication['branch']}\n"
             f"{verification_text}\n"
             "- CI must be rerun and the pull request reviewed before merging.\n\n"
             f"Closes #{issue}\n"
         )
+        # The lookup and issue fetch above are separate network round trips.
+        # Re-read the approved base and published head immediately before the
+        # write so a branch advance/rename during preparation cannot retarget PR.
+        validate_approved_remote_identity("before draft PR creation")
         value = api.request("POST", f"/repos/{REPOSITORY}/pulls", {
             "title": f"Fix #{issue}: {issue_data['title']}"[:250],
-            "head": publication["branch"], "base": repo["default_branch"], "body": body, "draft": True,
+            "head": publication["branch"], "base": publication["base_branch"], "body": body, "draft": True,
         }, limit=200_000)
         return {"number": value.get("number"), "url": value.get("html_url", ""),
                 "state": value.get("state", ""), "draft": bool(value.get("draft"))}

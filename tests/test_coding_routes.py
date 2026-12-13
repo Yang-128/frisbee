@@ -1,6 +1,9 @@
 """F-01 single-use authorization, snapshot binding and route-lock regressions."""
+import asyncio
 import os
+import coding_routes
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,9 +17,12 @@ from coding_routes import (
     PullRequestApprovalRequest, PullRequestRequest,
     PublishApprovalRequest, PublishRequest, StartApprovalRequest, StartRequest,
     authorize_github_pr, authorize_github_publish, authorize_start,
-    github_create_pr, github_publish, router, run_worker, start,
+    github_connection_create, github_connection_delete, github_create_pr, github_publish, router, run_worker, start,
+    _issue_authorization, _authorization_for, _complete_authorization, _fail_authorization,
+    _prune_authorizations,
+    MAX_AUTHORIZATIONS, MAX_CONSENT_BINDINGS,
 )
-from coding_routes import _publish_state_fingerprint
+from coding_routes import _publish_state_fingerprint, _pull_request_state_fingerprint
 from coding_checkpoints import latest_verification
 from external_development import snapshot_version
 from terminal_runner import CodingCancelled
@@ -74,6 +80,182 @@ class CodingRouteTests(unittest.TestCase):
         AUTHORIZATIONS.clear()
         CONSENT_INDEX.clear()
 
+    def test_consent_id_is_global_across_authorization_operations(self):
+        consent_id = "9" * 32
+        _issue_authorization("coding.start", consent_id, "parameters-A", "state-A")
+        with self.assertRaises(HTTPException) as raised:
+            _issue_authorization("github.publish", consent_id, "parameters-A", "state-A")
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_expired_grant_pruning_keeps_its_consent_tombstone(self):
+        consent_id = "8" * 32
+        authorization_id = _issue_authorization("coding.start", consent_id, "parameters", "state")
+        AUTHORIZATIONS[authorization_id]["created_at"] = time.time() - 901
+        _prune_authorizations()
+        self.assertNotIn(authorization_id, AUTHORIZATIONS)
+        self.assertIn(consent_id, CONSENT_INDEX)
+        with self.assertRaises(HTTPException) as raised:
+            _issue_authorization("coding.start", consent_id, "parameters", "state")
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_completed_result_replays_for_24_hours_from_completion_then_expires(self):
+        consent_id = "7" * 32
+        authorization_id = _issue_authorization("coding.start", consent_id, "parameters", "state")
+        record = AUTHORIZATIONS[authorization_id]
+        _complete_authorization(record, {"run_id": "original-run"})
+        record["completed_at"] = time.time() - 86_400 + 1
+        self.assertEqual(
+            _issue_authorization("coding.start", consent_id, "parameters", "state"),
+            authorization_id,
+        )
+        record["completed_at"] = time.time() - 86_401
+        _prune_authorizations()
+        self.assertNotIn(authorization_id, AUTHORIZATIONS)
+        self.assertIn(consent_id, CONSENT_INDEX)
+        with self.assertRaises(HTTPException) as raised:
+            _issue_authorization("coding.start", consent_id, "parameters", "state")
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_authorization_capacity_never_evicts_a_live_grant(self):
+        with patch("coding_routes.MAX_AUTHORIZATIONS", 1):
+            authorization_id = _issue_authorization("coding.start", "6" * 32, "p1", "s1")
+            with self.assertRaises(HTTPException) as raised:
+                _issue_authorization("coding.start", "5" * 32, "p2", "s2")
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertIn(authorization_id, AUTHORIZATIONS)
+
+    def test_authorization_capacity_preserves_processing_and_unexpired_completed_records(self):
+        for status in ("processing", "completed"):
+            with self.subTest(status=status):
+                AUTHORIZATIONS.clear()
+                CONSENT_INDEX.clear()
+                authorization_id = _issue_authorization(
+                    "coding.start", "2" * 32, "p1", "s1",
+                )
+                record = AUTHORIZATIONS[authorization_id]
+                if status == "processing":
+                    record["status"] = "processing"
+                else:
+                    _complete_authorization(record, {"run_id": "original"})
+                with patch("coding_routes.MAX_AUTHORIZATIONS", 1):
+                    with self.assertRaises(HTTPException) as raised:
+                        _issue_authorization("coding.start", "3" * 32, "p2", "s2")
+                self.assertEqual(raised.exception.status_code, 503)
+                self.assertIn(authorization_id, AUTHORIZATIONS)
+
+    def test_failed_outcome_is_cached_for_24_hours_and_keeps_its_binding(self):
+        consent_id = "5" * 32
+        authorization_id = _issue_authorization("coding.start", consent_id, "parameters", "state")
+        record = AUTHORIZATIONS[authorization_id]
+        _fail_authorization(record, 409, "source changed")
+        self.assertEqual(
+            _issue_authorization("coding.start", consent_id, "parameters", "state"),
+            authorization_id,
+        )
+        with self.assertRaises(HTTPException) as raised:
+            _authorization_for("coding.start", authorization_id, "parameters")
+        self.assertEqual(raised.exception.status_code, 409)
+        record["failed_at"] = time.time() - 86_401
+        _prune_authorizations()
+        self.assertNotIn(authorization_id, AUTHORIZATIONS)
+        self.assertIn(consent_id, CONSENT_INDEX)
+        with self.assertRaises(HTTPException) as expired:
+            _issue_authorization("coding.start", consent_id, "parameters", "state")
+        self.assertEqual(expired.exception.status_code, 409)
+
+    def test_consent_binding_capacity_fails_closed_without_releasing_old_ids(self):
+        with patch("coding_routes.MAX_CONSENT_BINDINGS", 1):
+            _issue_authorization("coding.start", "4" * 32, "p1", "s1")
+            with self.assertRaises(HTTPException) as raised:
+                _issue_authorization("coding.start", "3" * 32, "p2", "s2")
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(len(CONSENT_INDEX), 1)
+        self.assertIn("4" * 32, CONSENT_INDEX)
+
+    def test_github_credential_epoch_is_bound_to_publish_and_pr_authorizations(self):
+        base_identity = {"branch": "main", "sha": self.revision}
+        publication = {
+            "branch": "agent/issue-123-deadbeef", "commit_sha": "c" * 40,
+            "base_sha": self.revision, "source_revision": self.revision,
+            "base_branch": "main", "base_branch_sha": self.revision,
+            "workspace_version": snapshot_version(self.files),
+            "verification": latest_verification(self.record["history"]),
+        }
+        with patch("coding_routes.GITHUB_CREDENTIAL_EPOCH", 7):
+            publish_before = _publish_state_fingerprint(
+                self.issue, self.checkpoint_id, self.record, base_identity,
+            )
+            pr_before = _pull_request_state_fingerprint(
+                self.issue, self.checkpoint_id, "publication-id", publication,
+            )
+        with patch("coding_routes.GITHUB_CREDENTIAL_EPOCH", 8):
+            publish_after = _publish_state_fingerprint(
+                self.issue, self.checkpoint_id, self.record, base_identity,
+            )
+            pr_after = _pull_request_state_fingerprint(
+                self.issue, self.checkpoint_id, "publication-id", publication,
+            )
+        self.assertNotEqual(publish_before, publish_after)
+        self.assertNotEqual(pr_before, pr_after)
+
+    def test_github_credential_mutations_are_serialized_and_advance_epoch(self):
+        class ConnectRequest:
+            async def json(self):
+                return {"token": "g" * 40}
+
+        def connect(token):
+            self.assertEqual(token, "g" * 40)
+            self.assertTrue(coding_routes.LOCK.locked())
+            return {"connected": True}
+
+        def disconnect():
+            self.assertTrue(coding_routes.LOCK.locked())
+            return {"connected": False}
+
+        with patch("coding_routes.GITHUB_CREDENTIAL_EPOCH", 20), \
+             patch("coding_routes.local_request"), \
+             patch("coding_routes.connect_github", side_effect=connect), \
+             patch("coding_routes.disconnect_github", side_effect=disconnect):
+            connected = asyncio.run(github_connection_create(ConnectRequest()))
+            self.assertEqual(connected, {"connected": True})
+            self.assertEqual(coding_routes.GITHUB_CREDENTIAL_EPOCH, 21)
+            disconnected = github_connection_delete(SimpleNamespace())
+            self.assertEqual(disconnected, {"connected": False})
+            self.assertEqual(coding_routes.GITHUB_CREDENTIAL_EPOCH, 22)
+
+    def test_github_credential_change_invalidates_issued_publish_and_pr_grants(self):
+        with patch("coding_routes.GITHUB_CREDENTIAL_EPOCH", 30):
+            publish_body = self.authorize_publish(consent_id="a" * 32)
+        publish_record = AUTHORIZATIONS[publish_body.authorization_id]
+        with patch("coding_routes.GITHUB_CREDENTIAL_EPOCH", 31), \
+             patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
+             patch("coding_routes.publish_snapshot") as publish_mock:
+            with self.assertRaises(HTTPException) as publish_error:
+                github_publish(SimpleNamespace(), publish_body)
+        self.assertEqual(publish_error.exception.status_code, 409)
+        self.assertEqual(publish_record["status"], "failed")
+        publish_mock.assert_not_called()
+
+        PUBLISHED.clear()
+        publication = self.server_publication()
+        with patch("coding_routes.GITHUB_CREDENTIAL_EPOCH", 40):
+            pr_body = self.authorize_pr(
+                publication=publication, consent_id="b" * 32,
+            )
+        pr_record = AUTHORIZATIONS[pr_body.authorization_id]
+        with patch("coding_routes.GITHUB_CREDENTIAL_EPOCH", 41), \
+             patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
+             patch("coding_routes.open_pull_request") as pr_mock:
+            with self.assertRaises(HTTPException) as pr_error:
+                github_create_pr(SimpleNamespace(), pr_body)
+        self.assertEqual(pr_error.exception.status_code, 409)
+        self.assertEqual(pr_record["status"], "failed")
+        pr_mock.assert_not_called()
+
     def authorize_start_request(self, *, consent_id="1" * 32, include_memory=False,
                                 paid=False, models=None, budget=0, use_github_source=False):
         body = StartApprovalRequest(
@@ -113,7 +295,8 @@ class CodingRouteTests(unittest.TestCase):
             approved=True, consent_id=consent_id,
         )
         with patch("coding_routes.local_request"), \
-             patch("coding_routes.CheckpointStore.read", return_value=record):
+             patch("coding_routes.CheckpointStore.read", return_value=record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}):
             result = authorize_github_publish(SimpleNamespace(), body)
         return PublishRequest(
             issue=body.issue, checkpoint_id=body.checkpoint_id,
@@ -125,6 +308,7 @@ class CodingRouteTests(unittest.TestCase):
         result = dict(self.publication if publish_result is None else publish_result)
         with patch("coding_routes.local_request"), \
              patch("coding_routes.CheckpointStore.read", return_value=record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
              patch("coding_routes.publish_snapshot", return_value=result) as mocked:
             value = github_publish(SimpleNamespace(), body)
         return value, (publish_mock or mocked)
@@ -137,6 +321,8 @@ class CodingRouteTests(unittest.TestCase):
             "checkpoint_id": self.checkpoint_id,
             "issue": self.issue,
             "source_revision": record["revision"],
+            "base_branch": "main", "base_branch_sha": record["revision"],
+            "base_sha": record["revision"],
             "workspace_version": snapshot_version(record["files"]),
             "verification": __import__("coding_checkpoints").latest_verification(record["history"]),
             "publication_id": publication_id,
@@ -153,7 +339,8 @@ class CodingRouteTests(unittest.TestCase):
             consent_id=consent_id, summary=summary,
         )
         with patch("coding_routes.local_request"), \
-             patch("coding_routes.CheckpointStore.read", return_value=record):
+             patch("coding_routes.CheckpointStore.read", return_value=record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": record["revision"]}):
             result = authorize_github_pr(SimpleNamespace(), body)
         return PullRequestRequest(
             issue=body.issue, checkpoint_id=body.checkpoint_id,
@@ -164,6 +351,7 @@ class CodingRouteTests(unittest.TestCase):
         record = self.record if record is None else record
         with patch("coding_routes.local_request"), \
              patch("coding_routes.CheckpointStore.read", return_value=record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": record["revision"]}), \
              patch("coding_routes.open_pull_request",
                    return_value=open_result or {"number": 5, "draft": True}) as open_pr:
             result = github_create_pr(SimpleNamespace(), body)
@@ -297,8 +485,13 @@ class CodingRouteTests(unittest.TestCase):
         self.assertEqual(PUBLISHED[self.checkpoint_id]["verification"], result["verification"])
         self.assertEqual(PUBLISHED[self.checkpoint_id]["checkpoint_id"], self.checkpoint_id)
         self.assertEqual(PUBLISHED[self.checkpoint_id]["source_revision"], self.revision)
+        self.assertEqual(PUBLISHED[self.checkpoint_id]["base_branch"], "main")
+        self.assertEqual(PUBLISHED[self.checkpoint_id]["base_branch_sha"], self.revision)
         self.assertEqual(PUBLISHED[self.checkpoint_id]["workspace_version"], snapshot_version(self.files))
-        publish.assert_called_once_with(self.issue, self.revision, self.files)
+        publish.assert_called_once_with(
+            self.issue, self.revision, self.files,
+            approved_base_branch="main", approved_base_sha=self.revision,
+        )
 
     def test_publication_records_failed_checks_without_blocking_explicit_publish(self):
         record = {**self.record, "history": [{"checks": {"exit_code": 2}}]}
@@ -352,6 +545,7 @@ class CodingRouteTests(unittest.TestCase):
         second_body = self.authorize_publish(consent_id="7" * 32)
         with patch("coding_routes.local_request"), \
              patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
              patch("coding_routes.publish_snapshot") as duplicate:
             second = github_publish(SimpleNamespace(), second_body)
         self.assertEqual(second, first)
@@ -385,6 +579,7 @@ class CodingRouteTests(unittest.TestCase):
         publish_b.assert_called_once()
         with patch("coding_routes.local_request"), \
              patch("coding_routes.CheckpointStore.read", return_value=record_b), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
              patch("coding_routes.publish_snapshot") as stale:
             with self.assertRaises(HTTPException) as raised:
                 github_publish(SimpleNamespace(), pending_a)
@@ -404,7 +599,8 @@ class CodingRouteTests(unittest.TestCase):
             **self.publication, "branch": f"agent/issue-{self.issue}-bbbbbbbb",
         })
         self.assertEqual(PUBLISHED[self.checkpoint_id]["publication_id"], _publish_state_fingerprint(
-            self.issue, self.checkpoint_id, record_b
+            self.issue, self.checkpoint_id, record_b,
+            {"branch": "main", "sha": self.revision},
         ))
         self.assertEqual(PUBLISHED[self.checkpoint_id]["workspace_version"], snapshot_version(record_b["files"]))
         self.assertEqual(PUBLISHED[self.checkpoint_id]["branch"], result_b["branch"])
@@ -414,6 +610,28 @@ class CodingRouteTests(unittest.TestCase):
         changed = {**self.record, "files": {**self.files, "chat.py": "answer = False\n"}}
         with patch("coding_routes.local_request"), \
              patch("coding_routes.CheckpointStore.read", return_value=changed), \
+             patch("coding_routes.publish_snapshot") as publish:
+            with self.assertRaises(HTTPException) as raised:
+                github_publish(SimpleNamespace(), body)
+        self.assertEqual(raised.exception.status_code, 409)
+        publish.assert_not_called()
+
+    def test_publish_rejects_default_branch_name_change_after_approval(self):
+        body = self.authorize_publish()
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "release", "sha": self.revision}), \
+             patch("coding_routes.publish_snapshot") as publish:
+            with self.assertRaises(HTTPException) as raised:
+                github_publish(SimpleNamespace(), body)
+        self.assertEqual(raised.exception.status_code, 409)
+        publish.assert_not_called()
+
+    def test_publish_rejects_default_branch_revision_change_after_approval(self):
+        body = self.authorize_publish()
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": "d" * 40}), \
              patch("coding_routes.publish_snapshot") as publish:
             with self.assertRaises(HTTPException) as raised:
                 github_publish(SimpleNamespace(), body)
@@ -455,11 +673,13 @@ class CodingRouteTests(unittest.TestCase):
             "verification": {"status": "passed", "exit_code": 0},
         })
         with patch("coding_routes.local_request"), \
-             patch("coding_routes.CheckpointStore.read", return_value=record):
+             patch("coding_routes.CheckpointStore.read", return_value=record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}):
             result = authorize_github_publish(SimpleNamespace(), body)
         authorization = AUTHORIZATIONS[result["authorization_id"]]
         self.assertEqual(authorization["state_fingerprint"],
-                         _publish_state_fingerprint(self.issue, self.checkpoint_id, record))
+                         _publish_state_fingerprint(self.issue, self.checkpoint_id, record,
+                                                    {"branch": "main", "sha": self.revision}))
         self.assertEqual(latest_verification(record["history"]), {"status": "failed", "exit_code": 1})
 
 
@@ -548,6 +768,57 @@ class CodingRouteTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as raised:
                 github_create_pr(SimpleNamespace(), body)
         self.assertEqual(raised.exception.status_code, 409)
+        open_pr.assert_not_called()
+
+    def test_draft_pr_approval_rejects_default_branch_change_after_publication(self):
+        publication = self.server_publication()
+        PUBLISHED[self.checkpoint_id] = publication
+        body = PullRequestApprovalRequest(
+            issue=self.issue, checkpoint_id=self.checkpoint_id, approved=True,
+            consent_id="b" * 32, summary="Reviewed patch",
+        )
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "release", "sha": self.revision}), \
+             patch("coding_routes.open_pull_request") as open_pr:
+            with self.assertRaises(HTTPException) as raised:
+                authorize_github_pr(SimpleNamespace(), body)
+        self.assertEqual(raised.exception.status_code, 409)
+        open_pr.assert_not_called()
+
+    def test_draft_pr_action_revalidates_default_branch_after_pr_approval(self):
+        publication = self.server_publication()
+        body = self.authorize_pr(publication=publication)
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "release", "sha": self.revision}), \
+             patch("coding_routes.open_pull_request") as open_pr:
+            with self.assertRaises(HTTPException) as raised:
+                github_create_pr(SimpleNamespace(), body)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(AUTHORIZATIONS[body.authorization_id]["status"], "failed")
+        open_pr.assert_not_called()
+        # Restoring the branch does not revive the grant that observed a mismatch.
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
+             patch("coding_routes.open_pull_request") as retry_open:
+            with self.assertRaises(HTTPException) as retry_error:
+                github_create_pr(SimpleNamespace(), body)
+        self.assertEqual(retry_error.exception.status_code, 409)
+        retry_open.assert_not_called()
+
+    def test_draft_pr_action_rejects_base_revision_change_and_consumes_approval(self):
+        publication = self.server_publication()
+        body = self.authorize_pr(publication=publication)
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+             patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": "d" * 40}), \
+             patch("coding_routes.open_pull_request") as open_pr:
+            with self.assertRaises(HTTPException) as raised:
+                github_create_pr(SimpleNamespace(), body)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(AUTHORIZATIONS[body.authorization_id]["status"], "failed")
         open_pr.assert_not_called()
 
     def test_draft_pr_rejects_base_sha_substitution(self):
@@ -641,6 +912,7 @@ class CodingRouteTests(unittest.TestCase):
             with patch("coding_routes.local_request"), \
                  patch("coding_routes.LOCK", observable_lock), \
                  patch("coding_routes.CheckpointStore.read", return_value=self.record), \
+                 patch("coding_routes.default_branch_identity", return_value={"branch": "main", "sha": self.revision}), \
                  patch("coding_routes.open_pull_request", side_effect=blocking_open), \
                  patch("coding_routes._start_snapshot", return_value=(
                      dict(self.start_state), self.source_snapshot, None

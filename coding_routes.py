@@ -20,20 +20,33 @@ from coding_checkpoints import CheckpointStore, latest_verification
 from external_development import export_prompt, import_response, saved_patch, snapshot_version
 from runtime import RESOURCE_DIR
 from terminal_runner import CodingError, CodingCancelled, committed_source
-from github_coding import connect_github, disconnect_github, github_status, fetch_issue as github_fetch_issue
+from github_coding import (
+    connect_github, disconnect_github, github_status,
+    fetch_issue as github_fetch_issue, default_branch_identity,
+    publish_snapshot, open_pull_request,
+    list_branches as github_list_branches,
+    read_pull_request as github_read_pull_request,
+    remote_source, github_connected,
+)
 from workplace_memory import search_project_memory
-from github_coding import (publish_snapshot, open_pull_request, list_branches as github_list_branches,
-                           read_pull_request as github_read_pull_request, remote_source, github_connected)
 
 router = APIRouter()
 LOCK = threading.Lock()
 RUNS = {}
 PUBLISHED = {}
 AUTHORIZATIONS = {}
+# Consent IDs are permanent, listener-lifetime tombstones. They are deliberately
+# separate from the bounded authorization/result records so record expiry or
+# capacity pressure can never make an old consent ID reusable.
 CONSENT_INDEX = {}
 MAX_AUTHORIZATIONS = 512
 AUTHORIZATION_TTL_SECONDS = 900
+AUTHORIZATION_REPLAY_TTL_SECONDS = 24 * 60 * 60
+MAX_CONSENT_BINDINGS = 4096
 MAX_RUNS = 5
+# Every successful GitHub connect/disconnect invalidates outstanding remote-action
+# grants, including requests already in flight in a browser tab.
+GITHUB_CREDENTIAL_EPOCH = 0
 
 
 def local_request(request, *, token=True):
@@ -134,47 +147,79 @@ def _fingerprint(value):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _prune_authorizations():
-    now = time.time()
-    expired = [
-        identifier for identifier, record in AUTHORIZATIONS.items()
-        if record["status"] == "issued" and now - record["created_at"] > AUTHORIZATION_TTL_SECONDS
-    ]
+def _prune_authorizations(now=None):
+    """Remove only records whose one-time grant or replay window has ended.
+
+    Consent bindings are not pruned here. An expired/evicted authorization ID
+    may become unknown, but its consent ID must remain bound for this listener's
+    lifetime so it cannot authorize a new operation later.
+    """
+    now = time.time() if now is None else now
+    expired = []
+    for identifier, record in AUTHORIZATIONS.items():
+        status = record.get("status")
+        if status == "issued" and now - record.get("created_at", now) >= AUTHORIZATION_TTL_SECONDS:
+            expired.append(identifier)
+        elif status == "completed" and now - record.get("completed_at", now) >= AUTHORIZATION_REPLAY_TTL_SECONDS:
+            expired.append(identifier)
+        elif status == "failed" and now - record.get("failed_at", now) >= AUTHORIZATION_REPLAY_TTL_SECONDS:
+            expired.append(identifier)
     for identifier in expired:
-        record = AUTHORIZATIONS.pop(identifier, None)
-        if record:
-            CONSENT_INDEX.pop((record["operation"], record["consent_id"]), None)
-    while len(AUTHORIZATIONS) >= MAX_AUTHORIZATIONS:
-        candidates = [
-            identifier for identifier, record in AUTHORIZATIONS.items()
-            if record["status"] != "processing"
-        ]
-        if not candidates:
-            raise HTTPException(503, "The local authorization store is busy. Retry after the active operation finishes.")
-        oldest = min(candidates, key=lambda identifier: AUTHORIZATIONS[identifier]["created_at"])
-        record = AUTHORIZATIONS.pop(oldest)
-        CONSENT_INDEX.pop((record["operation"], record["consent_id"]), None)
+        AUTHORIZATIONS.pop(identifier, None)
+
+    if len(AUTHORIZATIONS) >= MAX_AUTHORIZATIONS:
+        raise HTTPException(
+            503,
+            "The local authorization store is full. Retry after an authorization or replay window expires.",
+        )
 
 
 def _issue_authorization(operation, consent_id, parameters_fingerprint, state_fingerprint, *, data=None):
-    consent_key = (operation, consent_id)
-    existing_id = CONSENT_INDEX.get(consent_key)
-    if existing_id:
+    # Consent IDs are globally unique across operations, not namespaced by the
+    # operation. Retain their fingerprints after the linked record is pruned.
+    binding = CONSENT_INDEX.get(consent_id)
+    if binding is not None:
+        if (binding["operation"] != operation
+                or binding["parameters_fingerprint"] != parameters_fingerprint
+                or binding["state_fingerprint"] != state_fingerprint):
+            raise HTTPException(409, "This consent request was already bound to different parameters or source state.")
+        existing_id = binding["authorization_id"]
         existing = AUTHORIZATIONS.get(existing_id)
-        if (existing and existing["parameters_fingerprint"] == parameters_fingerprint
-                and existing["state_fingerprint"] == state_fingerprint):
-            return existing_id
-        raise HTTPException(409, "This consent request was already bound to different parameters or source state.")
+        if not existing:
+            raise HTTPException(409, "This consent request has expired and cannot be reused. Review and approve a new request.")
+        if (existing["status"] == "completed"
+                and time.time() - existing.get("completed_at", 0) >= AUTHORIZATION_REPLAY_TTL_SECONDS):
+            raise HTTPException(409, "This consent request's replay window has expired. Review and approve a new request.")
+        if (existing["status"] == "failed"
+                and time.time() - existing.get("failed_at", 0) >= AUTHORIZATION_REPLAY_TTL_SECONDS):
+            raise HTTPException(409, "This consent request has expired and cannot be reused. Review and approve a new request.")
+        if (existing["status"] == "issued"
+                and time.time() - existing.get("created_at", 0) >= AUTHORIZATION_TTL_SECONDS):
+            raise HTTPException(409, "This operation authorization expired. Review and approve a new request.")
+        return existing_id
+
+    if len(CONSENT_INDEX) >= MAX_CONSENT_BINDINGS:
+        raise HTTPException(
+            503,
+            "The local consent-binding store is full. Restart the local coding service before issuing another authorization.",
+        )
     _prune_authorizations()
     authorization_id = uuid.uuid4().hex
+    created_at = time.time()
     AUTHORIZATIONS[authorization_id] = {
         "operation": operation, "consent_id": consent_id,
         "parameters_fingerprint": parameters_fingerprint,
         "state_fingerprint": state_fingerprint,
-        "status": "issued", "created_at": time.time(),
+        "status": "issued", "created_at": created_at,
         "data": data or {}, "result": None, "error": None,
     }
-    CONSENT_INDEX[consent_key] = authorization_id
+    CONSENT_INDEX[consent_id] = {
+        "operation": operation,
+        "parameters_fingerprint": parameters_fingerprint,
+        "state_fingerprint": state_fingerprint,
+        "authorization_id": authorization_id,
+        "created_at": created_at,
+    }
     return authorization_id
 
 
@@ -185,15 +230,20 @@ def _authorization_for(operation, authorization_id, parameters_fingerprint):
     if record["parameters_fingerprint"] != parameters_fingerprint:
         raise HTTPException(409, "The request does not match the operation parameters that were approved.")
     if record["status"] == "completed":
+        if time.time() - record.get("completed_at", 0) >= AUTHORIZATION_REPLAY_TTL_SECONDS:
+            raise HTTPException(409, "This operation's replay window has expired. Review and approve it again.")
         return record
     if record["status"] == "failed":
+        if time.time() - record.get("failed_at", 0) >= AUTHORIZATION_REPLAY_TTL_SECONDS:
+            raise HTTPException(409, "This operation authorization has expired. Review and approve it again.")
         error = record.get("error") or {"status_code": 409, "detail": "The authorized operation did not complete."}
         raise HTTPException(error["status_code"], error["detail"])
     if record["status"] == "processing":
         raise HTTPException(409, "This authorized operation is already in progress.")
-    if time.time() - record["created_at"] > AUTHORIZATION_TTL_SECONDS:
+    if time.time() - record["created_at"] >= AUTHORIZATION_TTL_SECONDS:
         detail = "This operation authorization expired. Review and approve the operation again."
         record["status"] = "failed"
+        record["failed_at"] = time.time()
         record["error"] = {"status_code": 409, "detail": detail}
         raise HTTPException(409, detail)
     return record
@@ -208,10 +258,12 @@ def _claim_authorization(record):
 def _complete_authorization(record, result):
     record["result"] = copy.deepcopy(result)
     record["status"] = "completed"
+    record["completed_at"] = time.time()
 
 
 def _fail_authorization(record, status_code, detail):
     record["status"] = "failed"
+    record["failed_at"] = time.time()
     record["error"] = {"status_code": status_code, "detail": str(detail)[:500]}
 
 
@@ -269,10 +321,12 @@ def _publish_parameters(body):
     return {"issue": body.issue, "checkpoint_id": body.checkpoint_id}
 
 
-def _publish_state_fingerprint(issue, checkpoint_id, record):
+def _publish_state_fingerprint(issue, checkpoint_id, record, base_identity):
     return _fingerprint({
         "operation": "github.publish", "issue": issue, "checkpoint_id": checkpoint_id,
         "source_revision": record["revision"], "base_sha": record["revision"],
+        "base_branch": base_identity["branch"], "base_branch_sha": base_identity["sha"],
+        "github_credential_epoch": GITHUB_CREDENTIAL_EPOCH,
         "workspace_version": snapshot_version(record["files"]),
         "verification": latest_verification(record["history"]),
     })
@@ -282,9 +336,37 @@ def _publication_identity(publication):
     return _fingerprint({
         "issue": publication.get("issue"), "checkpoint_id": publication.get("checkpoint_id"),
         "source_revision": publication.get("source_revision"), "base_sha": publication.get("base_sha"),
+        "base_branch": publication.get("base_branch"),
+        "base_branch_sha": publication.get("base_branch_sha"),
         "workspace_version": publication.get("workspace_version"), "verification": publication.get("verification"),
         "branch": publication.get("branch"), "commit_sha": publication.get("commit_sha"),
     })
+
+
+def _pull_request_state_fingerprint(issue, checkpoint_id, publication_id, publication):
+    return _fingerprint({
+        "operation": "github.pull_request", "issue": issue,
+        "checkpoint_id": checkpoint_id, "publication_id": publication_id,
+        "branch": publication.get("branch"), "commit_sha": publication.get("commit_sha"),
+        "base_sha": publication.get("base_sha"), "source_revision": publication.get("source_revision"),
+        "base_branch": publication.get("base_branch"),
+        "base_branch_sha": publication.get("base_branch_sha"),
+        "github_credential_epoch": GITHUB_CREDENTIAL_EPOCH,
+        "workspace_version": publication.get("workspace_version"),
+        "verification": publication.get("verification"),
+    })
+
+
+def _revalidate_publication_base(publication):
+    """Fail closed unless the approved default-branch name and revision persist."""
+    try:
+        current = default_branch_identity()
+    except CodingError as exc:
+        raise HTTPException(409, "Could not revalidate the approved GitHub base branch. Review and approve the publication again.") from exc
+    if (current.get("branch") != publication.get("base_branch")
+            or current.get("sha") != publication.get("base_branch_sha")):
+        raise HTTPException(409, "The approved GitHub base branch or revision changed. Review the current source and approve publication again.")
+    return current
 
 
 def _current_publication(issue, checkpoint_id):
@@ -299,6 +381,9 @@ def _current_publication(issue, checkpoint_id):
     if (record.get("id") != checkpoint_id or record.get("issue") != issue
             or record.get("revision") != publication.get("source_revision")
             or record.get("revision") != publication.get("base_sha")
+            or record.get("revision") != publication.get("base_branch_sha")
+            or not isinstance(publication.get("base_branch"), str)
+            or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", publication["base_branch"])
             or snapshot_version(record["files"]) != publication.get("workspace_version")
             or latest_verification(record["history"]) != publication.get("verification")):
         raise HTTPException(409, "The checkpoint changed after publication. Publish and review its current snapshot again.")
@@ -421,19 +506,27 @@ async def github_connection_create(request: Request):
     token = body.token.get_secret_value()
     if not 20 <= len(token) <= 512:
         raise HTTPException(422, "GitHub token must be between 20 and 512 characters.")
-    try:
-        return connect_github(token)
-    except CodingError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    global GITHUB_CREDENTIAL_EPOCH
+    with LOCK:
+        try:
+            result = connect_github(token)
+        except CodingError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        GITHUB_CREDENTIAL_EPOCH += 1
+        return result
 
 
 @router.delete("/api/coding/github/connect")
 def github_connection_delete(request: Request):
     local_request(request)
-    try:
-        return disconnect_github()
-    except CodingError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    global GITHUB_CREDENTIAL_EPOCH
+    with LOCK:
+        try:
+            result = disconnect_github()
+        except CodingError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        GITHUB_CREDENTIAL_EPOCH += 1
+        return result
 
 
 @router.get("/api/coding/github/issues/{number}")
@@ -484,12 +577,23 @@ def authorize_github_publish(request: Request, body: PublishApprovalRequest):
             record = CheckpointStore().read(body.checkpoint_id)
             if record.get("id") != body.checkpoint_id or record.get("issue") != body.issue:
                 raise CodingError("Checkpoint issue does not match the requested GitHub issue.")
-            state_fingerprint = _publish_state_fingerprint(body.issue, body.checkpoint_id, record)
         except CodingError as exc:
             raise HTTPException(422, str(exc)) from exc
+        try:
+            base_identity = default_branch_identity()
+        except CodingError as exc:
+            raise HTTPException(422, "Could not verify the GitHub default branch for publication approval.") from exc
+        if base_identity.get("sha") != record["revision"]:
+            raise HTTPException(409, "The GitHub default branch no longer matches this checkpoint's source revision. Start a fresh coding run before publishing.")
+        state_fingerprint = _publish_state_fingerprint(
+            body.issue, body.checkpoint_id, record, base_identity,
+        )
         authorization_id = _issue_authorization(
             "github.publish", body.consent_id, _fingerprint(_publish_parameters(body)),
-            state_fingerprint,
+            state_fingerprint, data={
+                "base_branch": base_identity["branch"],
+                "base_branch_sha": base_identity["sha"],
+            },
         )
         return {"authorization_id": authorization_id}
 
@@ -509,10 +613,25 @@ def github_publish(request: Request, body: PublishRequest):
             record = CheckpointStore().read(body.checkpoint_id)
             if record.get("id") != body.checkpoint_id or record.get("issue") != body.issue:
                 raise CodingError("Checkpoint issue does not match the requested GitHub issue.")
-            state_fingerprint = _publish_state_fingerprint(body.issue, body.checkpoint_id, record)
         except CodingError as exc:
             _fail_authorization(authorization, 422, str(exc))
             raise HTTPException(422, str(exc)) from exc
+        try:
+            base_identity = default_branch_identity()
+        except CodingError as exc:
+            detail = "Could not revalidate the approved GitHub base branch. Review and approve publication again."
+            _fail_authorization(authorization, 409, detail)
+            raise HTTPException(409, detail) from exc
+        approved_base = authorization.get("data") or {}
+        if (base_identity.get("branch") != approved_base.get("base_branch")
+                or base_identity.get("sha") != approved_base.get("base_branch_sha")
+                or base_identity.get("sha") != record["revision"]):
+            detail = "The approved GitHub base branch or its revision changed after approval. Start a fresh coding run and approve publication again."
+            _fail_authorization(authorization, 409, detail)
+            raise HTTPException(409, detail)
+        state_fingerprint = _publish_state_fingerprint(
+            body.issue, body.checkpoint_id, record, base_identity,
+        )
         if state_fingerprint != authorization["state_fingerprint"]:
             detail = "The approved checkpoint or workspace snapshot changed. Review and approve the current snapshot again."
             _fail_authorization(authorization, 409, detail)
@@ -524,9 +643,20 @@ def github_publish(request: Request, body: PublishRequest):
                 result = copy.deepcopy(current["publish_result"])
             else:
                 verification = latest_verification(record["history"])
-                publication = publish_snapshot(body.issue, record["revision"], record["files"])
+                publication = publish_snapshot(
+                    body.issue, record["revision"], record["files"],
+                    approved_base_branch=approved_base["base_branch"],
+                    approved_base_sha=approved_base["base_branch_sha"],
+                )
+                publication = {
+                    **publication,
+                    "base_sha": base_identity["sha"],
+                    "base_branch": base_identity["branch"],
+                    "base_branch_sha": base_identity["sha"],
+                }
                 result = {**publication, "checkpoint_id": body.checkpoint_id,
-                          "issue": body.issue, "verification": dict(verification)}
+                          "issue": body.issue, "source_revision": record["revision"],
+                          "verification": dict(verification)}
                 server_record = {
                     **publication, "checkpoint_id": body.checkpoint_id, "issue": body.issue,
                     "source_revision": record["revision"], "workspace_version": snapshot_version(record["files"]),
@@ -555,14 +685,10 @@ def authorize_github_pr(request: Request, body: PullRequestApprovalRequest):
         if any(run.get("status") == "running" for run in RUNS.values()):
             raise HTTPException(409, "Stop the active API coding run before opening a draft pull request.")
         publication, _record, publication_id = _current_publication(body.issue, body.checkpoint_id)
-        state_fingerprint = _fingerprint({
-            "operation": "github.pull_request", "issue": body.issue,
-            "checkpoint_id": body.checkpoint_id, "publication_id": publication_id,
-            "branch": publication.get("branch"), "commit_sha": publication.get("commit_sha"),
-            "base_sha": publication.get("base_sha"), "source_revision": publication.get("source_revision"),
-            "workspace_version": publication.get("workspace_version"),
-            "verification": publication.get("verification"),
-        })
+        _revalidate_publication_base(publication)
+        state_fingerprint = _pull_request_state_fingerprint(
+            body.issue, body.checkpoint_id, publication_id, publication,
+        )
         parameters_fingerprint = _fingerprint({
             "issue": body.issue, "checkpoint_id": body.checkpoint_id, "summary": body.summary,
         })
@@ -588,15 +714,15 @@ def github_create_pr(request: Request, body: PullRequestRequest):
         # checkpoint/publication between validation and the GitHub side effect.
         if any(run.get("status") == "running" for run in RUNS.values()):
             raise HTTPException(409, "Stop the active API coding run before opening a draft pull request.")
-        publication, _record, publication_id = _current_publication(body.issue, body.checkpoint_id)
-        state_fingerprint = _fingerprint({
-            "operation": "github.pull_request", "issue": body.issue,
-            "checkpoint_id": body.checkpoint_id, "publication_id": publication_id,
-            "branch": publication.get("branch"), "commit_sha": publication.get("commit_sha"),
-            "base_sha": publication.get("base_sha"), "source_revision": publication.get("source_revision"),
-            "workspace_version": publication.get("workspace_version"),
-            "verification": publication.get("verification"),
-        })
+        try:
+            publication, _record, publication_id = _current_publication(body.issue, body.checkpoint_id)
+            _revalidate_publication_base(publication)
+        except HTTPException as exc:
+            _fail_authorization(authorization, exc.status_code, exc.detail)
+            raise
+        state_fingerprint = _pull_request_state_fingerprint(
+            body.issue, body.checkpoint_id, publication_id, publication,
+        )
         if state_fingerprint != authorization["state_fingerprint"]:
             detail = "The approved publication was replaced or changed. Review and approve the current branch again."
             _fail_authorization(authorization, 409, detail)
