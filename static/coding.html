@@ -142,13 +142,12 @@
             <label class="field">Local coding session token<input id="token" type="password" autocomplete="off" spellcheck="false"></label>
             <label class="field">Open GitHub issue number<input id="issue" type="number" min="1" max="1000000" inputmode="numeric"></label>
             <div class="session-actions">
-              <button id="external-sessions" type="button">Load saved sessions</button>
               <button id="saved-patch" type="button" disabled>Download latest patch</button>
             </div>
             <label class="field">Resume checkpoint<select id="checkpoint"><option value="">New coding session</option></select></label>
             <p id="checkpoint-verification" role="status">Select a checkpoint to see its latest recorded verification result.</p>
             <button id="delete-checkpoint" type="button" disabled>Delete selected checkpoint</button>
-            <div class="session-note">Enter this local token once per server session. It changes when the coding server restarts. Saved checkpoints keep their original base commit.</div>
+            <div class="session-note">Enter this local token when you open the page. It stays valid until the coding server restarts, but must be re-entered after a page refresh. Saved checkpoints keep their original base commit.</div>
           </section>
           <section class="panel" id="github-connection">
             <div class="panel-heading"><span class="step-label">GITHUB ACCESS</span><h2>Connect repository</h2></div>
@@ -208,6 +207,7 @@
             <summary><span class="step-label">ALTERNATIVE WORKFLOW</span><h2>Use an external web model</h2><p class="muted-note">Prepare a controlled source package for ChatGPT, Gemini, Claude, DeepSeek, or another web model, then import and test its response.</p></summary>
             <div class="advanced-content">
               <div class="workflow-section">
+              <button id="external-sessions" type="button">Load saved checkpoints for external work</button>
               <h3>Prepare the context</h3>
               <p hidden></p>
               <div class="field-grid">
