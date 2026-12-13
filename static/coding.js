@@ -28,12 +28,13 @@ function busy(value) {
   for (const id of ["external-sessions", "external-export", "external-import", "external-files", "external-focus", "external-profile", "external-scope", "external-manual", "external-provider", "external-response", "external-export-approved", "external-import-approved"]) byId(id).disabled = value;
   byId("stop").disabled = !value;
   byId("token").disabled = value;
-  for (const id of ["github-token", "github-connect", "github-disconnect", "use-github-source", "include-workplace-memory", "publish-approved", "publish-github", "pr-approved", "open-github-pr", "paid-approved", "paid-budget-usd"]) byId(id).disabled = value;
+  for (const id of ["github-token", "github-connect", "github-disconnect", "use-github-source", "include-workplace-memory", "publish-approved", "publish-github", "pr-approved", "open-github-pr", "hydrogen-free-approved"]) byId(id).disabled = value;
   byId("issue").disabled = value;
   byId("approved").disabled = value;
   for (const id of ["discover", "checkpoint", "model-1", "model-2", "model-3"]) byId(id).disabled = value;
   byId("delete-checkpoint").disabled = value || !byId("checkpoint").value;
   byId("saved-patch").disabled = value || !byId("checkpoint").value;
+  updateHydrogenPolicy();
 }
 function newConsentId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)),
@@ -64,8 +65,9 @@ function resetOnRejectedAuthorization(error) {
 function invalidateStartConsent({clearMemory = true} = {}) {
   pendingStartAuthorization = null;
   byId("approved").checked = false;
-  byId("paid-approved").checked = false;
+  byId("hydrogen-free-approved").checked = false;
   if (clearMemory) byId("include-workplace-memory").checked = false;
+  updateHydrogenPolicy();
 }
 function invalidatePullRequestConsent() {
   pendingPrAuthorization = null;
@@ -97,6 +99,14 @@ function setRunSummary(value) {
 function selectedModels() {
   return ["model-1", "model-2", "model-3"].map(id => byId(id).value)
     .filter(Boolean).map(value => catalogModels[Number(value)]);
+}
+function updateHydrogenPolicy() {
+  const selected = selectedModels().some(model =>
+    model?.provider === "gemini" && model?.model === "gemini-4-hydrogen");
+  byId("hydrogen-free-policy").hidden = !selected;
+  const memory = byId("include-workplace-memory");
+  if (selected && memory.checked) memory.checked = false;
+  memory.disabled = byId("start").disabled || selected;
 }
 function verificationStatus(result) {
   const verification = result?.verification;
@@ -155,15 +165,16 @@ byId("discover").addEventListener("click", async () => {
     await refreshCheckpoints();
     const result = await api("/api/coding/catalog");
     invalidateStartConsent();
-    catalogModels = [...(result.models || []), ...(result.paid_models || [])];
+    catalogModels = [...(result.models || [])];
     for (const id of ["model-1", "model-2", "model-3"]) {
       const select = byId(id);
       select.replaceChildren(new Option(id === "model-1" ? "Default (Gemini Flash-Lite)" : "None", ""));
-      catalogModels.forEach((m, i) => select.add(new Option(m.provider + " / " + m.name + (m.paid ? " — PAID" : " — free-listed") + " (" + m.model + ")", String(i))));
+      catalogModels.forEach((m, i) => select.add(new Option(m.provider + " / " + m.name + " — free-listed (" + m.model + ")", String(i))));
     }
     byId("models").hidden = false;
     byId("approved").checked = false;
-    byId("status").textContent = "Loaded " + (result.models || []).length + " free-listed and " + (result.paid_models || []).length + " explicitly paid coding models. " +
+    updateHydrogenPolicy();
+    byId("status").textContent = "Loaded " + (result.models || []).length + " currently verified free-listed coding models. " +
       ((result.unavailable || []).length ? "Discovery unavailable: " + result.unavailable.join(", ") + "." : "");
   } catch (error) { byId("status").textContent = error.message; }
   finally { byId("discover").disabled = false; }
@@ -178,16 +189,20 @@ byId("delete-checkpoint").addEventListener("click", async () => {
 });
 for (const id of ["model-1", "model-2", "model-3"]) byId(id).addEventListener("change", () => {
   invalidateStartConsent();
+  updateHydrogenPolicy();
 });
 byId("use-github-source").addEventListener("change", () => invalidateStartConsent());
 byId("include-workplace-memory").addEventListener("change", () => invalidateStartConsent({clearMemory: false}));
-byId("paid-approved").addEventListener("change", () => {
+byId("hydrogen-free-approved").addEventListener("change", () => {
   pendingStartAuthorization = null;
   byId("approved").checked = false;
-  byId("include-workplace-memory").checked = false;
 });
-byId("paid-budget-usd").addEventListener("change", () => invalidateStartConsent());
 async function refreshGitHubStatus() {
+  activeToken = byId("token").value.trim();
+  if (!activeToken) {
+    byId("github-status").textContent = "Enter the local session token first.";
+    return;
+  }
   try {
     const result = await api("/api/coding/github/status");
     byId("github-status").textContent = result.configured ? "Connected · " + result.repository + " · " + result.default_branch + " · " + result.storage : (result.message || "Not connected");
@@ -195,6 +210,11 @@ async function refreshGitHubStatus() {
 }
 byId("github-connect").addEventListener("click", async () => {
   activeToken = byId("token").value.trim();
+  if (!activeToken) {
+    byId("github-status").textContent = "Enter the local session token first.";
+    byId("token").focus();
+    return;
+  }
   const token = byId("github-token").value.trim();
   if (!token) { byId("github-status").textContent = "Enter a fine-grained GitHub token."; return; }
   try {
@@ -232,7 +252,7 @@ async function poll() {
     busy(false);
     const result = run.result || {};
     byId("approved").checked = false;
-    byId("paid-approved").checked = false;
+    byId("hydrogen-free-approved").checked = false;
     byId("include-workplace-memory").checked = false;
     byId("status").textContent = result.message || ("Run ended: " + run.status + (result.reason ? " — " + result.reason : ""));
     if (result.checkpoint_id) {
@@ -258,10 +278,10 @@ byId("start").addEventListener("click", async () => {
   const issue = Number(byId("issue").value);
   const approved = byId("approved").checked;
   const includeWorkplaceMemory = byId("include-workplace-memory").checked;
-  const paidApproved = byId("paid-approved").checked;
+  const hydrogenFreeDataApproved = byId("hydrogen-free-approved").checked;
   // Capture and consume every one-run consent before any validation/early exit.
   byId("approved").checked = false;
-  byId("paid-approved").checked = false;
+  byId("hydrogen-free-approved").checked = false;
   byId("include-workplace-memory").checked = false;
   try {
     if (!Number.isInteger(issue) || issue < 1 || issue > 1000000 || !approved) {
@@ -281,13 +301,15 @@ byId("start").addEventListener("click", async () => {
     }
     const keys = models.map(m => m.provider + "/" + m.model);
     if (new Set(keys).size !== keys.length) throw new Error("Choose distinct models.");
+    const hydrogenSelected = models.some(m => m.provider === "gemini" && m.model === "gemini-4-hydrogen");
+    if (hydrogenSelected && (!hydrogenFreeDataApproved || includeWorkplaceMemory))
+      throw new Error("Review and accept Google's Free Tier data-use notice. Workplace memory is disabled for Hydrogen.");
     const parameters = {
       issue, models: models.map(({provider, model}) => ({provider, model})),
       checkpoint_id: byId("checkpoint").value || null,
       use_github_source: byId("use-github-source").checked,
       include_workplace_memory: includeWorkplaceMemory,
-      paid_approved: paidApproved,
-      paid_budget_usd: Number(byId("paid-budget-usd").value || 0)
+      hydrogen_free_data_approved: hydrogenFreeDataApproved
     };
     pendingStartAuthorization = await prepareAuthorization(
       "/api/coding/start/authorize", parameters, pendingStartAuthorization,
@@ -308,7 +330,7 @@ byId("start").addEventListener("click", async () => {
     busy(false);
   } finally {
     byId("approved").checked = false;
-    byId("paid-approved").checked = false;
+    byId("hydrogen-free-approved").checked = false;
     byId("include-workplace-memory").checked = false;
   }
 });
@@ -558,8 +580,6 @@ byId("external-import").addEventListener("click", async () => {
     lockExternal(false);
   }
 });
-
-refreshGitHubStatus();
 
 byId("publish-github").addEventListener("click", async () => {
   const checkpoint = byId("checkpoint").value;
