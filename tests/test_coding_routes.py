@@ -1079,7 +1079,12 @@ class CodingRouteTests(unittest.TestCase):
         )
         self.assertEqual(AUTHORIZATIONS[fresh_body.authorization_id]["status"], "failed")
         self.assertIsNone(AUTHORIZATIONS[fresh_body.authorization_id]["result"])
-        self.assertEqual(PUBLISHED[self.checkpoint_id]["publish_result"], first_result)
+        self.assertIsNone(PUBLISHED[self.checkpoint_id]["publish_result"])
+        self.assertEqual(PUBLISHED[self.checkpoint_id]["publication_id"],
+                         _publish_state_fingerprint(
+                             self.issue, self.checkpoint_id, self.record,
+                             {"branch": "main", "sha": self.revision},
+                         ))
         first_broker.assert_called_once()
 
 if __name__ == "__main__":

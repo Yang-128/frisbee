@@ -639,9 +639,9 @@ def github_publish(request: Request, body: PublishRequest):
         _claim_authorization(authorization)
         try:
             current = PUBLISHED.get(body.checkpoint_id)
-            # A fresh consent re-enters the broker even for an unchanged snapshot.
-            # The cached result is retained only as an associated, validated record.
-            # Deterministic branch reuse must observe the current visible ref again.
+            if current and current.get("publication_id") == state_fingerprint:
+                current["publish_result"] = None
+            # A fresh consent re-enters the broker; restore the result cache only on success.
             verification = latest_verification(record["history"])
             publication = publish_snapshot(
                 body.issue, record["revision"], record["files"],
