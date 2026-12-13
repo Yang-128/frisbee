@@ -248,6 +248,39 @@ class CapabilityTests(unittest.TestCase):
         })
         self.assertTrue(all(model["capabilities"]["tools"] for model in models))
 
+    def test_configured_gemini_free_discovery_exposes_hydrogen_from_free_pricing(self):
+        page = """## Gemini 4 Hydrogen
+*[\u0060gemini-4-hydrogen\u0060](/model)*
+* Free Tier
+* Input price
+* Free of charge
+* Output price
+* Free of charge
+"""
+        model = {
+            "id": "gemini-4-hydrogen",
+            "name": "Gemini 4 Hydrogen",
+            "context_length": 1_048_576,
+            "capabilities": {"text": True, "tools": True},
+        }
+
+        class Page:
+            text = page
+
+        with (
+            patch("providers.public_catalog", return_value=Page()),
+            patch("providers.provider_key", return_value="test-key"),
+            patch("providers.get_available_models", return_value=[model]) as available,
+        ):
+            models = discover_free_models("gemini")
+
+        available.assert_called_once_with(
+            "gemini", strict=True, include_hydrogen=True
+        )
+        self.assertEqual([item["id"] for item in models], ["gemini-4-hydrogen"])
+        self.assertTrue(models[0]["free_tier"])
+        self.assertTrue(models[0]["capabilities"]["tools"])
+
     def test_openrouter_authenticated_catalog_keeps_paid_and_free_chat_models(self):
         data = [
             {
