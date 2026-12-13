@@ -79,6 +79,7 @@ class StartFields(BaseModel):
     include_workplace_memory: bool = False
     paid_approved: bool = False
     paid_budget_usd: float = Field(default=0, ge=0, le=25)
+    hydrogen_free_data_approved: bool = False
 
 
 class StartApprovalRequest(StartFields):
@@ -276,6 +277,7 @@ def _start_parameters(body):
         "include_workplace_memory": body.include_workplace_memory,
         "paid_approved": body.paid_approved,
         "paid_budget_usd": body.paid_budget_usd,
+        "hydrogen_free_data_approved": body.hydrogen_free_data_approved,
     }
 
 
@@ -286,9 +288,23 @@ def _validate_start(body):
     from providers import is_paid_coding_only_model
     hydrogen = [item for item in models if is_paid_coding_only_model(item["model"])]
     if any(item["provider"] != "gemini" or item["model"] != "gemini-4-hydrogen" for item in hydrogen):
-        raise HTTPException(422, "Gemini 4 Hydrogen is available only through the dedicated Gemini paid coding route.")
-    if hydrogen and (not body.paid_approved or not 0.01 <= body.paid_budget_usd <= 25):
-        raise HTTPException(422, "Gemini 4 Hydrogen requires explicit paid-use approval and a per-run budget between $0.01 and $25.")
+        raise HTTPException(422, "Gemini 4 Hydrogen is available only through the Google Gemini API.")
+    if hydrogen:
+        try:
+            from coding_chain import free_candidates
+            hydrogen_is_free = any(
+                item["model"] == "gemini-4-hydrogen"
+                for item in free_candidates("gemini")
+            )
+        except Exception:
+            hydrogen_is_free = False
+        if hydrogen_is_free:
+            if not body.hydrogen_free_data_approved:
+                raise HTTPException(422, "Confirm Google's Gemini Free Tier data-use terms before selecting Hydrogen.")
+            if body.include_workplace_memory:
+                raise HTTPException(422, "Workplace memory cannot be sent with Free Tier Hydrogen. Disable project-memory context.")
+        elif not body.paid_approved or not 0.01 <= body.paid_budget_usd <= 25:
+            raise HTTPException(422, "Gemini 4 Hydrogen is not currently verified as free for this API project; the legacy paid route requires explicit approval and a per-run budget.")
     if len({(item["provider"], item["model"]) for item in models}) != len(models):
         raise HTTPException(422, "Choose distinct models.")
     return models
@@ -436,6 +452,7 @@ def run_worker(
     use_github_source=True, include_workplace_memory=False,
     paid_approved=False, paid_budget_usd=0,
     source_snapshot=None, authorized_checkpoint=None, authorized_checkpoint_version=None,
+    hydrogen_free_data_approved=False,
 ):
     def emit(kind, payload):
         with LOCK:
@@ -449,6 +466,7 @@ def run_worker(
                            use_github_source=use_github_source,
                            include_workplace_memory=include_workplace_memory,
                            paid_approved=paid_approved, paid_budget_usd=paid_budget_usd,
+                           hydrogen_free_data_approved=hydrogen_free_data_approved,
                            source=(lambda: source_snapshot) if source_snapshot is not None else None,
                            authorized_checkpoint=authorized_checkpoint,
                            authorized_checkpoint_version=authorized_checkpoint_version)
@@ -840,7 +858,7 @@ def start(request: Request, body: StartRequest):
                   body.use_github_source, body.include_workplace_memory,
                   body.paid_approved, body.paid_budget_usd,
                   data["source_snapshot"], data.get("checkpoint"),
-                  data.get("checkpoint_workspace_version")),
+                  data.get("checkpoint_workspace_version"), body.hydrogen_free_data_approved),
             daemon=True,
         )
         try:
