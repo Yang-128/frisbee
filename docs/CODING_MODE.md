@@ -91,8 +91,12 @@ back to paid inference.
 project-specific, change over time, and must be inspected in the Google AI
 Studio dashboard. A model appearing in the public Free Tier pricing table and
 the project's model listing does not guarantee available requests or tokens.
-Quota or policy rejection is surfaced as a failed stage, with no automatic paid
-fallback.
+A project with an associated active Cloud Billing account is treated as a Paid
+Service under Google's terms; do not select Hydrogen through this free path
+unless AI Studio confirms that this exact project is eligible for Free Tier and
+has no active Cloud Billing account linked. The page requires that explicit
+per-run confirmation. Quota or policy rejection is surfaced as a failed stage,
+with no automatic paid fallback.
 
 Google's Unpaid Services terms allow submitted prompts and generated responses
 to be used to improve Google products, including possible human review. Do not
