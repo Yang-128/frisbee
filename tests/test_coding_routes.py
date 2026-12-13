@@ -257,12 +257,13 @@ class CodingRouteTests(unittest.TestCase):
         pr_mock.assert_not_called()
 
     def authorize_start_request(self, *, consent_id="1" * 32, include_memory=False,
-                                paid=False, models=None, budget=0, use_github_source=False):
+                                paid=False, models=None, budget=0, use_github_source=False,
+                                hydrogen_data_approved=False):
         body = StartApprovalRequest(
             issue=self.issue, approved=True, consent_id=consent_id,
             models=models or [], checkpoint_id=None, use_github_source=use_github_source,
             include_workplace_memory=include_memory, paid_approved=paid,
-            paid_budget_usd=budget,
+            paid_budget_usd=budget, hydrogen_free_data_approved=hydrogen_data_approved,
         )
         with patch("coding_routes.local_request"), \
              patch("coding_routes._start_snapshot", return_value=(
@@ -275,6 +276,7 @@ class CodingRouteTests(unittest.TestCase):
             use_github_source=body.use_github_source,
             include_workplace_memory=body.include_workplace_memory,
             paid_approved=body.paid_approved, paid_budget_usd=body.paid_budget_usd,
+            hydrogen_free_data_approved=body.hydrogen_free_data_approved,
             authorization_id=result["authorization_id"],
         )
 
@@ -381,11 +383,12 @@ class CodingRouteTests(unittest.TestCase):
         self.assertTrue(thread_args[6], "The single authorized run must carry the captured memory opt-in.")
 
     def test_start_replay_does_not_create_a_second_hydrogen_budget(self):
-        body = self.authorize_start_request(
-            paid=True, budget=1.25,
-            models=[{"provider": "gemini", "model": "gemini-4-hydrogen"}],
-        )
-        first, worker = self.start_action(body)
+        with patch("coding_chain.free_candidates", return_value=[]):
+            body = self.authorize_start_request(
+                paid=True, budget=1.25,
+                models=[{"provider": "gemini", "model": "gemini-4-hydrogen"}],
+            )
+            first, worker = self.start_action(body)
         RUNS[first["run_id"]]["status"] = "review"
         with patch("coding_routes.local_request"):
             second = start(SimpleNamespace(), body)
