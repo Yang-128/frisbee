@@ -1193,7 +1193,6 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 25 | function | `GeminiHydrogenProviderTests.test_hydrogen_is_hidden_by_default_and_explicitly_discoverable.CompatibilityPage.auto_paging_iter` |
 
 ### `tests/test_github_coding.py`
-
 | Line | Kind | Symbol |
 |---:|---|---|
 | 10 | class | `PublicationRaceAPI` |
@@ -1290,10 +1289,13 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1036 | function | `GitHubBrokerTests.test_publish_detects_ref_movement_during_final_base_revalidation` |
 | 1038 | function | `GitHubBrokerTests.test_publish_detects_ref_movement_during_final_base_revalidation.move_ref_during_final_base_read` |
 | 1051 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation` |
-| 1055 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.move_ref_during_final_base_read` |
-| 1076 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition` |
-| 1082 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition.close_during_final_identity_read` |
-| 1096 | function | `GitHubBrokerTests.test_created_pr_final_get_detects_non_draft_and_merged_transitions` |
+| 1073 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.reconstruct_reuse_source_snapshot` |
+| 1082 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.move_publication_ref_during_final_approved_base_read` |
+| 1089 | function | `GitHubBrokerTests.test_reuse_detects_ref_movement_during_final_base_revalidation.observe_final_publication_ref` |
+| 1171 | function | `GitHubBrokerTests.test_final_individual_pr_get_rejects_identity_and_metadata_tampering_across_all_paths` |
+| 1188 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition` |
+| 1194 | function | `GitHubBrokerTests.test_existing_pr_final_get_detects_closed_state_transition.close_during_final_identity_read` |
+| 1208 | function | `GitHubBrokerTests.test_created_pr_final_get_detects_non_draft_and_merged_transitions` |
 
 ### `tests/test_github_credential_validation.py`
 

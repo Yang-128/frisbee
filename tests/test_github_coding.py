@@ -55,10 +55,18 @@ class PublicationRaceAPI:
         self.repository_calls = getattr(self, "repository_calls", 0) + 1; getattr(self, "on_repository", lambda *_: None)(self, self.repository_calls); return {"default_branch": self.default_branch}
 
     def ref(self, branch):
-        return self.base_ref if branch == "main" else self.branches.get(branch)
+        result = self.base_ref if branch == "main" else self.branches.get(branch)
+        callback = getattr(self, "on_ref", None)
+        if callback:
+            callback(self, branch, result)
+        return result
 
     def ref_optional(self, branch):
-        return self.branches.get(branch)
+        result = self.branches.get(branch)
+        callback = getattr(self, "on_ref_optional", None)
+        if callback:
+            callback(self, branch, result)
+        return result
 
     def commit(self, revision):
         if revision not in self.commits:
@@ -221,6 +229,7 @@ class GitHubBrokerTests(unittest.TestCase):
             self.existing_prs = []
             self.existing_pr_pages = None
             self.on_pr_create = None
+            self.on_pr_get = None
             self.raise_after_pr_create = False
             self.requests = []
 
@@ -245,7 +254,11 @@ class GitHubBrokerTests(unittest.TestCase):
 
         def request(self, method, path, payload=None, **kwargs):
             self.requests.append((method, path, payload))
-            if method == "GET" and "/pulls/" in path and "?" not in path: return next(item for item in (self.existing_prs + [candidate for page in (self.existing_pr_pages or {}).values() for candidate in page]) if item["number"] == int(path.rsplit("/", 1)[1]))
+            if method == "GET" and "/pulls/" in path and "?" not in path:
+                item = next(item for item in (self.existing_prs + [candidate for page in (self.existing_pr_pages or {}).values() for candidate in page]) if item["number"] == int(path.rsplit("/", 1)[1]))
+                if self.on_pr_get:
+                    self.on_pr_get(self, item)
+                return item
             if method == "GET":
                 if self.existing_pr_pages is not None:
                     page = int(path.rsplit("page=", 1)[1])
@@ -1051,27 +1064,63 @@ class GitHubBrokerTests(unittest.TestCase):
     def test_reuse_detects_ref_movement_during_final_base_revalidation(self):
         api = PublicationRaceAPI()
         first = self.publish_fixture(api)
-        api.repository_calls = 0
-        def move_ref_during_final_base_read(current, calls):
-            if calls == 3:
-                current.branches[first["branch"]] = "f" * 40
-        api.on_repository = move_ref_during_final_base_read
+        branch = first["branch"]
+        observed = []
+        api.reuse_snapshot_reconstructed = False
+        api.final_base_ref_observed = False
+        original_remote_source = github_coding.remote_source
+
+        def reconstruct_reuse_source_snapshot(revision=None, *, api=None):
+            result = original_remote_source(revision, api=api)
+            if api is race_api and revision == first["commit_sha"]:
+                race_api.reuse_snapshot_reconstructed = True
+                observed.append(("reuse_source_snapshot_reconstructed", revision))
+            return result
+
+        race_api = api
+
+        def move_publication_ref_during_final_approved_base_read(current, branch_name, approved_sha):
+            if branch_name == "main" and current.reuse_snapshot_reconstructed:
+                self.assertEqual(approved_sha, current.base)
+                current.final_base_ref_observed = True
+                observed.append(("final_approved_base_ref_read", branch_name, approved_sha))
+                current.branches[branch] = "f" * 40
+
+        def observe_final_publication_ref(current, branch_name, observed_sha):
+            if branch_name == branch:
+                observed.append(("final_publication_ref_read", branch_name, observed_sha))
+
+        api.on_ref = move_publication_ref_during_final_approved_base_read
+        api.on_ref_optional = observe_final_publication_ref
         after = {
             "app.py": "from chat import respond\n",
             "chat.py": "def respond(): return 'updated'\n",
             "scripts/check.py": "pass\n",
         }
+        initial_write_count = len(api.requests)
         with patch("github_coding._saved_token", return_value="fixture-token"), \
-             patch("github_coding.GitHubAPI", return_value=api):
+             patch("github_coding.GitHubAPI", return_value=api), \
+             patch("github_coding.remote_source", side_effect=reconstruct_reuse_source_snapshot):
             with self.assertRaisesRegex(CodingError, "deterministic publication branch changed during verification"):
                 github_coding.publish_snapshot(
                     123, api.base, after,
                     approved_base_branch="main", approved_base_sha=api.base,
                 )
-        self.assertEqual(api.branches[first["branch"]], "f" * 40)
-        self.assertNotEqual(api.branches[first["branch"]], first["commit_sha"])
+
+        event_names = [event[0] for event in observed]
+        self.assertEqual(event_names, [
+            "reuse_source_snapshot_reconstructed",
+            "final_approved_base_ref_read",
+            "final_publication_ref_read",
+        ])
+        self.assertTrue(api.final_base_ref_observed)
+        self.assertEqual(observed[1], ("final_approved_base_ref_read", "main", api.base))
+        self.assertEqual(observed[2], ("final_publication_ref_read", branch, "f" * 40))
+        self.assertEqual(api.branches[branch], "f" * 40)
+        self.assertNotEqual(api.branches[branch], first["commit_sha"])
+        new_requests = api.requests[initial_write_count:]
+        self.assertFalse(any(method in {"POST", "DELETE"} for method, _, _ in new_requests))
         self.assertEqual(sum(path.endswith("/git/refs") for _, path, _ in api.requests), 1)
-        self.assertFalse(any(method == "DELETE" for method, _, _ in api.requests))
 
     def test_existing_pr_final_get_detects_closed_state_transition(self):
         publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
@@ -1117,6 +1166,69 @@ class GitHubBrokerTests(unittest.TestCase):
                 self.assertEqual(reads["head"], 3)
                 self.assertEqual(sum(method == "POST" for method, _, _ in api.requests), 1)
                 self.assertIn(("GET", f"/repos/{github_coding.REPOSITORY}/pulls/9", None), api.requests)
+
+
+    def test_final_individual_pr_get_rejects_identity_and_metadata_tampering_across_all_paths(self):
+        cases = [
+            ("number", lambda item: item.update({"number": 28}), "final pull-request identity"),
+            ("head repository", lambda item: item["head"].update({"repo": {"full_name": "other/repo"}}), "final pull-request identity"),
+            ("base repository", lambda item: item["base"].update({"repo": {"full_name": "other/repo"}}), "final pull-request identity"),
+            ("head branch", lambda item: item["head"].update({"ref": "agent/issue-123-other"}), "final pull-request identity"),
+            ("base branch", lambda item: item["base"].update({"ref": "release"}), "final pull-request identity"),
+            ("head SHA", lambda item: item["head"].update({"sha": "f" * 40}), "final pull-request identity"),
+            ("base SHA", lambda item: item["base"].update({"sha": "f" * 40}), "final pull-request identity"),
+            ("missing head object", lambda item: item.update({"head": None}), "final pull-request identity"),
+            ("missing base object", lambda item: item.update({"base": None}), "final pull-request identity"),
+            ("invalid state", lambda item: item.update({"state": "pending"}), "state metadata"),
+            ("invalid draft type", lambda item: item.update({"draft": "false"}), "draft metadata"),
+            ("missing draft", lambda item: item.pop("draft"), "draft metadata"),
+            ("missing merged", lambda item: item.pop("merged"), "merged metadata"),
+            ("invalid merged type", lambda item: item.update({"merged": "false"}), "merged metadata"),
+            ("missing merged_at", lambda item: item.pop("merged_at"), "merged-at metadata"),
+            ("invalid merged_at type", lambda item: item.update({"merged_at": 123}), "merged-at metadata"),
+            ("merged flag true while open", lambda item: item.update({"merged": True}), "closed or merged"),
+            ("merged_at set while merged false", lambda item: item.update({"merged_at": "2026-12-12T20:00:00Z"}), "closed or merged"),
+            ("invalid PR URL", lambda item: item.update({"html_url": "https://example.invalid/pull/27"}), "number or URL metadata"),
+        ]
+        flows = ("existing-reuse", "new-create", "ambiguous-create-recovery")
+        for flow in flows:
+            for label, mutate, expected_error in cases:
+                with self.subTest(flow=flow, case=label):
+                    publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+                    api = self.FakeAPI(base, commit, parent)
+                    if flow == "existing-reuse":
+                        pr_number = 27
+                        api.existing_prs = [self.matching_pr(publication, number=pr_number)]
+                        expected_posts = 0
+                    elif flow == "new-create":
+                        pr_number = 9
+                        expected_posts = 1
+                    else:
+                        pr_number = 33
+                        expected_posts = 1
+                        api.raise_after_pr_create = True
+                        api.on_pr_create = lambda current, pub=publication: setattr(
+                            current, "existing_prs", [self.matching_pr(pub, number=33)],
+                        )
+                    api.on_pr_get = lambda current, item, change=mutate: change(item)
+                    final_get_path = f"/repos/{github_coding.REPOSITORY}/pulls/{pr_number}"
+                    with patch("github_coding._saved_token", return_value="fixture-token"), \
+                         patch("github_coding.GitHubAPI", return_value=api):
+                        with self.assertRaisesRegex(CodingError, expected_error):
+                            github_coding.open_pull_request(123, publication, "Approved summary")
+                    self.assertIn(("GET", final_get_path, None), api.requests)
+                    self.assertEqual(
+                        sum(method == "GET" and path == final_get_path for method, path, _ in api.requests),
+                        1,
+                    )
+                    self.assertEqual(
+                        sum(method == "POST" for method, _, _ in api.requests),
+                        expected_posts,
+                    )
+                    if flow == "existing-reuse":
+                        self.assertIsNone(api.pr_payload)
+                    else:
+                        self.assertEqual(api.pr_payload["draft"], True)
 
 if __name__ == "__main__":
     unittest.main()
