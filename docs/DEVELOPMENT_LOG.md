@@ -1,3 +1,11 @@
+## 2026-12-14 — Final validation for consolidated project-memory remediation (PR #169)
+
+- Exact source/test validation commit: `2817fc09242b76047b89b3bf6c3bb133bea920a1`.
+- GitHub Actions push run [#49245035679](https://github.com/Yang-128/frisbee/actions/runs/49245035679) completed successfully. The focused workplace-memory security suite passed **111 tests**; retry/chat-intent passed **13 tests**; project-memory storage passed **14 tests**; coding-chain passed **11 tests**. The complete repository check passed **404 tests, OK**.
+- The permanent workflow regenerated all four repository indexes twice. Both generations completed and each corresponding `git diff --exit-code` verification passed. Repository inventory: **136 files**. The same full-check job completed Python/source and JavaScript syntax validation.
+- The full suite included the existing unsaved-document retry history regression after its mock was updated to supply the stable message ID and use the ID-bound transcript loader. No failures or errors remained.
+- The PR branch remained open and unmerged. This entry records the exact successful source/test run; a subsequent development-log-only commit is being revalidated on its own final head.
+
 ## 2026-12-14 — Remediate Frisbee workplace-memory retry identity, retrieval bounds and scope metadata (PR #169)
 
 - Finding 1 — Retry identity/concurrency: `get_latest_user_message()` now returns the message primary key. Retry processing carries that ID into `get_conversation_for_retry()`, which validates the target against the latest eligible user message while loading the transcript inside one SQLite read snapshot. The handler rechecks target ID and selected content/scope/attachment values and returns HTTP 409 when the target changed; it never selects a different last-user row as a fallback. Attachment validation/reuse remains bound to the selected target. Edited unsaved retries still clear persisted project association and attachments.
