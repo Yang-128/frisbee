@@ -24,8 +24,9 @@ Removing a provider does not delete its stored credentials.
 
 Meta is available as a direct OpenAI-compatible provider using
 `https://api.meta.ai/v1`. Configure `META_API_KEY` in the
-environment, or add a session/Keychain credential through Provider
-Manager. The model catalog is queried from the authenticated provider;
+environment (`MODEL_API_KEY` is the official Meta quickstart name;
+`META_API_KEY` is also accepted), or add a session/Keychain credential
+through Provider Manager. The model catalog is queried from the authenticated provider;
 the default model is `muse-ember-1.1`.
 
 Muse Ember 1.1 and 1.0 expose the documented reasoning-effort controls.
