@@ -51,6 +51,46 @@ def _require_json_array(value, diagnostic):
     return value
 
 
+_TREE_ENTRY_MODES = {
+    "blob": frozenset({"100644", "100755", "120000"}),
+    "tree": frozenset({"040000"}),
+    "commit": frozenset({"160000"}),
+}
+
+
+def _validate_tree_entry(entry, diagnostic):
+    """Validate Git tree metadata before consumers inspect or compare fields."""
+    if not isinstance(entry, dict):
+        raise CodingError(diagnostic)
+
+    path = entry.get("path")
+    if (not isinstance(path, str) or not path or "\x00" in path
+            or path.startswith("/")
+            or any(part in {"", ".", ".."} for part in path.split("/"))):
+        raise CodingError(diagnostic)
+
+    object_type = entry.get("type")
+    mode = entry.get("mode")
+    if (not isinstance(object_type, str) or object_type not in _TREE_ENTRY_MODES
+            or not isinstance(mode, str) or mode not in _TREE_ENTRY_MODES[object_type]):
+        raise CodingError(diagnostic)
+
+    sha = entry.get("sha")
+    if not isinstance(sha, str) or not _BLOB_SHA_PATTERN.fullmatch(sha):
+        raise CodingError(diagnostic)
+
+    if object_type == "blob":
+        size = entry.get("size")
+        if type(size) is not int or size < 0:
+            raise CodingError(diagnostic)
+    elif "size" in entry:
+        size = entry.get("size")
+        if type(size) is not int or size < 0:
+            raise CodingError(diagnostic)
+
+    return entry
+
+
 def _append_bounded_chunk(buffer, chunk, limit):
     """Append a response chunk without copying more than the remaining limit.
 
@@ -318,8 +358,8 @@ class GitHubAPI:
         )
         if value.get("truncated") or not isinstance(entries, list) or len(entries) > MAX_TREE_ENTRIES:
             raise CodingError("GitHub source tree is incomplete or exceeds the limit.")
-        if any(not isinstance(entry, dict) for entry in entries):
-            raise CodingError("GitHub source tree contains an invalid entry.")
+        for entry in entries:
+            _validate_tree_entry(entry, "GitHub source tree contains an invalid entry.")
         return entries
 
     def blob(self, sha, size, *, path=None):
@@ -564,9 +604,8 @@ def remote_source(revision=None, *, api=None):
         commit = owner_api.commit(revision)
         files, total = {}, 0
         for entry in owner_api.tree(commit["tree"]["sha"]):
-            if not isinstance(entry, dict):
-                raise CodingError("GitHub source tree contains an invalid entry.")
-            path = entry.get("path")
+            entry = _validate_tree_entry(entry, "GitHub source tree contains an invalid entry.")
+            path = entry["path"]
             if not allowed_source(path):
                 continue
             if path in files:
@@ -668,11 +707,8 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
         base_unselected_objects = {}
         base_entries = api.tree(commit["tree"]["sha"])
         for entry in base_entries:
-            if not isinstance(entry, dict):
-                raise CodingError("The pinned source tree contains an invalid entry.")
-            path = entry.get("path")
-            if not isinstance(path, str):
-                raise CodingError("The pinned source tree contains an invalid path.")
+            entry = _validate_tree_entry(entry, "The pinned source tree contains an invalid entry.")
+            path = entry["path"]
             if allowed_source(path):
                 if path in original or len(original) >= MAX_FILES:
                     raise CodingError("The pinned source tree contains duplicate paths or exceeds the file limit.")
@@ -709,10 +745,11 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
             existing_entries = api.tree((existing_commit.get("tree") or {}).get("sha"))
             existing_unselected_objects, existing_allowed_objects = {}, {}
             for entry in existing_entries:
-                path = entry.get("path")
-                if not isinstance(path, str):
-                    raise CodingError("The deterministic publication branch contains an invalid tree path.")
-                if entry.get("type") == "tree":
+                entry = _validate_tree_entry(
+                    entry, "The deterministic publication branch contains an invalid tree entry."
+                )
+                path = entry["path"]
+                if entry["type"] == "tree":
                     continue
                 metadata = (entry.get("type"), entry.get("mode"), entry.get("sha"))
                 if allowed_source(path):
@@ -772,7 +809,7 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
             "GitHub did not create a valid source tree.",
         )
         tree_sha = new_tree.get("sha")
-        if not isinstance(tree_sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", tree_sha):
+        if not isinstance(tree_sha, str) or not _BLOB_SHA_PATTERN.fullmatch(tree_sha):
             raise CodingError("GitHub did not create a valid source tree.")
         new_commit = _require_json_object(
             api.request("POST", f"/repos/{REPOSITORY}/git/commits", {
@@ -781,7 +818,7 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
             "GitHub did not create a valid commit.",
         )
         commit_sha = new_commit.get("sha")
-        if not isinstance(commit_sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", commit_sha):
+        if not isinstance(commit_sha, str) or not _BLOB_SHA_PATTERN.fullmatch(commit_sha):
             raise CodingError("GitHub did not create a valid commit.")
 
         # Blob/tree/commit creation writes only unreferenced Git objects. The
@@ -792,9 +829,16 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
             created_ref = _require_json_object(api.request("POST", f"/repos/{REPOSITORY}/git/refs", {
                 "ref": "refs/heads/" + branch, "sha": commit_sha,
             }, limit=100_000), "GitHub returned an invalid publication reference response.")
-            _require_json_object(
+            created_object = _require_json_object(
                 created_ref.get("object"), "GitHub returned invalid publication reference metadata."
             )
+            created_ref_sha = created_object.get("sha")
+            if (not isinstance(created_ref_sha, str)
+                    or not _BLOB_SHA_PATTERN.fullmatch(created_ref_sha)
+                    or created_ref_sha != commit_sha):
+                raise CodingError(
+                    "GitHub returned a publication reference that does not match the created commit."
+                )
         except CodingError as create_error:
             # A second publisher outside this local listener may have created
             # the deterministic ref between lookup and POST. Reuse only if its
@@ -927,6 +971,18 @@ def open_pull_request(issue, publication, summary=""):
                     raise CodingError("GitHub returned an invalid pull-request lookup response.")
                 if len(page_items) > 100:
                     raise CodingError("GitHub returned an oversized pull-request lookup page.")
+                for item in page_items:
+                    item = _require_json_object(
+                        item, "GitHub returned an invalid pull-request lookup entry."
+                    )
+                    head = _require_json_object(
+                        item.get("head"), "GitHub returned incomplete pull-request identity metadata."
+                    )
+                    base = _require_json_object(
+                        item.get("base"), "GitHub returned incomplete pull-request identity metadata."
+                    )
+                    if not isinstance(head.get("ref"), str) or not isinstance(base.get("ref"), str):
+                        raise CodingError("GitHub returned incomplete pull-request identity metadata.")
                 existing.extend(page_items)
                 if len(page_items) < 100:
                     break

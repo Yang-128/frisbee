@@ -5,6 +5,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
+from urllib.parse import unquote
 from unittest.mock import MagicMock, patch
 import httpx
 import github_coding
@@ -759,6 +760,167 @@ class GitHubBrokerTests(unittest.TestCase):
         self.assertNotIn("last_module.py", blob_paths)
         self.assertEqual(len(blob_paths), 15)
 
+    def test_git_tree_entry_schema_rejects_malformed_fields_and_modes(self):
+        valid = {"path": "app.py", "type": "blob", "mode": "100644", "sha": "a" * 40, "size": 3}
+        malformed = []
+        for field, value in (
+            ("path", None), ("path", []), ("path", ""), ("path", "/app.py"),
+            ("path", "../app.py"), ("path", "src//app.py"), ("type", []),
+            ("mode", []), ("mode", {}), ("mode", "040000"), ("sha", []),
+            ("sha", "g" * 40), ("sha", "a" * 41), ("size", True), ("size", None),
+        ):
+            entry = dict(valid)
+            entry[field] = value
+            malformed.append((field, value, entry))
+        missing_size = dict(valid)
+        missing_size.pop("size")
+        malformed.append(("size", "missing", missing_size))
+
+        for field, value, entry in malformed:
+            with self.subTest(field=field, value_type=type(value).__name__):
+                requests = self._assert_json_endpoint_rejects(
+                    {"truncated": False, "tree": [entry]}, lambda api: api.tree("b" * 40),
+                    "GitHub source tree contains an invalid entry.",
+                )
+                self.assertEqual(len(requests), 1)
+
+    def test_git_tree_keeps_valid_directories_submodules_and_symlink_entries(self):
+        entries = [
+            {"path": "src", "type": "tree", "mode": "040000", "sha": "a" * 40},
+            {"path": "vendor/dependency", "type": "commit", "mode": "160000", "sha": "b" * 40},
+            {"path": "link", "type": "blob", "mode": "120000", "sha": "c" * 40, "size": 9},
+        ]
+
+        def handler(request):
+            return httpx.Response(200, json={"truncated": False, "tree": entries})
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            self.assertEqual(api.tree("d" * 40), entries)
+
+    def test_tree_consumers_reject_unhashable_fields_before_mode_membership(self):
+        api = PublicationRaceAPI()
+        api.trees[api.base_tree][0]["mode"] = []
+        with self.assertRaisesRegex(CodingError, "GitHub source tree contains an invalid entry"):
+            github_coding.remote_source(api=api)
+
+        api = PublicationRaceAPI()
+        api.trees[api.base_tree][0]["mode"] = {}
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "pinned source tree contains an invalid entry"):
+                github_coding.publish_snapshot(
+                    123, api.base, {
+                        "app.py": "from chat import respond\n",
+                        "chat.py": "def respond(): return 'updated'\n",
+                        "scripts/check.py": "pass\n",
+                    }, approved_base_branch="main", approved_base_sha=api.base,
+                )
+
+        api = PublicationRaceAPI()
+        self.publish_fixture(api)
+        api.trees[api.published_tree][0]["mode"] = []
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "deterministic publication branch contains an invalid tree entry"):
+                github_coding.publish_snapshot(
+                    123, api.base, {
+                        "app.py": "from chat import respond\n",
+                        "chat.py": "def respond(): return 'updated'\n",
+                        "scripts/check.py": "pass\n",
+                    }, approved_base_branch="main", approved_base_sha=api.base,
+                )
+
+    def test_selected_symlink_modes_remain_rejected_by_source_consumers(self):
+        api = PublicationRaceAPI()
+        api.trees[api.base_tree][0]["mode"] = "120000"
+        with self.assertRaisesRegex(CodingError, "selected symlink or unsupported object"):
+            github_coding.remote_source(api=api)
+
+        api = PublicationRaceAPI()
+        api.trees[api.base_tree][0]["mode"] = "120000"
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", return_value=api):
+            with self.assertRaisesRegex(CodingError, "pinned source contains an unsupported selected object"):
+                github_coding.publish_snapshot(
+                    123, api.base, {
+                        "app.py": "from chat import respond\n",
+                        "chat.py": "def respond(): return 'updated'\n",
+                        "scripts/check.py": "pass\n",
+                    }, approved_base_branch="main", approved_base_sha=api.base,
+                )
+
+    def test_publish_round_trip_preserves_directory_and_submodule_entries(self):
+        api = PublicationRaceAPI()
+        directory = {"path": "vendor", "type": "tree", "mode": "040000", "sha": "f" * 40}
+        submodule = {"path": "vendor/dependency", "type": "commit", "mode": "160000", "sha": "1" * 40}
+        api.trees[api.base_tree].extend([directory, submodule])
+        _revision, snapshot = github_coding.remote_source(api=api)
+        self.assertEqual(set(snapshot), {"app.py", "chat.py", "scripts/check.py"})
+        first = self.publish_fixture(api)
+        second = self.publish_fixture(api)
+        self.assertEqual(first, second)
+        self.assertIn(directory, api.trees[api.published_tree])
+        self.assertIn(submodule, api.trees[api.published_tree])
+
+    def test_publication_write_response_shapes_fail_closed_at_each_stage(self):
+        root_payloads = [
+            ([], "list"), (None, "null"), ("shape-response-secret-marker", "string"),
+            (17, "integer"), (True, "boolean"),
+        ]
+        stages = ("blob", "tree", "commit", "ref")
+        diagnostics = {
+            "blob": "GitHub did not create a valid source blob.",
+            "tree": "GitHub did not create a valid source tree.",
+            "commit": "GitHub did not create a valid commit.",
+        }
+        for stage_index, stage in enumerate(stages):
+            cases = [(payload, label, None) for payload, label in root_payloads]
+            if stage in {"blob", "tree", "commit"}:
+                cases.append(({"sha": []}, "nested SHA array", diagnostics[stage]))
+            else:
+                cases.extend([
+                    ({"object": []}, "nested object array", "GitHub returned invalid publication reference metadata."),
+                    ({"object": {"sha": []}}, "nested SHA array", "GitHub returned a publication reference that does not match the created commit."),
+                    ({"object": {"sha": "f" * 40}}, "mismatched SHA", "GitHub returned a publication reference that does not match the created commit."),
+                ])
+            for payload, label, explicit_diagnostic in cases:
+                with self.subTest(stage=stage, payload=label):
+                    transport, requests, writes, base_sha, after, _commit_sha = self.publication_mock_transport(
+                        invalid_stage=stage, invalid_payload=payload,
+                    )
+                    real_api = github_coding.GitHubAPI
+                    with patch("github_coding._saved_token", return_value="fixture-token"), \
+                         patch("github_coding.GitHubAPI", side_effect=lambda token: real_api(token, transport=transport)):
+                        with self.assertRaises(CodingError) as raised:
+                            github_coding.publish_snapshot(
+                                123, base_sha, after,
+                                approved_base_branch="main", approved_base_sha=base_sha,
+                            )
+                    expected = explicit_diagnostic or (
+                        "GitHub returned an invalid publication reference response." if stage == "ref"
+                        else diagnostics[stage]
+                    )
+                    self.assertEqual(str(raised.exception), expected)
+                    self.assertNotIn("shape-response-secret-marker", str(raised.exception))
+                    self.assertEqual(writes, list(stages[:stage_index + 1]))
+                    self.assertFalse(any(method == "DELETE" for method, _ in requests))
+
+    def test_publication_ref_sha_mismatch_recovers_only_from_independent_verified_read(self):
+        # The POST response is deliberately wrong, but the server's independent
+        # GET ref read reports the commit actually created by the server.
+        transport, _requests, writes, base_sha, after, commit_sha = self.publication_mock_transport(
+            persist_ref=True, ref_response_sha="f" * 40,
+        )
+        real_api = github_coding.GitHubAPI
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", side_effect=lambda token: real_api(token, transport=transport)):
+            result = github_coding.publish_snapshot(
+                123, base_sha, after,
+                approved_base_branch="main", approved_base_sha=base_sha,
+            )
+        self.assertEqual(result["commit_sha"], commit_sha)
+        self.assertEqual(writes, ["blob", "tree", "commit", "ref"])
+
     def test_publish_rejects_corrupted_base_blob_using_real_github_api_transport(self):
         base_sha = "a" * 40
         tree_sha = "b" * 40
@@ -888,6 +1050,116 @@ class GitHubBrokerTests(unittest.TestCase):
             return github_coding.publish_snapshot(
                 123, api.base, after, approved_base_branch="main", approved_base_sha=api.base,
             )
+
+    def publication_mock_transport(
+        self, *, invalid_stage=None, invalid_payload=None, persist_ref=False, ref_response_sha=None,
+    ):
+        """Build a real-GitHubAPI transport for every publication write boundary."""
+        base_sha, base_tree_sha = "a" * 40, "b" * 40
+        created_tree_sha, created_commit_sha = "d" * 40, "e" * 40
+        original = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'base'\n",
+            "scripts/check.py": "pass\n",
+            ".env": "TOKEN=fixture-secret\n",
+        }
+        after = {
+            "app.py": original["app.py"],
+            "chat.py": "def respond(): return 'updated'\n",
+            "scripts/check.py": original["scripts/check.py"],
+        }
+        blob_records, base_entries = {}, []
+        for path, content in original.items():
+            raw = content.encode("utf-8")
+            sha = self.git_blob_sha(raw)
+            blob_records[sha] = {
+                "encoding": "base64", "content": base64.b64encode(raw).decode("ascii"),
+                "sha": sha, "size": len(raw),
+            }
+            base_entries.append({
+                "path": path, "type": "blob", "mode": "100644", "sha": sha, "size": len(raw),
+            })
+        updated_raw = after["chat.py"].encode("utf-8")
+        updated_sha = self.git_blob_sha(updated_raw)
+        blob_records[updated_sha] = {
+            "encoding": "base64", "content": base64.b64encode(updated_raw).decode("ascii"),
+            "sha": updated_sha, "size": len(updated_raw),
+        }
+        published_entries = [dict(entry) for entry in base_entries]
+        updated_entry = next(entry for entry in published_entries if entry["path"] == "chat.py")
+        updated_entry.update({"sha": updated_sha, "size": len(updated_raw)})
+        branches, requests, writes = {}, [], []
+        prefix = f"/repos/{github_coding.REPOSITORY}"
+
+        def response(payload):
+            if payload is None:
+                return httpx.Response(200, content=b"null", headers={"Content-Type": "application/json"})
+            return httpx.Response(200, json=payload)
+
+        def handler(request):
+            path, method = request.url.path, request.method
+            requests.append((method, path))
+
+            if method == "GET" and path == prefix:
+                return httpx.Response(200, json={
+                    "full_name": github_coding.REPOSITORY, "default_branch": "main", "private": True,
+                })
+            if method == "GET" and path.startswith(prefix + "/git/ref/heads/"):
+                branch = unquote(path[len(prefix + "/git/ref/heads/"):])
+                sha = base_sha if branch == "main" else branches.get(branch)
+                if sha is None:
+                    return httpx.Response(404)
+                return httpx.Response(200, json={"ref": "refs/heads/" + branch, "object": {"sha": sha}})
+            if method == "GET" and path == prefix + f"/git/commits/{base_sha}":
+                return httpx.Response(200, json={
+                    "sha": base_sha, "tree": {"sha": base_tree_sha}, "parents": [],
+                })
+            if method == "GET" and path == prefix + f"/git/commits/{created_commit_sha}":
+                return httpx.Response(200, json={
+                    "sha": created_commit_sha, "tree": {"sha": created_tree_sha},
+                    "parents": [{"sha": base_sha}],
+                })
+            if method == "GET" and path == prefix + f"/git/trees/{base_tree_sha}":
+                return httpx.Response(200, json={"truncated": False, "tree": base_entries})
+            if method == "GET" and path == prefix + f"/git/trees/{created_tree_sha}":
+                return httpx.Response(200, json={"truncated": False, "tree": published_entries})
+            if method == "GET" and path.startswith(prefix + "/git/blobs/"):
+                sha = path.rsplit("/", 1)[-1]
+                if sha in blob_records:
+                    return httpx.Response(200, json=blob_records[sha])
+                return httpx.Response(404)
+
+            write_stage = None
+            if method == "POST" and path == prefix + "/git/blobs":
+                write_stage = "blob"
+            elif method == "POST" and path == prefix + "/git/trees":
+                write_stage = "tree"
+            elif method == "POST" and path == prefix + "/git/commits":
+                write_stage = "commit"
+            elif method == "POST" and path == prefix + "/git/refs":
+                write_stage = "ref"
+            if write_stage is not None:
+                writes.append(write_stage)
+                if write_stage == invalid_stage:
+                    return response(invalid_payload)
+                if write_stage == "blob":
+                    return httpx.Response(201, json={"sha": updated_sha})
+                if write_stage == "tree":
+                    return httpx.Response(201, json={"sha": created_tree_sha})
+                if write_stage == "commit":
+                    return httpx.Response(201, json={"sha": created_commit_sha})
+                branch = request.read().decode("utf-8")
+                payload = json.loads(branch)
+                branch_name = payload["ref"].removeprefix("refs/heads/")
+                if persist_ref:
+                    branches[branch_name] = created_commit_sha
+                return httpx.Response(201, json={
+                    "ref": payload["ref"],
+                    "object": {"sha": ref_response_sha or created_commit_sha},
+                })
+            return httpx.Response(404)
+
+        return httpx.MockTransport(handler), requests, writes, base_sha, after, created_commit_sha
 
     class FakeAPI:
         def __init__(self, base, commit, parent=None):
@@ -1471,6 +1743,36 @@ class GitHubBrokerTests(unittest.TestCase):
         self.assertIsNone(api.pr_payload)
         self.assertEqual([method for method, _, _ in api.requests], ["GET", "GET", "GET"])
 
+    def test_draft_pr_lookup_rejects_malformed_full_page_before_requesting_next_page(self):
+        invalid_items = [
+            (None, "GitHub returned an invalid pull-request lookup entry."),
+            ([], "GitHub returned an invalid pull-request lookup entry."),
+            ("shape-response-secret-marker", "GitHub returned an invalid pull-request lookup entry."),
+            (17, "GitHub returned an invalid pull-request lookup entry."),
+            ({"head": [], "base": {"ref": "main"}}, "GitHub returned incomplete pull-request identity metadata."),
+            ({"head": {"ref": []}, "base": {"ref": "main"}}, "GitHub returned incomplete pull-request identity metadata."),
+            ({"head": {"ref": "other"}, "base": []}, "GitHub returned incomplete pull-request identity metadata."),
+        ]
+        for invalid_item, diagnostic in invalid_items:
+            with self.subTest(entry_type=type(invalid_item).__name__, diagnostic=diagnostic):
+                publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+                page_one = [self.matching_pr(
+                    publication, number=index + 1,
+                    head={"ref": "another-branch", "sha": publication["commit_sha"],
+                          "repo": {"full_name": github_coding.REPOSITORY}},
+                ) for index in range(100)]
+                page_one[57] = invalid_item
+                api = self.FakeAPI(base, commit, parent)
+                api.existing_pr_pages = {1: page_one, 2: [self.matching_pr(publication, number=200)]}
+                with patch("github_coding._saved_token", return_value="fixture-token"), \
+                     patch("github_coding.GitHubAPI", return_value=api):
+                    with self.assertRaises(CodingError) as raised:
+                        github_coding.open_pull_request(123, publication)
+                self.assertEqual(str(raised.exception), diagnostic)
+                self.assertNotIn("shape-response-secret-marker", str(raised.exception))
+                self.assertEqual([method for method, _, _ in api.requests], ["GET"])
+                self.assertIsNone(api.pr_payload)
+
     def test_draft_pr_lookup_fails_closed_when_pagination_exceeds_safety_limit(self):
         publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
         api = self.FakeAPI(base, commit, parent)
@@ -1488,6 +1790,56 @@ class GitHubBrokerTests(unittest.TestCase):
                 github_coding.open_pull_request(123, publication)
         self.assertIsNone(api.pr_payload)
         self.assertEqual([method for method, _, _ in api.requests], ["GET"] * 20)
+
+    def test_draft_pr_creation_rejects_non_object_root_responses(self):
+        invalid_roots = [[], None, "shape-response-secret-marker", 17, True]
+        for invalid in invalid_roots:
+            with self.subTest(root_type=type(invalid).__name__):
+                publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+                api = self.FakeAPI(base, commit, parent)
+                original_request = api.request
+
+                def malformed_create_response(method, path, payload=None, **kwargs):
+                    result = original_request(method, path, payload, **kwargs)
+                    if method == "POST" and path.endswith("/pulls"):
+                        return invalid
+                    return result
+
+                api.request = malformed_create_response
+                with patch("github_coding._saved_token", return_value="fixture-token"), \
+                     patch("github_coding.GitHubAPI", return_value=api):
+                    with self.assertRaisesRegex(
+                        CodingError, "created a pull request but returned an invalid response"
+                    ) as raised:
+                        github_coding.open_pull_request(123, publication, "Approved summary")
+                self.assertNotIn("shape-response-secret-marker", str(raised.exception))
+                self.assertEqual([method for method, _, _ in api.requests], ["GET", "POST"])
+
+    def test_existing_pr_final_state_rejects_non_object_root_responses(self):
+        invalid_roots = [[], None, "shape-response-secret-marker", 17, True]
+        for invalid in invalid_roots:
+            with self.subTest(root_type=type(invalid).__name__):
+                publication, base, commit, parent = self.publication({"status": "passed", "exit_code": 0})
+                api = self.FakeAPI(base, commit, parent)
+                api.existing_prs = [self.matching_pr(publication)]
+                original_request = api.request
+
+                def malformed_final_response(method, path, payload=None, **kwargs):
+                    result = original_request(method, path, payload, **kwargs)
+                    if method == "GET" and path.endswith("/pulls/27") and "?" not in path:
+                        return invalid
+                    return result
+
+                api.request = malformed_final_response
+                with patch("github_coding._saved_token", return_value="fixture-token"), \
+                     patch("github_coding.GitHubAPI", return_value=api):
+                    with self.assertRaisesRegex(
+                        CodingError, "invalid final pull-request state response"
+                    ) as raised:
+                        github_coding.open_pull_request(123, publication, "Approved summary")
+                self.assertNotIn("shape-response-secret-marker", str(raised.exception))
+                self.assertEqual([method for method, _, _ in api.requests], ["GET", "GET"])
+                self.assertIsNone(api.pr_payload)
 
     def test_draft_pr_creation_response_must_confirm_open_draft_and_exact_identity(self):
         cases = [
@@ -2056,7 +2408,10 @@ class GitHubBrokerTests(unittest.TestCase):
             prefix + "/git/ref/heads/main": {"object": {"sha": revision}},
             prefix + "/issues/7": {"number": 7, "title": "Issue", "body": "Details", "state": "open"},
             prefix + f"/git/commits/{revision}": {"sha": revision, "tree": {"sha": tree_sha}},
-            prefix + f"/git/trees/{tree_sha}": {"tree": [{"path": "app.py", "type": "blob"}], "truncated": False},
+            prefix + f"/git/trees/{tree_sha}": {
+                "tree": [{"path": "app.py", "mode": "100644", "type": "blob", "sha": "c" * 40, "size": 0}],
+                "truncated": False,
+            },
             prefix + "/branches": [{"name": "main", "commit": {"sha": revision}}],
             prefix + "/pulls/7": {"title": "PR", "body": "Description", "base": {"ref": "main"},
                                    "head": {"ref": "feature"}},
