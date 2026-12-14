@@ -167,44 +167,15 @@ def execute_chat_tool(
 
 
 def format_provider_error(error):
-    """Extract the actual provider/API failure reason."""
+    """Return safe operational metadata without echoing provider response bodies."""
     response = getattr(error, "response", None)
-    status = getattr(error, "status_code", None) or getattr(response, "status_code", None)
-    payload = getattr(error, "body", None)
-
-    if payload is None and response is not None:
-        try:
-            payload = response.json()
-        except Exception:
-            payload = getattr(response, "text", None)
-
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except (ValueError, TypeError):
-            pass
-
-    reason = None
-    if isinstance(payload, dict):
-        details = payload.get("error", payload)
-        if isinstance(details, dict):
-            for key in ("message", "detail", "description", "reason"):
-                value = details.get(key)
-                if isinstance(value, str) and value.strip():
-                    reason = value.strip()
-                    break
-            if not reason:
-                reason = json.dumps(details, ensure_ascii=False)
-        elif isinstance(details, str):
-            reason = details.strip()
-    elif isinstance(payload, str) and payload.strip():
-        reason = payload.strip()
-
-    if not reason:
-        reason = str(error).strip() or type(error).__name__
-
-    prefix = f"Provider request failed (HTTP {status})" if status else f"Provider request failed ({type(error).__name__})"
-    return f"{prefix}: {reason}"
+    status = (
+        getattr(error, "status_code", None)
+        or getattr(response, "status_code", None)
+    )
+    if status:
+        return f"Provider request failed (HTTP {status}; {type(error).__name__})."
+    return f"Provider request failed ({type(error).__name__})."
 
 
 class ChatRequest(BaseModel):
