@@ -750,13 +750,9 @@ def chat(request: ChatRequest):
         has_images=bool(images),
         has_document=document is not None,
     )
-    assessment_reasoning_effort = (
-        reasoning_preference
-        if reasoning_preference != "auto"
-        else "low"
-    )
-    if not reasoning_kwargs:
-        assessment_reasoning_effort = None
+    # Intent classification is a bounded internal task. Keep it low-effort
+    # regardless of the user's manual generation preference.
+    assessment_reasoning_effort = "low" if reasoning_kwargs else None
     run_id = str(uuid.uuid4())
     if workflow_run and not activate_workflow_run(
         request.workflow_run_id,
