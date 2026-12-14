@@ -93,6 +93,25 @@ class ReasoningTests(unittest.TestCase):
             "minimal",
         )
 
+    def test_auto_falls_back_only_to_a_catalog_advertised_level(self):
+        from reasoning import register_reasoning_capability
+
+        register_reasoning_capability(
+            "openrouter",
+            "provider/restricted-efforts",
+            ["low", "high"],
+            default_effort="high",
+        )
+        self.assertEqual(
+            resolve_reasoning_effort(
+                "openrouter",
+                "provider/restricted-efforts",
+                "auto",
+                "Hi",
+            ),
+            "high",
+        )
+
     def test_auto_never_silently_uses_max(self):
         self.assertNotEqual(
             choose_auto_reasoning_effort(
