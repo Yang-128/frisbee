@@ -185,8 +185,11 @@ class CapabilityTests(unittest.TestCase):
             by_id["muse-ember-1.0"]["reasoning"]["efforts"],
             ["minimal", "low", "medium", "high", "xhigh", "max"],
         )
-        self.assertIsNone(by_id["muse-wonder-1.0"]["reasoning"])
-        self.assertIsNone(by_id["muse-spark-1.3"]["reasoning"])
+        for model_id in ("muse-wonder-1.0", "muse-spark-1.3"):
+            self.assertEqual(
+                by_id[model_id]["reasoning"]["efforts"],
+                ["minimal", "low", "medium", "high", "xhigh", "max"],
+            )
         self.assertEqual(PROVIDERS["meta"]["default_model"], "muse-ember-1.1")
 
     def test_provider_filter_keeps_dynamic_general_models_and_hides_specialists(self):
