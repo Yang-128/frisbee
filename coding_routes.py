@@ -49,6 +49,11 @@ MAX_RUNS = 5
 GITHUB_CREDENTIAL_EPOCH = 0
 
 
+def hydrogen_free_surface(request):
+    app = getattr(request, "app", None)
+    return bool(getattr(getattr(app, "state", None), "hydrogen_free_surface", False))
+
+
 def local_request(request, *, token=True):
     if (not request.client or request.client.host not in {"127.0.0.1", "::1"}
             or request.url.hostname not in {"localhost", "127.0.0.1", "::1"}):
@@ -77,8 +82,6 @@ class StartFields(BaseModel):
     checkpoint_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     use_github_source: bool = True
     include_workplace_memory: bool = False
-    paid_approved: bool = False
-    paid_budget_usd: float = Field(default=0, ge=0, le=25)
 
 
 class StartApprovalRequest(StartFields):
@@ -274,36 +277,55 @@ def _start_parameters(body):
         "checkpoint_id": body.checkpoint_id,
         "use_github_source": body.use_github_source,
         "include_workplace_memory": body.include_workplace_memory,
-        "paid_approved": body.paid_approved,
-        "paid_budget_usd": body.paid_budget_usd,
     }
 
 
-def _validate_start(body):
+def _validate_start(body, *, allow_hydrogen_free=False):
     models = [item.model_dump() for item in body.models]
     if any(item["provider"] not in SUPPORTED for item in models):
         raise HTTPException(422, "Unsupported coding provider.")
-    from providers import is_paid_coding_only_model
-    hydrogen = [item for item in models if is_paid_coding_only_model(item["model"])]
+    from providers import is_developer_only_model
+    hydrogen = [item for item in models if is_developer_only_model(item["model"])]
     if any(item["provider"] != "gemini" or item["model"] != "gemini-4-hydrogen" for item in hydrogen):
-        raise HTTPException(422, "Gemini 4 Hydrogen is available only through the dedicated Gemini paid coding route.")
-    if hydrogen and (not body.paid_approved or not 0.01 <= body.paid_budget_usd <= 25):
-        raise HTTPException(422, "Gemini 4 Hydrogen requires explicit paid-use approval and a per-run budget between $0.01 and $25.")
+        raise HTTPException(422, "Gemini 4 Hydrogen is restricted to the eligible Gemini Developer Coding Mode surface.")
+    if hydrogen and not allow_hydrogen_free:
+        raise HTTPException(403, "Gemini 4 Hydrogen is available only in the isolated developer Coding Mode service.")
+    if hydrogen and body.include_workplace_memory:
+        raise HTTPException(422, "Workplace memory is disabled for Gemini 4 Hydrogen Free Tier requests.")
     if len({(item["provider"], item["model"]) for item in models}) != len(models):
         raise HTTPException(422, "Choose distinct models.")
+    if hydrogen and len(models) != 1:
+        raise HTTPException(422, "Hydrogen Free Tier runs cannot include fallback models or provider substitution.")
     return models
 
 
 def _start_snapshot(body):
+    from providers import is_developer_only_model
+    hydrogen_selected = any(is_developer_only_model(item.model) for item in body.models)
     source_kind = "github" if body.use_github_source and github_connected() else "local"
+    if hydrogen_selected:
+        from github_coding import repository_is_public
+        from gemini_hydrogen_free import assert_safe_text
+        if source_kind != "github" or not repository_is_public():
+            raise CodingError("Hydrogen Free Tier requires a connected, verified public repository; local or private source is prohibited.")
+        issue = github_fetch_issue(body.issue)
+        assert_safe_text(issue.get("title", ""), label="issue title")
+        assert_safe_text(issue.get("body", "") or "", label="issue description")
     source_reader = remote_source if source_kind == "github" else committed_source
     revision, files = source_reader()
+    if hydrogen_selected:
+        from gemini_hydrogen_free import assert_safe_snapshot
+        files = assert_safe_snapshot(files)
     checkpoint = None
     if body.checkpoint_id:
         checkpoint = CheckpointStore().read(body.checkpoint_id)
         if (checkpoint.get("id") != body.checkpoint_id or checkpoint.get("issue") != body.issue
                 or checkpoint.get("revision") != revision):
             raise CodingError("Checkpoint issue or base commit does not match the approved source snapshot.")
+        if hydrogen_selected:
+            from gemini_hydrogen_free import assert_safe_snapshot, safe_tool_result
+            checkpoint["files"] = assert_safe_snapshot(checkpoint["files"])
+            safe_tool_result(checkpoint["history"])
     state = {
         "source_kind": source_kind, "source_revision": revision,
         "source_version": snapshot_version(files),
@@ -434,7 +456,6 @@ def coding_page(request: Request):
 def run_worker(
     run_id, number, stop, models, checkpoint_id,
     use_github_source=True, include_workplace_memory=False,
-    paid_approved=False, paid_budget_usd=0,
     source_snapshot=None, authorized_checkpoint=None, authorized_checkpoint_version=None,
 ):
     def emit(kind, payload):
@@ -448,7 +469,6 @@ def run_worker(
         result = run_chain(number, stop, emit, selections=models, checkpoint_id=checkpoint_id,
                            use_github_source=use_github_source,
                            include_workplace_memory=include_workplace_memory,
-                           paid_approved=paid_approved, paid_budget_usd=paid_budget_usd,
                            source=(lambda: source_snapshot) if source_snapshot is not None else None,
                            authorized_checkpoint=authorized_checkpoint,
                            authorized_checkpoint_version=authorized_checkpoint_version)
@@ -746,7 +766,7 @@ def github_create_pr(request: Request, body: PullRequestRequest):
 @router.get("/api/coding/catalog")
 def coding_catalog(request: Request):
     local_request(request)
-    return catalog()
+    return catalog(allow_hydrogen_free=hydrogen_free_surface(request))
 
 
 @router.get("/api/coding/checkpoints")
@@ -783,7 +803,7 @@ def authorize_start(request: Request, body: StartApprovalRequest):
     local_request(request)
     if not body.approved:
         raise HTTPException(422, "Explicit source-sharing and coding approval required.")
-    _validate_start(body)
+    _validate_start(body, allow_hydrogen_free=hydrogen_free_surface(request))
     with LOCK:
         try:
             state, source_snapshot, checkpoint = _start_snapshot(body)
@@ -804,7 +824,7 @@ def authorize_start(request: Request, body: StartApprovalRequest):
 @router.post("/api/coding/start")
 def start(request: Request, body: StartRequest):
     local_request(request)
-    models = _validate_start(body)
+    models = _validate_start(body, allow_hydrogen_free=hydrogen_free_surface(request))
     with LOCK:
         parameters_fingerprint = _fingerprint(_start_parameters(body))
         authorization = _authorization_for("coding.start", body.authorization_id, parameters_fingerprint)
@@ -838,7 +858,6 @@ def start(request: Request, body: StartRequest):
             target=run_worker,
             args=(run_id, body.issue, RUNS[run_id]["stop"], models, body.checkpoint_id,
                   body.use_github_source, body.include_workplace_memory,
-                  body.paid_approved, body.paid_budget_usd,
                   data["source_snapshot"], data.get("checkpoint"),
                   data.get("checkpoint_workspace_version")),
             daemon=True,
