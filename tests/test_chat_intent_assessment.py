@@ -731,5 +731,148 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 self.assertEqual(newer["document"], message_b["document"])
                 self.assertEqual(newer["project_key"], "frisbee")
 
+    def test_retry_rejects_deleted_or_mutated_targets_and_cross_scope_newer_messages(self):
+        scenarios = (
+            "deleted",
+            "content-mutated",
+            "project-association-mutated",
+            "images-mutated",
+            "document-mutated",
+            "newer-unassociated-user-message",
+        )
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                database = Path(directory) / "retry-snapshot.sqlite3"
+                with patch.object(storage, "DB_PATH", database):
+                    storage.init_db()
+                    conversation_id = storage.create_conversation()
+                    storage.save_message(
+                        conversation_id, "user", "Older fallback sentinel",
+                        project_key="frisbee",
+                    )
+                    original_images = ["data:image/png;base64,AA=="]
+                    original_document = {
+                        "path": "target.txt", "content": "ORIGINAL_DOCUMENT_SENTINEL",
+                    }
+                    storage.save_message(
+                        conversation_id, "user", "Selected retry target",
+                        images=original_images,
+                        document=original_document,
+                        project_key="frisbee",
+                    )
+                    selected = storage.get_latest_user_message(conversation_id)
+
+                    if scenario == "deleted":
+                        with storage.connect() as db:
+                            db.execute("DELETE FROM messages WHERE id = ?", (selected["id"],))
+                    elif scenario == "content-mutated":
+                        with storage.connect() as db:
+                            db.execute(
+                                "UPDATE messages SET content = ? WHERE id = ?",
+                                ("MUTATED_TARGET_CONTENT_SENTINEL", selected["id"]),
+                            )
+                    elif scenario == "project-association-mutated":
+                        with storage.connect() as db:
+                            db.execute(
+                                "UPDATE messages SET project_key = NULL WHERE id = ?",
+                                (selected["id"],),
+                            )
+                    elif scenario == "images-mutated":
+                        with storage.connect() as db:
+                            db.execute(
+                                "UPDATE messages SET images = ? WHERE id = ?",
+                                ('["MUTATED_IMAGE_SENTINEL"]', selected["id"]),
+                            )
+                    elif scenario == "document-mutated":
+                        with storage.connect() as db:
+                            db.execute(
+                                "UPDATE messages SET document = ? WHERE id = ?",
+                                ('{"path":"mutated.txt","content":"MUTATED_DOCUMENT_SENTINEL"}', selected["id"]),
+                            )
+                    else:
+                        storage.save_message(
+                            conversation_id,
+                            "user",
+                            "Concurrent unassociated user sentinel",
+                            images=["B_IMAGE_SENTINEL"],
+                            document={
+                                "path": "b.txt", "content": "B_DOCUMENT_SENTINEL",
+                            },
+                        )
+
+                    request = chat.ChatRequest(
+                        conversation_id=conversation_id,
+                        message="Selected retry target",
+                        provider="groq",
+                        model="selected-model",
+                        retry_without_saving=True,
+                    )
+                    with (
+                        patch.object(
+                            chat, "get_latest_user_message", return_value=selected,
+                        ),
+                        patch.object(
+                            chat,
+                            "get_conversation_for_retry",
+                            wraps=storage.get_conversation_for_retry,
+                        ),
+                        patch.object(chat, "get_provider_client") as get_provider,
+                    ):
+                        with self.assertRaises(HTTPException) as raised:
+                            chat.chat(request)
+
+                    self.assertEqual(raised.exception.status_code, 409)
+                    get_provider.assert_not_called()
+                    stored = storage.get_conversation(
+                        conversation_id,
+                        include_documents=True,
+                        include_project_metadata=True,
+                    )
+                    stored_by_id = {
+                        message["id"]: message for message in stored["messages"]
+                    }
+                    if scenario == "deleted":
+                        self.assertNotIn(selected["id"], stored_by_id)
+                        self.assertTrue(any(
+                            item["content"] == "Older fallback sentinel"
+                            for item in stored["messages"]
+                        ))
+                    elif scenario == "content-mutated":
+                        self.assertEqual(
+                            stored_by_id[selected["id"]]["content"],
+                            "MUTATED_TARGET_CONTENT_SENTINEL",
+                        )
+                    elif scenario == "project-association-mutated":
+                        self.assertIsNone(
+                            stored_by_id[selected["id"]]["project_key"]
+                        )
+                    elif scenario == "images-mutated":
+                        self.assertEqual(
+                            stored_by_id[selected["id"]]["images"],
+                            ["MUTATED_IMAGE_SENTINEL"],
+                        )
+                    elif scenario == "document-mutated":
+                        self.assertEqual(
+                            stored_by_id[selected["id"]]["document"],
+                            {
+                                "path": "mutated.txt",
+                                "content": "MUTATED_DOCUMENT_SENTINEL",
+                            },
+                        )
+                    else:
+                        newer = stored["messages"][-1]
+                        self.assertEqual(
+                            newer["content"],
+                            "Concurrent unassociated user sentinel",
+                        )
+                        self.assertEqual(newer["images"], ["B_IMAGE_SENTINEL"])
+                        self.assertEqual(
+                            newer["document"]["content"], "B_DOCUMENT_SENTINEL",
+                        )
+                        self.assertIsNone(newer["project_key"])
+
+
+
+
 if __name__ == "__main__":
     unittest.main()

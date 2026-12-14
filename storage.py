@@ -458,17 +458,17 @@ def get_conversation_for_retry(conversation_id, target_message_id, *, project_ke
             rows = db.execute(
                 """SELECT id, role, content, images, document, project_key
                    FROM messages
-                   WHERE conversation_id = ?
+                   WHERE conversation_id = ? AND (SELECT id FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1) = ?
                    ORDER BY id""",
-                (conversation_id,),
+                (conversation_id, conversation_id, target_message_id),
             ).fetchall()
         else:
             rows = db.execute(
                 """SELECT id, role, content, images, document, project_key
                    FROM messages
-                   WHERE conversation_id = ? AND project_key = ?
+                   WHERE conversation_id = ? AND project_key = ? AND (SELECT id FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1) = ?
                    ORDER BY id""",
-                (conversation_id, project_key),
+                (conversation_id, project_key, conversation_id, target_message_id),
             ).fetchall()
 
         latest_user = next(
@@ -533,7 +533,7 @@ def get_project_conversation(conversation_id, project_key, *, include_documents=
 
 
 def list_project_memory_messages(project_key, *, with_metadata=False):
-    """Iterate a finite project-only text projection without materializing full history."""
+    """Return a finite project-only text projection under pre-materialization budgets."""
     if project_key != PROJECT_MEMORY_KEY:
         raise ValueError("Unsupported project scope.")
 
@@ -543,43 +543,62 @@ def list_project_memory_messages(project_key, *, with_metadata=False):
     budget_exhausted = False
 
     with connect() as db:
-        cursor = db.execute(
-            """SELECT conversation_id, role,
-                      CASE WHEN length(content) <= ? THEN content ELSE NULL END AS content,
-                      created_at
+        # Keep metadata, chunk counting and admitted body reads in one snapshot.
+        db.execute("BEGIN")
+        metadata_cursor = db.execute(
+            """SELECT id, conversation_id, role,
+                      length(CAST(content AS BLOB)) AS content_bytes, created_at
                FROM messages
                WHERE project_key = ?
                  AND role IN ('user', 'assistant')
                ORDER BY conversation_id, id
                LIMIT ?""",
-            (
-                PROJECT_MEMORY_MAX_CONTENT_CHARS,
-                project_key,
-                PROJECT_MEMORY_MAX_MESSAGES_SCANNED,
-            ),
+            (project_key, PROJECT_MEMORY_MAX_MESSAGES_SCANNED),
         )
-        for row in cursor:
+        for row in metadata_cursor:
             messages_scanned += 1
-            if row["content"] is None:
-                # An oversized source is rejected whole, not clipped before
-                # sanitization; SQL returns NULL instead of materializing it.
+            remaining_chars = (
+                PROJECT_MEMORY_MAX_CONTENT_CHARS - content_chars_processed
+            )
+            content_bytes = int(row["content_bytes"] or 0)
+            measured_chars = None
+            if content_bytes > remaining_chars:
+                measured_chars = _count_project_memory_utf8_codepoints(
+                    db, row["id"], project_key, content_bytes, remaining_chars
+                )
+                if measured_chars is None:
+                    budget_exhausted = True
+                    break
+
+            # The complete body is selected only after its UTF-8 character
+            # count is proven to fit the remaining aggregate budget.
+            body = db.execute(
+                """SELECT conversation_id, role, content, created_at
+                   FROM messages
+                   WHERE id = ? AND project_key = ?
+                     AND role IN ('user', 'assistant')""",
+                (row["id"], project_key),
+            ).fetchone()
+            if body is None:
                 budget_exhausted = True
                 break
-            content = str(row["content"] or "")
-            next_content_total = content_chars_processed + len(content)
-            if next_content_total > PROJECT_MEMORY_MAX_CONTENT_CHARS:
-                # Do not pass this row to the sanitizer or candidate processor.
+            content = str(body["content"] or "")
+            content_chars = len(content)
+            if (
+                content_chars > remaining_chars
+                or (measured_chars is not None and content_chars != measured_chars)
+            ):
                 budget_exhausted = True
                 break
             messages.append({
-                "conversation_id": row["conversation_id"],
-                "role": row["role"],
+                "conversation_id": body["conversation_id"],
+                "role": body["role"],
                 "content": content,
-                "created_at": row["created_at"],
+                "created_at": body["created_at"],
             })
-            content_chars_processed = next_content_total
+            content_chars_processed += content_chars
 
-        # Check for an additional matching row without materializing its content.
+        # Probe for a 501st matching row using metadata only.
         if (
             not budget_exhausted
             and messages_scanned == PROJECT_MEMORY_MAX_MESSAGES_SCANNED
@@ -1623,3 +1642,38 @@ def get_latest_execution(conversation_id, after_seq=0):
             (conversation_id,),
         ).fetchone()
     return get_execution(run["run_id"], after_seq) if run else None
+
+
+def _count_project_memory_utf8_codepoints(
+    db, message_id, project_key, byte_length, character_budget,
+):
+    """Count UTF-8 code points in bounded BLOB chunks, stopping at the budget."""
+    # A valid UTF-8 code point needs at most four bytes.
+    if byte_length > character_budget * 4:
+        return None
+
+    counted = 0
+    byte_offset = 1
+    while byte_offset <= byte_length:
+        row = db.execute(
+            """SELECT substr(CAST(content AS BLOB), ?, ?) AS chunk
+               FROM messages
+               WHERE id = ? AND project_key = ?
+                 AND role IN ('user', 'assistant')""",
+            (byte_offset, 8192, message_id, project_key),
+        ).fetchone()
+        if row is None:
+            return None
+        chunk = row["chunk"]
+        if not isinstance(chunk, bytes) or not chunk:
+            return None
+        for octet in chunk:
+            # UTF-8 continuation bytes have the high-bit pattern 10xxxxxx.
+            if (octet & 0xC0) != 0x80:
+                counted += 1
+                if counted > character_budget:
+                    return None
+        byte_offset += len(chunk)
+
+    return counted if byte_offset - 1 == byte_length else None
+

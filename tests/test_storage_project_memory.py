@@ -360,5 +360,171 @@ class StorageProjectMemoryTests(unittest.TestCase):
             storage.save_message("unused", "user", "content", project_key="other-project")
 
 
+    def test_embedded_nul_oversized_messages_are_rejected_before_full_body_materialization(self):
+        cases = (
+            ("at-start", "\0" + "X" * 250_001),
+            ("in-middle", "prefix\0" + "X" * 250_001),
+            ("at-end", "X" * 250_001 + "\0"),
+        )
+        for label, content in cases:
+            with self.subTest(position=label), tempfile.TemporaryDirectory() as directory:
+                database = Path(directory) / "nul-content.sqlite3"
+                with patch.object(storage, "DB_PATH", database):
+                    storage.init_db()
+                    conversation_id = storage.create_conversation()
+                    storage.save_message(
+                        conversation_id, "user", content, project_key="frisbee",
+                    )
+                    with storage.connect() as db:
+                        sqlite_length = db.execute(
+                            "SELECT length(content) FROM messages WHERE conversation_id = ?",
+                            (conversation_id,),
+                        ).fetchone()[0]
+
+                    statements = []
+                    original_connect = storage.connect
+                    with patch.object(
+                        storage,
+                        "connect",
+                        side_effect=lambda: _TrackingConnection(original_connect(), statements),
+                    ):
+                        retrieval = storage.list_project_memory_messages(
+                            "frisbee", with_metadata=True,
+                        )
+
+                self.assertLess(sqlite_length, len(content))
+                self.assertEqual(retrieval["messages"], [])
+                self.assertEqual(retrieval["messages_scanned"], 1)
+                self.assertEqual(retrieval["content_chars_processed"], 0)
+                self.assertTrue(retrieval["budget_exhausted"])
+                complete_body_queries = [
+                    query for query in statements
+                    if query.startswith(
+                        "SELECT conversation_id, role, content, created_at FROM messages"
+                    )
+                ]
+                self.assertEqual(complete_body_queries, [])
+
+    def test_aggregate_budget_rejects_next_body_before_selecting_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "aggregate-budget.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                with storage.connect() as db:
+                    db.executemany(
+                        """INSERT INTO messages
+                           (conversation_id, role, content, created_at, project_key)
+                           VALUES (?, 'user', ?, ?, 'frisbee')""",
+                        [
+                            (conversation_id, "A" * 40, "2026-12-14T00:00:01Z"),
+                            (conversation_id, "B" * 40, "2026-12-14T00:00:02Z"),
+                            (conversation_id, "C" * 40, "2026-12-14T00:00:03Z"),
+                            (conversation_id, "REJECTED123", "2026-12-14T00:00:04Z"),
+                        ],
+                    )
+
+                statements = []
+                original_connect = storage.connect
+                with (
+                    patch.object(storage, "PROJECT_MEMORY_MAX_CONTENT_CHARS", 125),
+                    patch.object(
+                        storage,
+                        "connect",
+                        side_effect=lambda: _TrackingConnection(original_connect(), statements),
+                    ),
+                ):
+                    retrieval = storage.list_project_memory_messages(
+                        "frisbee", with_metadata=True,
+                    )
+
+        self.assertEqual(len(retrieval["messages"]), 3)
+        self.assertEqual(retrieval["messages_scanned"], 4)
+        self.assertEqual(retrieval["content_chars_processed"], 120)
+        self.assertTrue(retrieval["budget_exhausted"])
+        self.assertNotIn("REJECTED123", str(retrieval))
+        complete_body_queries = [
+            query for query in statements
+            if query.startswith(
+                "SELECT conversation_id, role, content, created_at FROM messages"
+            )
+        ]
+        self.assertEqual(len(complete_body_queries), 3)
+
+    def test_exact_250000_character_unicode_message_is_accepted(self):
+        content = ("a" * 249_999) + "🙂"
+        self.assertEqual(len(content), 250_000)
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "unicode-boundary.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", content, project_key="frisbee",
+                )
+                retrieval = storage.list_project_memory_messages(
+                    "frisbee", with_metadata=True,
+                )
+
+        self.assertEqual(len(retrieval["messages"]), 1)
+        self.assertEqual(retrieval["messages"][0]["content"], content)
+        self.assertEqual(retrieval["messages_scanned"], 1)
+        self.assertEqual(retrieval["content_chars_processed"], 250_000)
+        self.assertFalse(retrieval["budget_exhausted"])
+
+    def test_500_matching_row_boundary_reports_additional_history(self):
+        for has_additional_row in (False, True):
+            with self.subTest(has_additional_row=has_additional_row), tempfile.TemporaryDirectory() as directory:
+                database = Path(directory) / "row-boundary.sqlite3"
+                with patch.object(storage, "DB_PATH", database):
+                    storage.init_db()
+                    conversation_id = storage.create_conversation()
+                    row_count = 501 if has_additional_row else 500
+                    with storage.connect() as db:
+                        db.executemany(
+                            """INSERT INTO messages
+                               (conversation_id, role, content, created_at, project_key)
+                               VALUES (?, ?, 'x', ?, 'frisbee')""",
+                            [
+                                (
+                                    conversation_id,
+                                    "user" if index % 2 == 0 else "assistant",
+                                    f"2026-12-14T00:{index // 60:02d}:{index % 60:02d}Z",
+                                )
+                                for index in range(row_count)
+                            ],
+                        )
+                    retrieval = storage.list_project_memory_messages(
+                        "frisbee", with_metadata=True,
+                    )
+
+                self.assertEqual(len(retrieval["messages"]), 500)
+                self.assertEqual(retrieval["messages_scanned"], 500)
+                self.assertEqual(retrieval["content_chars_processed"], 500)
+                self.assertEqual(retrieval["budget_exhausted"], has_additional_row)
+
+
+class _TrackingConnection:
+    def __init__(self, connection, statements):
+        self.connection = connection
+        self.statements = statements
+
+    def __enter__(self):
+        self.connection.__enter__()
+        return self
+
+    def __exit__(self, *args):
+        return self.connection.__exit__(*args)
+
+    def execute(self, sql, parameters=()):
+        self.statements.append(" ".join(sql.split()))
+        return self.connection.execute(sql, parameters)
+
+    def __getattr__(self, name):
+        return getattr(self.connection, name)
+
+
+
+
 if __name__ == "__main__":
     unittest.main()

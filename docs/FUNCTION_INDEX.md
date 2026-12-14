@@ -642,37 +642,37 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 440 | function | `get_conversation_for_retry` |
 | 496 | function | `get_project_conversation` |
 | 535 | function | `list_project_memory_messages` |
-| 607 | function | `save_message` |
-| 655 | function | `parse_reset_seconds` |
-| 675 | function | `record_usage` |
-| 738 | function | `record_provider_request` |
-| 801 | function | `get_daily_usage` |
-| 1041 | function | `record_turn_usage` |
-| 1058 | function | `get_turn_usage` |
-| 1107 | function | `get_tool_settings` |
-| 1116 | function | `set_tools_enabled` |
-| 1129 | function | `set_tool_enabled` |
-| 1133 | function | `get_user_preferences` |
-| 1144 | function | `set_user_preferences` |
-| 1162 | function | `list_workflows` |
-| 1185 | function | `get_workflow` |
-| 1208 | function | `save_workflow` |
-| 1251 | function | `replace_workflows` |
-| 1280 | function | `delete_workflow` |
-| 1303 | function | `create_workflow_run` |
-| 1332 | function | `update_workflow_run` |
-| 1343 | function | `activate_workflow_run` |
-| 1362 | function | `finish_workflow_run_for_execution` |
-| 1382 | function | `list_workflow_runs` |
-| 1396 | function | `list_recent_workflow_runs` |
-| 1414 | function | `save_workflow_run_step` |
-| 1452 | function | `get_workflow_run` |
-| 1492 | function | `start_execution` |
-| 1505 | function | `append_execution_event` |
-| 1548 | function | `resolve_execution_approval` |
-| 1593 | function | `get_execution` |
-| 1617 | function | `get_latest_execution` |
-
+| 626 | function | `save_message` |
+| 674 | function | `parse_reset_seconds` |
+| 694 | function | `record_usage` |
+| 757 | function | `record_provider_request` |
+| 820 | function | `get_daily_usage` |
+| 1060 | function | `record_turn_usage` |
+| 1077 | function | `get_turn_usage` |
+| 1126 | function | `get_tool_settings` |
+| 1135 | function | `set_tools_enabled` |
+| 1148 | function | `set_tool_enabled` |
+| 1152 | function | `get_user_preferences` |
+| 1163 | function | `set_user_preferences` |
+| 1181 | function | `list_workflows` |
+| 1204 | function | `get_workflow` |
+| 1227 | function | `save_workflow` |
+| 1270 | function | `replace_workflows` |
+| 1299 | function | `delete_workflow` |
+| 1322 | function | `create_workflow_run` |
+| 1351 | function | `update_workflow_run` |
+| 1362 | function | `activate_workflow_run` |
+| 1381 | function | `finish_workflow_run_for_execution` |
+| 1401 | function | `list_workflow_runs` |
+| 1415 | function | `list_recent_workflow_runs` |
+| 1433 | function | `save_workflow_run_step` |
+| 1471 | function | `get_workflow_run` |
+| 1511 | function | `start_execution` |
+| 1524 | function | `append_execution_event` |
+| 1567 | function | `resolve_execution_approval` |
+| 1612 | function | `get_execution` |
+| 1636 | function | `get_latest_execution` |
+| 1647 | function | `_count_project_memory_utf8_codepoints` |
 ### `task_approval.py`
 
 | Line | Kind | Symbol |
@@ -810,7 +810,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 556 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_replaces_provider_text_and_attachments` |
 | 629 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_without_attachments_drops_persisted_attachments` |
 | 673 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_concurrent_newer_project_message_before_provider_call` |
-
+| 734 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_deleted_or_mutated_targets_and_cross_scope_newer_messages` |
 ### `tests/test_coding_agent.py`
 
 | Line | Kind | Symbol |
@@ -1208,7 +1208,16 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 328 | function | `StorageProjectMemoryTests.test_project_memory_rejects_single_oversized_message_without_clipping` |
 | 348 | function | `StorageProjectMemoryTests.test_legacy_project_key_is_rejected_for_new_scope_operations` |
 | 358 | function | `StorageProjectMemoryTests.test_unknown_project_association_is_rejected` |
-
+| 363 | function | `StorageProjectMemoryTests.test_embedded_nul_oversized_messages_are_rejected_before_full_body_materialization` |
+| 408 | function | `StorageProjectMemoryTests.test_aggregate_budget_rejects_next_body_before_selecting_it` |
+| 454 | function | `StorageProjectMemoryTests.test_exact_250000_character_unicode_message_is_accepted` |
+| 475 | function | `StorageProjectMemoryTests.test_500_matching_row_boundary_reports_additional_history` |
+| 507 | class | `_TrackingConnection` |
+| 508 | function | `_TrackingConnection.__init__` |
+| 512 | function | `_TrackingConnection.__enter__` |
+| 516 | function | `_TrackingConnection.__exit__` |
+| 519 | function | `_TrackingConnection.execute` |
+| 523 | function | `_TrackingConnection.__getattr__` |
 ### `tests/test_terminal_runner.py`
 
 | Line | Kind | Symbol |
