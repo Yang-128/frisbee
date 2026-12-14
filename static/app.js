@@ -287,15 +287,17 @@ async function saveModelReasoningPreference(choice) {
   await loadModelReasoningPreferences();
   const key = currentReasoningPreferenceKey();
   if (!key) return;
-  const next = {...modelReasoningPreferences};
-  if (choice === "auto") delete next[key];
-  else next[key] = choice;
-
   const currentPreferences = await fetch("/api/preferences", {cache: "no-store"});
   const currentData = await currentPreferences.json();
   if (!currentPreferences.ok) {
     throw new Error(currentData.detail || "Could not reload preferences.");
   }
+  const next = {
+    ...(currentData.preferences.reasoning_effort_by_model || {}),
+  };
+  if (choice === "auto") delete next[key];
+  else next[key] = choice;
+
   const payload = {
     version: 2,
     preferences: {
