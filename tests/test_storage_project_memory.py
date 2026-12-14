@@ -18,10 +18,10 @@ class StorageProjectMemoryTests(unittest.TestCase):
                     conversation_id,
                     "user",
                     "Project-scoped content",
-                    project_key="my-ai-agent",
+                    project_key="frisbee",
                 )
                 stored = storage.get_conversation(conversation_id, include_project_metadata=True)
-        self.assertEqual(stored["messages"][0]["project_key"], "my-ai-agent")
+        self.assertEqual(stored["messages"][0]["project_key"], "frisbee")
 
     def test_unassociated_message_defaults_to_no_project(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -91,7 +91,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
                 conversation_id = storage.create_conversation()
                 storage.save_message(
                     conversation_id, "user", "Scoped content",
-                    project_key="my-ai-agent",
+                    project_key="frisbee",
                 )
                 ordinary = storage.get_conversation(conversation_id)
                 internal = storage.get_conversation(
@@ -100,7 +100,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
                 ids_only = storage.list_conversations(include_metadata=False)
         self.assertNotIn("project_key", ordinary["messages"][0])
         self.assertNotIn("created_at", ordinary["messages"][0])
-        self.assertEqual(internal["messages"][0]["project_key"], "my-ai-agent")
+        self.assertEqual(internal["messages"][0]["project_key"], "frisbee")
         self.assertIn("created_at", internal["messages"][0])
         self.assertNotIn("title", internal)
         self.assertNotIn("updated_at", internal)
@@ -121,10 +121,10 @@ class StorageProjectMemoryTests(unittest.TestCase):
                     conversation_id, "user", "Project-associated prompt",
                     images=["PROJECT_IMAGE_SENTINEL"],
                     document={"path": "project.txt", "content": "PROJECT_DOCUMENT_SENTINEL"},
-                    project_key="my-ai-agent",
+                    project_key="frisbee",
                 )
                 scoped = storage.get_project_conversation(
-                    conversation_id, "my-ai-agent", include_documents=True
+                    conversation_id, "frisbee", include_documents=True
                 )
         self.assertEqual(len(scoped["messages"]), 1)
         self.assertEqual(scoped["messages"][0]["content"], "Project-associated prompt")
@@ -149,9 +149,9 @@ class StorageProjectMemoryTests(unittest.TestCase):
                     conversation_id, "user", "PROJECT_MEMORY_MATCH_SENTINEL",
                     images=["PROJECT_IMAGE_DATA_URL"],
                     document={"path": "project.txt", "content": "PROJECT_DOCUMENT_SENTINEL"},
-                    project_key="my-ai-agent",
+                    project_key="frisbee",
                 )
-                rows = storage.list_project_memory_messages("my-ai-agent")
+                rows = storage.list_project_memory_messages("frisbee")
                 with storage.connect() as db:
                     index_names = {
                         row["name"] for row in db.execute("PRAGMA index_list(messages)")
@@ -180,7 +180,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
                 storage.save_message(
                     conversation_id, "user",
                     "PROJECT_DEPLOYMENT_MATCH_SENTINEL",
-                    project_key="my-ai-agent",
+                    project_key="frisbee",
                 )
                 results = workplace_memory.search_project_memory("deployment")
         self.assertEqual(len(results["results"]), 1)
@@ -202,13 +202,77 @@ class StorageProjectMemoryTests(unittest.TestCase):
                 images = ["LATEST_IMAGE"]
                 storage.save_message(
                     conversation_id, "user", "Latest user message",
-                    images=images, document=document, project_key="my-ai-agent",
+                    images=images, document=document, project_key="frisbee",
                 )
                 latest = storage.get_latest_user_message(conversation_id)
         self.assertEqual(latest["content"], "Latest user message")
         self.assertEqual(latest["images"], images)
         self.assertEqual(latest["document"], document)
-        self.assertEqual(latest["project_key"], "my-ai-agent")
+        self.assertEqual(latest["project_key"], "frisbee")
+
+    def test_legacy_project_key_migrates_to_frisbee_without_losing_message_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "memory.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                images = ["data:image/png;base64,AA=="]
+                document = {"path": "project.txt", "content": "Preserve this document"}
+                storage.save_message(
+                    conversation_id, "user", "Legacy associated message",
+                    images=images, document=document,
+                    project_key="frisbee",
+                )
+                storage.save_message(
+                    conversation_id, "user", "Unassociated personal message",
+                )
+                with storage.connect() as db:
+                    db.execute(
+                        "UPDATE messages SET project_key = ? "
+                        "WHERE conversation_id = ? AND content = ?",
+                        ("my-ai-agent", conversation_id, "Legacy associated message"),
+                    )
+
+                # Run twice to prove the migration is idempotent.
+                storage.init_db()
+                storage.init_db()
+
+                stored = storage.get_conversation(
+                    conversation_id,
+                    include_documents=True,
+                    include_project_metadata=True,
+                )
+                scoped = storage.get_project_conversation(
+                    conversation_id, "frisbee", include_documents=True,
+                )
+                memory_rows = storage.list_project_memory_messages("frisbee")
+
+        associated, unassociated = stored["messages"]
+        self.assertEqual(associated["project_key"], "frisbee")
+        self.assertEqual(associated["content"], "Legacy associated message")
+        self.assertEqual(associated["images"], images)
+        self.assertEqual(associated["document"], document)
+        self.assertIsNone(unassociated["project_key"])
+        self.assertEqual(len(scoped["messages"]), 1)
+        self.assertEqual(scoped["messages"][0]["content"], "Legacy associated message")
+        self.assertEqual(scoped["messages"][0]["images"], images)
+        self.assertEqual(scoped["messages"][0]["document"], document)
+        self.assertEqual(len(memory_rows), 1)
+        self.assertEqual(memory_rows[0]["content"], "Legacy associated message")
+        self.assertEqual(
+            set(memory_rows[0]),
+            {"conversation_id", "role", "content", "created_at"},
+        )
+
+    def test_legacy_project_key_is_rejected_for_new_scope_operations(self):
+        with self.assertRaisesRegex(ValueError, "Unsupported message project association"):
+            storage.save_message(
+                "unused", "user", "content", project_key="my-ai-agent",
+            )
+        with self.assertRaisesRegex(ValueError, "Unsupported project scope"):
+            storage.get_project_conversation("unused", "my-ai-agent")
+        with self.assertRaisesRegex(ValueError, "Unsupported project scope"):
+            storage.list_project_memory_messages("my-ai-agent")
 
     def test_unknown_project_association_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "Unsupported message project association"):

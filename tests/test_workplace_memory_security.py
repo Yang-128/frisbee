@@ -113,7 +113,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n" + header + "\n"
                             "    " + secret + "\n"
@@ -213,7 +213,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture notes\n" + header + "\n"
                             "  " + secret + "\n"
@@ -240,7 +240,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": "my-ai-agent deployment architecture " + long_pem +
                            " release deployment architecture details",
             }],
@@ -294,7 +294,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": "Checkpoint recovery must preserve the run identifier.",
             }],
         }
@@ -343,7 +343,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "Deployment architecture details\n"
                     + r'"api_\u006bey": |' + "\n"
@@ -571,7 +571,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -603,7 +603,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "Deployment architecture details\n"
                     "settings:\n"
@@ -773,7 +773,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -998,7 +998,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -1048,7 +1048,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "Deployment architecture details\n"
                     "? api_key\n"
@@ -1200,7 +1200,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -1297,7 +1297,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -1395,7 +1395,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -1475,7 +1475,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -1593,7 +1593,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -1675,7 +1675,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -1806,7 +1806,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -1892,7 +1892,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-07",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": (
                             "Deployment architecture details\n"
                             + yaml_source
@@ -1942,7 +1942,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "deployment: architecture\n"
                     "api_key: [\n"
@@ -1989,7 +1989,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "deployment: architecture\n"
                     "api_key: [\n"
@@ -2056,7 +2056,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "deployment: architecture\n"
                     f"openai_api_key: {secrets[0]}\n"
@@ -2127,7 +2127,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                 "updated_at": "2026-12-07",
                 "messages": [{
                     "role": "user",
-                    "project_key": "my-ai-agent",
+                    "project_key": "frisbee",
                     "content": (
                         "deployment: architecture\n"
                         "api_key: " + closer + "\n"
@@ -2166,7 +2166,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "deployment: architecture\n"
                     '? "openai_' + chr(92) + "\n"
@@ -2208,7 +2208,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "deployment: architecture\n"
                     "credential_key: &k api_key\n"
@@ -2301,7 +2301,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "deployment: architecture\n"
                     "source_value: &credential " + secret + "\n"
@@ -2351,7 +2351,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "deployment: architecture\n"
                     "source_value: &credential " + secret + "\n"
@@ -2413,7 +2413,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "updated_at": "2026-12-07",
             "messages": [{
                 "role": "user",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "content": (
                     "deployment: architecture\n"
                     "source_value: &credential " + secret + "\n"
@@ -2675,7 +2675,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                 "updated_at": "2026-12-07",
                 "messages": [{
                     "role": "user",
-                    "project_key": "my-ai-agent",
+                    "project_key": "frisbee",
                     "content": fixture[1],
                 }],
             }
@@ -2925,7 +2925,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     "updated_at": "2026-12-08",
                     "messages": [{
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": "deployment: architecture\n" + content
                         + "\nDeployment architecture retrieval context.",
                     }],
@@ -2963,7 +2963,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     },
                     {
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": "My AI Agent deployment architecture PROJECT_OLDER_MATCH_SENTINEL",
                         "created_at": "2026-12-01T12:00:00+00:00",
                     },
@@ -2980,7 +2980,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     },
                     {
                         "role": "user",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "content": "My AI Agent deployment architecture PROJECT_NEWER_MATCH_SENTINEL",
                         "created_at": "2026-12-05T12:00:00+00:00",
                     },

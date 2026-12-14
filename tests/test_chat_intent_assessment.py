@@ -80,7 +80,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                     "messages": [{
                         "role": "user",
                         "content": "Please review this document.",
-                        "project_key": "my-ai-agent",
+                        "project_key": "frisbee",
                         "images": [],
                         "document": persisted_document,
                     }],
@@ -110,7 +110,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 self.assertIn("document attachment must match", raised.exception.detail)
                 get_latest.assert_called_once_with("conversation-1")
                 get.assert_called_once_with(
-                    "conversation-1", "my-ai-agent", include_documents=True
+                    "conversation-1", "frisbee", include_documents=True
                 )
                 get_client.assert_not_called()
 
@@ -120,7 +120,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             "messages": [{
                 "role": "user",
                 "content": "Describe this image.",
-                "project_key": "my-ai-agent",
+                "project_key": "frisbee",
                 "images": ["persisted-image-data"],
                 "document": None,
             }],
@@ -324,7 +324,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         original_message = {
             "role": "user",
             "content": "Review these project materials.",
-            "project_key": "my-ai-agent",
+            "project_key": "frisbee",
             "images": images,
             "document": document,
         }
@@ -374,7 +374,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertEqual(response.media_type, "text/plain")
         get_latest.assert_called_once_with("conversation-1")
         get_project.assert_called_once_with(
-            "conversation-1", "my-ai-agent", include_documents=True
+            "conversation-1", "frisbee", include_documents=True
         )
         get_conversation.assert_not_called()
         execution_user_message = build_messages.call_args.args[0]["messages"][0]
@@ -441,7 +441,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             message="What did we discuss in our previous conversation about deployment?",
             provider="groq",
             model="selected-model",
-            project_key="my-ai-agent",
+            project_key="frisbee",
         )
         patches = self._streaming_chat_patches(fake_client, forbidden_tools)
 
@@ -464,11 +464,11 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 )
                 storage.save_message(
                     conversation_id, "user", "PROJECT_ONLY_CONTEXT_SENTINEL",
-                    project_key="my-ai-agent",
+                    project_key="frisbee",
                 )
                 storage.save_message(
                     conversation_id, "assistant", "PROJECT_ASSISTANT_CONTEXT_SENTINEL",
-                    project_key="my-ai-agent",
+                    project_key="frisbee",
                 )
 
                 with ExitStack() as stack:
@@ -531,7 +531,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                     self.assertNotIn("PERSONAL_PRIVATE_SENTINEL", history_text)
                     self.assertNotIn("PERSONAL_ASSISTANT_RESPONSE_SENTINEL", history_text)
                 self.assertEqual(save.call_count, 2)
-                self.assertEqual(save.call_args.kwargs["project_key"], "my-ai-agent")
+                self.assertEqual(save.call_args.kwargs["project_key"], "frisbee")
 
                 self.assertEqual(
                     search_project_memory("PERSONAL_PRIVATE_SENTINEL")["results"],
@@ -556,7 +556,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         latest_user = {
             "role": "user",
             "content": "Original persisted request",
-            "project_key": "my-ai-agent",
+            "project_key": "frisbee",
             "images": [old_image],
             "document": old_document,
         }
@@ -618,7 +618,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         fake_client = self._fake_streaming_client(captured)
         latest_user = {
             "role": "user", "content": "Original persisted request",
-            "project_key": "my-ai-agent",
+            "project_key": "frisbee",
             "images": ["OLD_IMAGE_PRIVATE_SENTINEL"],
             "document": {"path": "old.txt", "content": "OLD_DOCUMENT_PRIVATE_SENTINEL"},
         }
