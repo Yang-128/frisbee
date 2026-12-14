@@ -179,6 +179,18 @@ def resolve_reasoning_effort(
     return allowed[0]
 
 
+def intent_assessment_reasoning_effort(provider: str, model: str) -> str | None:
+    """Choose the lowest verified effort for bounded internal classification."""
+    capabilities = reasoning_capabilities(provider, model)
+    if not capabilities:
+        return None
+    allowed = capabilities["efforts"]
+    for effort in ("low", "minimal", "none", "medium", "high", "xhigh", "max"):
+        if effort in allowed:
+            return effort
+    return allowed[0] if allowed else None
+
+
 def reasoning_request_kwargs(
     provider: str,
     model: str,
