@@ -313,9 +313,19 @@ def get_provider_client(provider_name):
         )
 
     if provider_name in EXTERNAL_CONNECTIONS:
-        return OpenAI(api_key=api_key, base_url=config["base_url"],
-                      http_client=httpx.Client(follow_redirects=False), timeout=45.0)
-    return OpenAI(api_key=api_key, base_url=config["base_url"])
+        return OpenAI(
+            api_key=api_key,
+            base_url=config["base_url"],
+            http_client=httpx.Client(follow_redirects=False),
+            timeout=60.0,
+            max_retries=0,
+        )
+    return OpenAI(
+        api_key=api_key,
+        base_url=config["base_url"],
+        timeout=60.0,
+        max_retries=0,
+    )
 
 
 def get_provider_model(provider_name):
