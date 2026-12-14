@@ -1,3 +1,8 @@
+## 2026-12-14 — Validate storage-class snapshot race for workplace-memory reads (PR #169)
+
+- Added a WAL-mode concurrent-writer regression. After the reader fetches the metadata row and establishes its SQLite read snapshot, a separate connection changes the persisted content from TEXT to a 300,000-byte continuation-only BLOB. The reader continues to see the original TEXT snapshot, and the body query retains its `typeof(content) = 'text'` predicate. The test verifies the committed database row is now BLOB while the admitted reader result contains only the original snapshot value.
+- Final implementation/test/index SHA: `df23850f999617c2293aa6d9cda3f463244d3c90`. GitHub Actions push run [#49259206125](https://github.com/Yang-128/frisbee/actions/runs/49259206125) and pull-request run [#49259218004](https://github.com/Yang-128/frisbee/actions/runs/49259218004) both passed. The storage regression suite passed **29 tests**; other focused suites passed: workplace-memory security **111**, chat retry **14**, coding-chain **11**, and workplace memory **3**. The complete repository check passed **420 tests, OK**, with Python compilation and JavaScript syntax validation. Both generated-index passes and the PR-wide whitespace check passed.
+
 ## 2026-12-14 — Enforce message TEXT storage class and strict UTF-8 before memory materialization (PR #169)
 
 - Follow-up root cause: SQLite TEXT affinity does not prevent BLOB values, and counting non-continuation bytes does not validate UTF-8. A BLOB made entirely of continuation bytes could therefore be counted as zero code points and pass into the complete-body query before a later Python type/length check.
