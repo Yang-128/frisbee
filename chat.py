@@ -2308,7 +2308,16 @@ def chat(request: ChatRequest):
                     error=None,
                 )
             if not pending_approval:
-                if execution_had_tool_calls and not execution_had_tool_failures:
+                if execution_had_tool_calls and execution_had_tool_failures:
+                    progress(
+                        "run_failed",
+                        "failed",
+                        detail=(
+                            "One or more task operations failed. The response "
+                            "may be partial; continue to resume the original task."
+                        ),
+                    )
+                elif execution_had_tool_calls:
                     progress(
                         "run_completed",
                         "completed",
