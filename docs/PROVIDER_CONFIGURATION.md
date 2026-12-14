@@ -29,10 +29,11 @@ environment (`MODEL_API_KEY` is the official Meta quickstart name;
 through Provider Manager. The model catalog is queried from the authenticated provider;
 the default model is `muse-ember-1.1`.
 
-Muse Ember 1.1 and 1.0 expose the documented reasoning-effort controls.
-The application offers those controls only when the selected provider
-and model have a verified capability declaration. Other Muse-family
-models are not assumed to accept the same parameters.
+Muse Ember 1.1 and 1.0, Muse Wonder 1.0, and Muse Spark 1.3 expose
+the documented reasoning-effort controls. The application offers those
+controls only for these exact Meta model IDs or when another provider's
+live catalog explicitly advertises the supported values. Other model
+names and aliases are not assumed to accept the same parameters.
 
 ## Reasoning effort
 
@@ -49,7 +50,7 @@ reasoning capability.
   Model names and display labels alone are never treated as proof of
   provider compatibility.
 
-For Muse Ember 1.1/1.0, the documented manual levels are
+For these Meta reasoning models, the documented manual levels are
 `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`.
 The API does not accept `none` for these models. Auto uses minimal
 for greetings, low for simple requests, medium for ordinary work,
