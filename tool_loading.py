@@ -98,21 +98,21 @@ GENERAL_START = re.compile(
 
 GREETING_ONLY = re.compile(
     r"^(?:hi|hello|hey|hiya|good morning|good afternoon|good evening|"
-    r"thanks|thank you|how are you)[!?.\\s]*$",
+    r"thanks|thank you|how are you)[!?.\s]*$",
     re.I,
 )
 
 GENERAL_QUESTION = re.compile(
     r"^(?:what is|what are|who is|who are|why is|why are|why does|"
     r"how does|how do|where is|when did|define|explain briefly|"
-    r"tell me about)\\b",
+    r"tell me about)\b",
     re.I,
 )
 
 CONTEXTUAL_CONTINUATION = re.compile(
     r"^(?:complete it|finish it|continue|go ahead|do it|please do|"
     r"proceed|yes|sure|that works|carry on|keep going|finish this|"
-    r"continue with it)[.!?\\s]*$",
+    r"continue with it)[.!?\s]*$",
     re.I,
 )
 
