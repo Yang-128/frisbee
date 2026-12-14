@@ -16,6 +16,8 @@ REASONING_EFFORTS = (
     "max",
 )
 AUTO_REASONING = "auto"
+ALL_REASONING_EFFORTS = ("none", *REASONING_EFFORTS)
+_DYNAMIC_MODEL_CAPABILITIES = {}
 
 # This table is intentionally exact: display names and gateway model aliases do
 # not establish that a provider accepts Meta's reasoning_effort parameter.
@@ -27,10 +29,44 @@ MODEL_REASONING_CAPABILITIES = {
 }
 
 
+def register_reasoning_capability(
+    provider: str,
+    model: str,
+    supported_efforts,
+    *,
+    default_effort: str | None = None,
+    mandatory: bool = False,
+) -> None:
+    """Cache live catalog capabilities for a provider/model pair."""
+    if provider != "openrouter" or not isinstance(model, str) or not model:
+        return
+    if not isinstance(supported_efforts, list):
+        return
+    efforts = tuple(
+        effort for effort in ALL_REASONING_EFFORTS
+        if effort in supported_efforts
+    )
+    if not efforts:
+        return
+    if mandatory:
+        efforts = tuple(effort for effort in efforts if effort != "none")
+    _DYNAMIC_MODEL_CAPABILITIES[(provider, model)] = {
+        "parameter": "reasoning_effort",
+        "mode": "manual_or_auto",
+        "efforts": list(efforts),
+        "default": default_effort if default_effort in efforts else "medium",
+        "auto_default": "medium",
+        "mandatory": bool(mandatory),
+    }
+
+
 def reasoning_capabilities(provider: str, model: str) -> dict | None:
-    """Return the verified manual reasoning options for this exact route."""
+    """Return verified manual reasoning options for this exact route."""
     if not isinstance(provider, str) or not isinstance(model, str):
         return None
+    dynamic = _DYNAMIC_MODEL_CAPABILITIES.get((provider, model))
+    if dynamic:
+        return dict(dynamic)
     efforts = MODEL_REASONING_CAPABILITIES.get((provider, model))
     if not efforts:
         return None
@@ -40,6 +76,7 @@ def reasoning_capabilities(provider: str, model: str) -> dict | None:
         "efforts": list(efforts),
         "default": "max" if model.startswith(("muse-ember", "muse-wonder")) else "high",
         "auto_default": "medium",
+        "mandatory": True,
     }
 
 
@@ -121,6 +158,8 @@ def resolve_reasoning_effort(
         has_images=has_images,
         has_document=has_document,
     )
+    if selected == "minimal" and "none" in allowed and not capabilities.get("mandatory"):
+        return "none"
     return selected if selected in allowed else capabilities["auto_default"]
 
 
