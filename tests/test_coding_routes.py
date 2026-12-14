@@ -363,8 +363,9 @@ class CodingRouteTests(unittest.TestCase):
         first, worker = self.start_action(body)
         run_id = first["run_id"]
         RUNS[run_id]["status"] = "review"
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(hydrogen_free_surface=True)))
         with patch("coding_routes.local_request"):
-            second = start(SimpleNamespace(), body)
+            second = start(request, body)
         self.assertEqual(second, first)
         worker.assert_called_once()
         self.assertEqual(len([item for item in AUTHORIZATIONS.values()
