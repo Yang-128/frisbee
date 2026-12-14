@@ -44,7 +44,7 @@ from workflows import (
     validate_workflow_inputs,
     workflow_apps,
 )
-from providers import get_provider_client, get_provider_model, is_paid_coding_only_model
+from providers import get_provider_client, get_provider_model, is_developer_only_model
 from intent_assessment import assess_intent, assess_intent_with_model
 from school_timetable import weekly_school_actions
 from calendar_approval import create_pending_calendar_actions
@@ -557,10 +557,10 @@ def decide_extensions(request: ExtensionDecisionRequest):
 
     try:
         model = request.model or get_provider_model(request.provider)
-        if is_paid_coding_only_model(model):
+        if is_developer_only_model(model):
             raise HTTPException(
                 status_code=403,
-                detail="This paid model is available only through the explicitly approved, budgeted coding workflow.",
+                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
             )
         available = get_all_tool_definitions()
         conversation = (
@@ -686,10 +686,10 @@ def chat(request: ChatRequest):
 
     try:
         selected_model = request.model or get_provider_model(request.provider)
-        if is_paid_coding_only_model(selected_model):
+        if is_developer_only_model(selected_model):
             raise HTTPException(
                 status_code=403,
-                detail="This paid model is available only through the explicitly approved, budgeted coding workflow.",
+                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
             )
     except HTTPException:
         raise
