@@ -20,6 +20,7 @@ def stream_chat_completion(client, request_args, *, include_usage=False):
     text_parts = []
     calls_by_index = {}
     usage = None
+    first_token_ms = None
 
     try:
         for chunk in stream:
@@ -34,6 +35,10 @@ def stream_chat_completion(client, request_args, *, include_usage=False):
 
                 content = getattr(delta, "content", None)
                 if isinstance(content, str) and content:
+                    if first_token_ms is None:
+                        first_token_ms = round(
+                            (perf_counter() - started) * 1000, 2
+                        )
                     text_parts.append(content)
                     yield ("content", content)
 
@@ -105,5 +110,6 @@ def stream_chat_completion(client, request_args, *, include_usage=False):
         choices=[SimpleNamespace(message=message)],
         usage=usage,
         elapsed_ms=round((perf_counter() - started) * 1000, 2),
+        first_token_ms=first_token_ms,
     )
     yield ("complete", completion)
