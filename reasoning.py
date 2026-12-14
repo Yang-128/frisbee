@@ -132,7 +132,7 @@ def choose_auto_reasoning_effort(
         not has_images
         and not has_document
         and len(words) <= 18
-        and (_SIMPLE.search(text) or len(words) <= 7)
+        and _SIMPLE.search(text)
         and not _HIGH_COMPLEXITY.search(text)
     ):
         return "low"
