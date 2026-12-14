@@ -617,6 +617,58 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 |---:|---|---|
 | 12 | function | `main` |
 
+### `storage.py`
+
+| Line | Kind | Symbol |
+|---:|---|---|
+| 9 | constant | `GROQ_REFILL_INTERVAL_SECONDS` |
+| 11 | constant | `PROJECT_MEMORY_KEY` |
+| 12 | constant | `LEGACY_PROJECT_MEMORY_KEYS` |
+| 15 | constant | `GROQ_TPD_LIMITS` |
+| 21 | constant | `GEMINI_LIMITS` |
+| 52 | function | `connect` |
+| 58 | function | `now` |
+| 62 | function | `usage_day` |
+| 71 | function | `get_gemini_limits` |
+| 76 | function | `get_default_gemini_rpd` |
+| 81 | function | `init_db` |
+| 331 | function | `create_conversation` |
+| 346 | function | `list_conversations` |
+| 370 | function | `get_conversation` |
+| 410 | function | `get_latest_user_message` |
+| 436 | function | `get_project_conversation` |
+| 475 | function | `list_project_memory_messages` |
+| 492 | function | `save_message` |
+| 540 | function | `parse_reset_seconds` |
+| 560 | function | `record_usage` |
+| 623 | function | `record_provider_request` |
+| 686 | function | `get_daily_usage` |
+| 926 | function | `record_turn_usage` |
+| 943 | function | `get_turn_usage` |
+| 992 | function | `get_tool_settings` |
+| 1001 | function | `set_tools_enabled` |
+| 1014 | function | `set_tool_enabled` |
+| 1018 | function | `get_user_preferences` |
+| 1029 | function | `set_user_preferences` |
+| 1047 | function | `list_workflows` |
+| 1070 | function | `get_workflow` |
+| 1093 | function | `save_workflow` |
+| 1136 | function | `replace_workflows` |
+| 1165 | function | `delete_workflow` |
+| 1188 | function | `create_workflow_run` |
+| 1217 | function | `update_workflow_run` |
+| 1228 | function | `activate_workflow_run` |
+| 1247 | function | `finish_workflow_run_for_execution` |
+| 1267 | function | `list_workflow_runs` |
+| 1281 | function | `list_recent_workflow_runs` |
+| 1299 | function | `save_workflow_run_step` |
+| 1337 | function | `get_workflow_run` |
+| 1377 | function | `start_execution` |
+| 1390 | function | `append_execution_event` |
+| 1433 | function | `resolve_execution_approval` |
+| 1478 | function | `get_execution` |
+| 1502 | function | `get_latest_execution` |
+
 ### `task_approval.py`
 
 | Line | Kind | Symbol |
