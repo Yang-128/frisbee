@@ -584,11 +584,15 @@ def decide_extensions(request: ExtensionDecisionRequest):
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception as error:
-        detail = format_provider_error(error)
-        print(f"Extension assessment failed [{request.provider}/{request.model}]: {detail}", flush=True)
+        print(
+            f"Extension assessment failed provider={request.provider} "
+            f"model={request.model or 'default'} "
+            f"error_type={type(error).__name__}",
+            flush=True,
+        )
         raise HTTPException(
             status_code=502,
-            detail=f"Extension assessment failed: {detail}"
+            detail=f"Extension assessment failed ({type(error).__name__})."
         )
 
 
@@ -810,8 +814,8 @@ def chat(request: ChatRequest):
             # Assessment is advisory. Preserve the ordinary chat path on any
             # provider, timeout, or malformed-response failure.
             print(
-                f"[INTENT ASSESSMENT] Failed open for {request.provider}/{selected_model}: "
-                f"{type(error).__name__}: {error}",
+                f"[INTENT ASSESSMENT] Failed open provider={request.provider} "
+                f"model={selected_model} error_type={type(error).__name__}",
                 flush=True,
             )
             intent_result = {"needs_clarification": False, "intent_type": "direct"}
@@ -1390,7 +1394,10 @@ def chat(request: ChatRequest):
                         )
 
                 except Exception as error:
-                    print(f"Conversation retrieval warning: {error}")
+                    print(
+                        f"Conversation retrieval warning: {type(error).__name__}",
+                        flush=True,
+                    )
                     system_message["content"] += (
                         "\n\nPrevious conversation retrieval failed."
                     )
@@ -2206,8 +2213,9 @@ def chat(request: ChatRequest):
                             "generate a final response. Please try a narrower request."
                         )
                     print(
-                        f"Final synthesis failed [{request.provider}/{selected_model}]: "
-                        f"{final_error}",
+                        f"Final synthesis failed provider={request.provider} "
+                        f"model={selected_model} "
+                        f"error_type={type(final_error).__name__}",
                         flush=True,
                     )
                     result = type("FallbackMessage", (), {"content": fallback})()
