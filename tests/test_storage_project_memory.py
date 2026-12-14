@@ -364,7 +364,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
         cases = (
             ("at-start", "\0" + "X" * 250_001),
             ("in-middle", "prefix\0" + "X" * 250_001),
-            ("at-end", "X" * 250_001 + "\0"),
+            ("at-end", "X" * 250_000 + "\0"),
         )
         for label, content in cases:
             with self.subTest(position=label), tempfile.TemporaryDirectory() as directory:
@@ -392,7 +392,8 @@ class StorageProjectMemoryTests(unittest.TestCase):
                             "frisbee", with_metadata=True,
                         )
 
-                self.assertLess(sqlite_length, len(content))
+                self.assertLessEqual(sqlite_length, storage.PROJECT_MEMORY_MAX_CONTENT_CHARS)
+                self.assertGreater(len(content), storage.PROJECT_MEMORY_MAX_CONTENT_CHARS)
                 self.assertEqual(retrieval["messages"], [])
                 self.assertEqual(retrieval["messages_scanned"], 1)
                 self.assertEqual(retrieval["content_chars_processed"], 0)
