@@ -386,22 +386,22 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
 
     @staticmethod
     def _fake_streaming_client(captured, response_text="safe generated response"):
-        completion = SimpleNamespace(
-            usage=None,
-            choices=[SimpleNamespace(
-                message=SimpleNamespace(content=response_text, tool_calls=[])
-            )],
-        )
-
         def create(**arguments):
             captured["arguments"] = arguments
-            return SimpleNamespace(headers={}, parse=lambda: completion)
+
+            def chunks():
+                yield SimpleNamespace(
+                    usage=None,
+                    choices=[SimpleNamespace(delta=SimpleNamespace(
+                        content=response_text,
+                        tool_calls=None,
+                    ))],
+                )
+            return chunks()
 
         return SimpleNamespace(
             chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    with_raw_response=SimpleNamespace(create=create)
-                )
+                completions=SimpleNamespace(create=create)
             )
         )
 
