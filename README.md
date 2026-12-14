@@ -2,9 +2,7 @@
 
 **Your AI. Your way. Your freedom.**
 
-*The frisbee is a tool. The game is yours.*
-
-> **AI is the frisbee. Humanity decides what game to play.**
+*AI is the frisbee. The game is yours to create.*
 
 ## Why Frisbee exists
 
