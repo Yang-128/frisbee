@@ -815,6 +815,76 @@ class StorageProjectMemoryTests(unittest.TestCase):
         # two-emoji candidate is rejected by the byte lower bound at 0 remaining.
         self.assertEqual(len(chunk_calls), 1)
 
+    def test_storage_class_change_after_metadata_cannot_cross_read_snapshot(self):
+        content = "stable snapshot text"
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "storage-class-race.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", content, project_key="frisbee",
+                )
+                with storage.connect() as db:
+                    self.assertEqual(
+                        db.execute("PRAGMA journal_mode = WAL").fetchone()[0].lower(),
+                        "wal",
+                    )
+                    db.execute(
+                        "DROP TRIGGER IF EXISTS messages_content_text_update"
+                    )
+                    message_id = db.execute(
+                        "SELECT id FROM messages WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()["id"]
+
+                statements = []
+                calls = []
+                chunk_lengths = []
+                original_connect = storage.connect
+
+                def mutate_after_metadata():
+                    # Simulate a legacy/direct SQL writer changing the row to
+                    # BLOB after the reader has established its snapshot.
+                    with original_connect() as writer:
+                        writer.execute(
+                            "UPDATE messages SET content = ? WHERE id = ?",
+                            (sqlite3.Binary(b"\x80" * 300_000), message_id),
+                        )
+
+                tracked = _TrackingConnection(
+                    original_connect(),
+                    statements,
+                    calls,
+                    chunk_lengths,
+                    after_metadata=mutate_after_metadata,
+                )
+                with patch.object(storage, "connect", return_value=tracked):
+                    retrieval = storage.list_project_memory_messages(
+                        "frisbee", with_metadata=True,
+                    )
+
+                with original_connect() as db:
+                    current_storage_class = db.execute(
+                        "SELECT typeof(content) FROM messages WHERE id = ?",
+                        (message_id,),
+                    ).fetchone()[0]
+
+        body_calls = [
+            (sql, params) for sql, params in calls
+            if sql.startswith(
+                "SELECT conversation_id, role, content, created_at FROM messages"
+            )
+        ]
+        self.assertEqual(current_storage_class, "blob")
+        self.assertEqual(len(body_calls), 1)
+        self.assertEqual(body_calls[0][1], (message_id, "frisbee"))
+        self.assertIn("AND typeof(content) = 'text'", body_calls[0][0])
+        self.assertEqual(retrieval["messages"][0]["content"], content)
+        self.assertEqual(retrieval["messages_scanned"], 1)
+        self.assertEqual(retrieval["content_chars_processed"], len(content))
+        self.assertFalse(retrieval["budget_exhausted"])
+
     def test_legacy_title_migrations_skip_blob_and_invalid_utf8_without_full_body_reads(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "legacy-title-content.sqlite3"
@@ -1014,10 +1084,11 @@ class StorageProjectMemoryTests(unittest.TestCase):
         ))
 
 class _TrackingCursor:
-    def __init__(self, cursor, record, chunk_lengths):
+    def __init__(self, cursor, record, chunk_lengths, after_first_row=None):
         self.cursor = cursor
         self.record = record
         self.chunk_lengths = chunk_lengths
+        self.after_first_row = after_first_row
         self.is_chunk_query = False
 
     def execute(self, sql, parameters=()):
@@ -1049,18 +1120,27 @@ class _TrackingCursor:
         return self
 
     def __next__(self):
-        return self._record_chunk(next(self.cursor))
+        row = self._record_chunk(next(self.cursor))
+        if self.after_first_row is not None:
+            callback = self.after_first_row
+            self.after_first_row = None
+            callback()
+        return row
 
     def __getattr__(self, name):
         return getattr(self.cursor, name)
 
 
 class _TrackingConnection:
-    def __init__(self, connection, statements, calls=None, chunk_lengths=None):
+    def __init__(
+        self, connection, statements, calls=None, chunk_lengths=None,
+        after_metadata=None,
+    ):
         self.connection = connection
         self.statements = statements
         self.calls = calls if calls is not None else []
         self.chunk_lengths = chunk_lengths if chunk_lengths is not None else []
+        self.after_metadata = after_metadata
 
     def _record(self, sql, parameters=()):
         normalized = " ".join(sql.split())
@@ -1077,7 +1157,16 @@ class _TrackingConnection:
     def execute(self, sql, parameters=()):
         self._record(sql, parameters)
         cursor = self.connection.execute(sql, parameters)
-        wrapper = _TrackingCursor(cursor, self._record, self.chunk_lengths)
+        after_first_row = None
+        if (
+            self.after_metadata is not None
+            and sql.startswith("SELECT id, conversation_id, role,")
+        ):
+            after_first_row = self.after_metadata
+            self.after_metadata = None
+        wrapper = _TrackingCursor(
+            cursor, self._record, self.chunk_lengths, after_first_row,
+        )
         wrapper.is_chunk_query = "SELECT substr(CAST(content AS BLOB)" in " ".join(sql.split())
         return wrapper
 
