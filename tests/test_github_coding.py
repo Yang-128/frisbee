@@ -1,10 +1,15 @@
 """Offline tests for the trusted GitHub coding broker."""
 import base64
+import hashlib
 import unittest
 from unittest.mock import MagicMock, patch
 import httpx
 import github_coding
 from terminal_runner import CodingError
+
+
+def _git_blob_sha(raw, algorithm="sha1"):
+    return hashlib.new(algorithm, f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest()
 
 
 class PublicationRaceAPI:
@@ -39,7 +44,7 @@ class PublicationRaceAPI:
         }
         entries = []
         for path, content in original.items():
-            sha = hashlib.sha1(content.encode()).hexdigest()
+            sha = _git_blob_sha(content.encode())
             self.blobs[sha] = content
             entries.append({"path": path, "type": "blob", "mode": "100644",
                             "sha": sha, "size": len(content.encode())})
@@ -76,7 +81,7 @@ class PublicationRaceAPI:
     def tree(self, tree_sha):
         return list(self.trees[tree_sha])
 
-    def blob(self, sha, size):
+    def blob(self, sha, size, *, path=None):
         self.blob_read_count += 1
         if self.on_blob_read:
             self.on_blob_read(self)
@@ -94,7 +99,7 @@ class PublicationRaceAPI:
         self.requests.append((method, path, payload))
         if path.endswith("/git/blobs"):
             content = base64.b64decode(payload["content"]).decode("utf-8")
-            sha = hashlib.sha1(content.encode()).hexdigest()
+            sha = _git_blob_sha(content.encode())
             self.blobs[sha] = content
             self._prepare("blob")
             return {"sha": sha}
@@ -143,32 +148,293 @@ class GitHubBrokerTests(unittest.TestCase):
             with self.assertRaises(CodingError):
                 api.request("GET", "/repos/Yang-128/my-ai-agent")
 
-    def test_remote_source_pins_commit_and_filters_unsafe_paths(self):
-        content = "print('ok')\n"
-        encoded = base64.b64encode(content.encode()).decode()
+    @staticmethod
+    def git_blob_sha(raw, algorithm="sha1"):
+        return _git_blob_sha(raw, algorithm)
+
+    def call_blob(self, payload, expected_sha, expected_size, path="app.py"):
+        def handler(request):
+            self.assertTrue(request.url.path.endswith("/git/blobs/" + expected_sha))
+            return httpx.Response(200, json=payload)
+
+        with github_coding.GitHubAPI(
+            "x" * 40, transport=httpx.MockTransport(handler),
+        ) as api:
+            return api.blob(expected_sha, expected_size, path=path)
+
+    def blob_payload(self, raw, *, content=None, sha=None, size=None, encoding="base64", extra=None):
+        expected_sha = self.git_blob_sha(raw)
+        payload = {
+            "encoding": encoding,
+            "content": base64.b64encode(raw).decode("ascii") if content is None else content,
+            "sha": expected_sha if sha is None else sha,
+            "size": len(raw) if size is None else size,
+        }
+        if extra:
+            payload.update(extra)
+        return payload, expected_sha
+
+    def remote_source_transport(self, contents, *, corrupt_path=None):
+        revision, tree_sha = "a" * 40, "b" * 40
+        records = {}
+        entries = []
+        for path, text in contents.items():
+            raw = text.encode("utf-8")
+            sha = self.git_blob_sha(raw)
+            records[sha] = {"encoding": "base64", "content": base64.b64encode(raw).decode("ascii"),
+                            "sha": sha, "size": len(raw)}
+            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": sha, "size": len(raw)})
+        if corrupt_path is not None:
+            target = next(entry for entry in entries if entry["path"] == corrupt_path)
+            original = records[target["sha"]]["content"]
+            replacement = ("A" if original[:1] != "A" else "B") + original[1:]
+            records[target["sha"]]["content"] = replacement
+
+        blob_paths = []
+
         def handler(request):
             path = request.url.path
-            if path.endswith("/repos/Yang-128/my-ai-agent"):
+            if path.endswith("/repos/" + github_coding.REPOSITORY):
                 return httpx.Response(200, json={"full_name": github_coding.REPOSITORY, "default_branch": "main"})
             if path.endswith("/git/ref/heads/main"):
-                return httpx.Response(200, json={"object": {"sha": "a" * 40}})
-            if path.endswith("/git/commits/" + "a" * 40):
-                return httpx.Response(200, json={"sha": "a" * 40, "tree": {"sha": "b" * 40}})
-            if path.endswith("/git/trees/" + "b" * 40):
-                return httpx.Response(200, json={"truncated": False, "tree": [
-                    {"path": "app.py", "mode": "100644", "type": "blob", "sha": "c" * 40, "size": len(content)},
-                    {"path": "chat.py", "mode": "100644", "type": "blob", "sha": "d" * 40, "size": len(content)},
-                    {"path": "scripts/check.py", "mode": "100644", "type": "blob", "sha": "e" * 40, "size": len(content)},
-                    {"path": ".env", "mode": "100644", "type": "blob", "sha": "f" * 40, "size": 6},
-                ]})
-            if path.endswith("/git/blobs/" + "c" * 40) or path.endswith("/git/blobs/" + "d" * 40) or path.endswith("/git/blobs/" + "e" * 40):
-                return httpx.Response(200, json={"encoding": "base64", "content": encoded})
+                return httpx.Response(200, json={"object": {"sha": revision}})
+            if path.endswith("/git/commits/" + revision):
+                return httpx.Response(200, json={"sha": revision, "tree": {"sha": tree_sha}})
+            if path.endswith("/git/trees/" + tree_sha):
+                return httpx.Response(200, json={"truncated": False, "tree": entries})
+            if "/git/blobs/" in path:
+                blob_paths.append(next((entry["path"] for entry in entries if path.endswith(entry["sha"])), "<unknown>"))
+                sha = path.rsplit("/", 1)[-1]
+                if sha in records:
+                    return httpx.Response(200, json=records[sha])
             return httpx.Response(404, json={"message": "not found"})
-        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+
+        return httpx.MockTransport(handler), blob_paths
+
+    def test_blob_accepts_ordinary_valid_base64(self):
+        raw = b"print('ok')\n"
+        payload, sha = self.blob_payload(raw)
+        self.assertEqual(self.call_blob(payload, sha, len(raw)), raw.decode())
+
+    def test_blob_accepts_legitimate_base64_line_wrapping(self):
+        raw = (b"line-wrapped source content " * 12)
+        payload, sha = self.blob_payload(raw)
+        encoded = payload["content"]
+        payload["content"] = "\n".join(encoded[index:index + 76] for index in range(0, len(encoded), 76))
+        self.assertEqual(self.call_blob(payload, sha, len(raw)), raw.decode())
+
+    def test_blob_accepts_only_permitted_ascii_whitespace_variations(self):
+        raw = b"permitted whitespace in base64 content"
+        payload, sha = self.blob_payload(raw)
+        encoded = payload["content"]
+        payload["content"] = " \t" + encoded[:8] + "\r\n" + encoded[8:20] + "\t " + encoded[20:] + "\r"
+        self.assertEqual(self.call_blob(payload, sha, len(raw)), raw.decode())
+
+    def test_blob_rejects_invalid_base64_characters(self):
+        raw = b"invalid base64"
+        payload, sha = self.blob_payload(raw)
+        payload["content"] = payload["content"][:4] + "!" + payload["content"][5:]
+        with self.assertRaisesRegex(CodingError, r"app\.py.*malformed Base64"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_rejects_ascii_whitespace_outside_the_explicit_allowlist(self):
+        raw = b"vertical tab is not permitted whitespace"
+        payload, sha = self.blob_payload(raw)
+        encoded = payload["content"]
+        payload["content"] = encoded[:4] + "\v" + encoded[4:]
+        with self.assertRaisesRegex(CodingError, r"app\.py.*malformed Base64"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_response_size_limit_is_applied_before_json_or_base64_decoding(self):
+        expected_sha = "a" * 40
+        def handler(request):
+            return httpx.Response(200, content=b"x" * (github_coding.MAX_FILE_BYTES * 2 + 1))
+
+        with github_coding.GitHubAPI(
+            "x" * 40, transport=httpx.MockTransport(handler),
+        ) as api:
+            with self.assertRaisesRegex(CodingError, r"app\.py.*invalid size.*maximum response size"):
+                api.blob(expected_sha, 1, path="app.py")
+
+    def test_blob_reports_invalid_json_as_an_incomplete_response(self):
+        expected_sha = "a" * 40
+
+        def handler(request):
+            return httpx.Response(200, content=b'{"encoding":"base64","content":"YWJj"')
+
+        with github_coding.GitHubAPI(
+            "x" * 40, transport=httpx.MockTransport(handler),
+        ) as api:
+            with self.assertRaisesRegex(CodingError, r"app\.py.*incomplete response"):
+                api.blob(expected_sha, 3, path="app.py")
+
+    def test_blob_reports_transport_protocol_truncation_with_file_context(self):
+        expected_sha = "a" * 40
+
+        def handler(request):
+            raise httpx.RemoteProtocolError("fixture connection closed mid-response")
+
+        with github_coding.GitHubAPI(
+            "x" * 40, transport=httpx.MockTransport(handler),
+        ) as api:
+            with self.assertRaisesRegex(CodingError, r"app\.py.*incomplete response"):
+                api.blob(expected_sha, 3, path="app.py")
+
+    def test_blob_request_failures_keep_safe_file_context_and_categories(self):
+        expected_sha = "a" * 40
+        cases = [
+            (401, {}, "GitHub authentication failure"),
+            (403, {}, "GitHub permission failure"),
+            (403, {"X-RateLimit-Remaining": "0"}, "GitHub API rate limit"),
+            (403, {"Retry-After": "30"}, "GitHub API rate limit"),
+            (429, {}, "GitHub API rate limit"),
+            (503, {}, "GitHub request failed (HTTP 503)"),
+        ]
+        for status, headers, category in cases:
+            with self.subTest(status=status, headers=headers):
+                def handler(request):
+                    return httpx.Response(status, headers=headers, content=b"sensitive body must not be surfaced")
+
+                with github_coding.GitHubAPI(
+                    "x" * 40, transport=httpx.MockTransport(handler),
+                ) as api:
+                    with self.assertRaises(CodingError) as raised:
+                        api.blob(expected_sha, 3, path="docs/EXAMPLE.md")
+                message = str(raised.exception)
+                self.assertIn("docs/EXAMPLE.md", message)
+                self.assertIn(expected_sha[:12] + "…", message)
+                self.assertIn(category, message)
+                self.assertNotIn("sensitive body", message)
+
+    def test_blob_rejects_missing_content(self):
+        raw = b"missing content"
+        payload, sha = self.blob_payload(raw)
+        payload.pop("content")
+        with self.assertRaisesRegex(CodingError, r"app\.py.*missing content"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_rejects_non_string_content(self):
+        raw = b"wrong content type"
+        payload, sha = self.blob_payload(raw)
+        payload["content"] = {"base64": payload["content"]}
+        with self.assertRaisesRegex(CodingError, r"app\.py.*non-string content"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_rejects_unsupported_encoding(self):
+        raw = b"unsupported encoding"
+        payload, sha = self.blob_payload(raw, encoding="utf-8")
+        with self.assertRaisesRegex(CodingError, r"app\.py.*unsupported encoding"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_rejects_incomplete_or_truncated_content(self):
+        raw = b"truncated content must fail"
+        payload, sha = self.blob_payload(raw)
+        payload["content"] = payload["content"][:-4]
+        with self.assertRaisesRegex(CodingError, r"app\.py.*incomplete response"):
+            self.call_blob(payload, sha, len(raw))
+
+        payload, sha = self.blob_payload(raw, extra={"truncated": True})
+        with self.assertRaisesRegex(CodingError, r"app\.py.*incomplete response"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_rejects_reported_size_smaller_than_decoded_content(self):
+        raw = b"reported size too small"
+        payload, sha = self.blob_payload(raw, size=len(raw) - 1)
+        with self.assertRaisesRegex(CodingError, r"app\.py.*invalid size"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_rejects_reported_size_larger_than_decoded_content(self):
+        raw = b"reported size too large"
+        payload, sha = self.blob_payload(raw, size=len(raw) + 1)
+        with self.assertRaisesRegex(CodingError, r"app\.py.*invalid size"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_rejects_incorrect_expected_git_blob_sha(self):
+        raw = b"correct bytes but wrong tree SHA"
+        actual_sha = self.git_blob_sha(raw)
+        wrong_sha = self.git_blob_sha(b"different bytes")
+        payload, _ = self.blob_payload(raw, sha=wrong_sha)
+        with self.assertRaisesRegex(CodingError, r"app\.py.*SHA mismatch"):
+            self.call_blob(payload, wrong_sha, len(raw))
+        self.assertNotEqual(actual_sha, wrong_sha)
+
+    def test_blob_rejects_valid_sha_metadata_with_corrupted_content(self):
+        raw = b"abc"
+        payload, sha = self.blob_payload(raw, content="YWFj")  # decodes to b"aac"
+        with self.assertRaisesRegex(CodingError, r"app\.py.*SHA mismatch"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_accepts_empty_file(self):
+        raw = b""
+        payload, sha = self.blob_payload(raw)
+        self.assertEqual(self.call_blob(payload, sha, 0), "")
+
+    def test_blob_supports_sha256_git_object_format(self):
+        raw = b"sha256 repositories use the 64-character object ID"
+        sha = self.git_blob_sha(raw, "sha256")
+        payload = {"encoding": "base64", "content": base64.b64encode(raw).decode("ascii"),
+                   "sha": sha, "size": len(raw)}
+        self.assertEqual(len(sha), 64)
+        self.assertEqual(self.call_blob(payload, sha, len(raw)), raw.decode())
+
+    def test_blob_rejects_missing_or_malformed_size_metadata(self):
+        raw = b"invalid size metadata"
+        payload, sha = self.blob_payload(raw)
+        payload.pop("size")
+        with self.assertRaisesRegex(CodingError, r"app\.py.*invalid size"):
+            self.call_blob(payload, sha, len(raw))
+
+        payload, sha = self.blob_payload(raw, size=True)
+        with self.assertRaisesRegex(CodingError, r"app\.py.*invalid size"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_rejects_mismatched_response_sha(self):
+        raw = b"response SHA was substituted"
+        payload, sha = self.blob_payload(raw, sha="0" * 40)
+        with self.assertRaisesRegex(CodingError, r"app\.py.*SHA mismatch"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_diagnostics_include_safe_path_and_truncated_expected_sha(self):
+        raw = b"safe diagnostic"
+        payload, sha = self.blob_payload(raw)
+        payload["content"] = payload["content"][:-4]
+        with self.assertRaises(CodingError) as raised:
+            self.call_blob(payload, sha, len(raw), path="docs/SECURITY.md")
+        message = str(raised.exception)
+        self.assertIn("docs/SECURITY.md", message)
+        self.assertIn(sha[:12] + "…", message)
+        self.assertNotIn(payload["content"], message)
+        self.assertNotIn("x" * 40, message)
+
+    def test_remote_source_pins_commit_and_filters_unsafe_paths(self):
+        contents = {
+            "app.py": "print('ok')\n",
+            "chat.py": "def answer(): return True\n",
+            "scripts/check.py": "pass\n",
+            ".env": "TOKEN=fixture-secret\n",
+        }
+        transport, _ = self.remote_source_transport(contents)
+        with github_coding.GitHubAPI("x" * 40, transport=transport) as api:
             revision, files = github_coding.remote_source(api=api)
         self.assertEqual(revision, "a" * 40)
         self.assertEqual(set(files), {"app.py", "chat.py", "scripts/check.py"})
         self.assertNotIn(".env", files)
+        for path in ("app.py", "chat.py", "scripts/check.py"):
+            self.assertEqual(files[path], contents[path])
+
+    def test_remote_source_fails_atomically_when_a_later_blob_is_corrupted(self):
+        contents = {
+            "app.py": "first valid file\n",
+            "chat.py": "second file with corruption\n",
+            "scripts/check.py": "third file must not be read\n",
+        }
+        transport, blob_paths = self.remote_source_transport(contents, corrupt_path="chat.py")
+        with github_coding.GitHubAPI("x" * 40, transport=transport) as api:
+            returned_snapshot = None
+            with self.assertRaisesRegex(CodingError, r"chat\.py.*SHA mismatch"):
+                returned_snapshot = github_coding.remote_source(api=api)
+        self.assertIsNone(returned_snapshot)
+        self.assertEqual(blob_paths, ["app.py", "chat.py"])
 
     def publication(self, verification, *, issue=123, branch=None, parent=None):
         base = "a" * 40
@@ -325,7 +591,7 @@ class GitHubBrokerTests(unittest.TestCase):
                 }
                 entries = []
                 for path, content in original.items():
-                    sha = hashlib.sha1(content.encode()).hexdigest()
+                    sha = _git_blob_sha(content.encode())
                     self.blobs[sha] = content
                     entries.append({"path": path, "type": "blob", "mode": "100644",
                                     "sha": sha, "size": len(content.encode())})
@@ -352,7 +618,7 @@ class GitHubBrokerTests(unittest.TestCase):
             def tree(self, tree_sha):
                 return list(self.trees[tree_sha])
 
-            def blob(self, sha, size):
+            def blob(self, sha, size, *, path=None):
                 return self.blobs[sha]
 
             def request(self, method, path, payload=None, **kwargs):
@@ -360,7 +626,7 @@ class GitHubBrokerTests(unittest.TestCase):
                 if path.endswith("/git/blobs"):
                     import base64
                     content = base64.b64decode(payload["content"]).decode("utf-8")
-                    sha = hashlib.sha1(content.encode()).hexdigest()
+                    sha = _git_blob_sha(content.encode())
                     self.blobs[sha] = content
                     return {"sha": sha}
                 if path.endswith("/git/trees"):
@@ -447,7 +713,7 @@ class GitHubBrokerTests(unittest.TestCase):
                 }
                 entries = []
                 for path, content in original.items():
-                    sha = hashlib.sha1(content.encode()).hexdigest()
+                    sha = _git_blob_sha(content.encode())
                     self.blobs[sha] = content
                     entries.append({"path": path, "type": "blob", "mode": "100644",
                                     "sha": sha, "size": len(content.encode())})
@@ -474,14 +740,14 @@ class GitHubBrokerTests(unittest.TestCase):
             def tree(self, tree_sha):
                 return list(self.trees[tree_sha])
 
-            def blob(self, sha, size):
+            def blob(self, sha, size, *, path=None):
                 return self.blobs[sha]
 
             def request(self, method, path, payload=None, **kwargs):
                 if path.endswith("/git/blobs"):
                     import base64
                     content = base64.b64decode(payload["content"]).decode("utf-8")
-                    sha = hashlib.sha1(content.encode()).hexdigest()
+                    sha = _git_blob_sha(content.encode())
                     self.blobs[sha] = content
                     return {"sha": sha}
                 if path.endswith("/git/trees"):
@@ -535,7 +801,7 @@ class GitHubBrokerTests(unittest.TestCase):
             chat_entry["mode"] = original_mode
 
             # Finally, the selected source blob itself must match exactly.
-            api.blobs[chat_entry["sha"]] = "def respond(): return 'tampered'\n"
+            api.blobs[chat_entry["sha"]] = "def respond(): return 'corrupt'\n"
             with self.assertRaisesRegex(CodingError, "different snapshot contents"):
                 github_coding.publish_snapshot(123, api.base, after, approved_base_branch="main", approved_base_sha=api.base)
         self.assertEqual(api.branches[first["branch"]], first["commit_sha"])

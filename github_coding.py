@@ -16,6 +16,20 @@ REPOSITORY = "Yang-128/my-ai-agent"
 API_BASE = "https://api.github.com"
 MAX_TREE_ENTRIES = 8000
 TOKEN_ACCOUNT = "github"
+_BLOB_SHA_PATTERN = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
+_BLOB_WHITESPACE = str.maketrans("", "", " \t\r\n")
+
+
+def _blob_failure(path, expected_sha, category):
+    """Build a bounded diagnostic without including response data or credentials."""
+    safe_path = path if allowed_source(path) else "<invalid-path>"
+    if isinstance(expected_sha, str) and _BLOB_SHA_PATTERN.fullmatch(expected_sha):
+        short_sha = expected_sha[:12] + "…"
+    else:
+        short_sha = "<invalid>"
+    return CodingError(
+        f"GitHub source blob for {safe_path} (expected SHA {short_sha}): {category}."
+    )
 
 
 class GitHubAPI:
@@ -57,9 +71,12 @@ class GitHubAPI:
                 if status == 401:
                     raise CodingError("GitHub rejected the token. Reconnect with a valid fine-grained token.")
                 if status == 403:
-                    if response.headers.get("X-RateLimit-Remaining") == "0":
+                    if (response.headers.get("X-RateLimit-Remaining") == "0"
+                            or response.headers.get("Retry-After") is not None):
                         raise CodingError("GitHub API rate limit reached. Try again after its reset.")
                     raise CodingError("GitHub denied this operation. Check repository permissions.")
+                if status == 429:
+                    raise CodingError("GitHub API rate limit reached. Try again after its reset.")
                 if status == 404:
                     if not_found_ok:
                         return None
@@ -76,6 +93,8 @@ class GitHubAPI:
                         raise CodingError("GitHub response exceeded the size limit.")
         except CodingError:
             raise
+        except (httpx.RemoteProtocolError, httpx.DecodingError):
+            raise CodingError("GitHub returned an incomplete response.") from None
         except httpx.RequestError:
             raise CodingError("Could not contact api.github.com. Previous state was preserved.") from None
         try:
@@ -149,22 +168,110 @@ class GitHubAPI:
             raise CodingError("GitHub source tree is incomplete or exceeds the limit.")
         return entries
 
-    def blob(self, sha, size):
+    def blob(self, sha, size, *, path=None):
+        """Fetch and verify one Git blob against the pinned tree entry.
+
+        GitHub's JSON representation may wrap Base64 content. Only the four
+        explicitly permitted ASCII whitespace characters are removed before
+        strict, canonical Base64 validation. The decoded bytes are then checked
+        against both size declarations and the Git object ID from the tree.
+        """
+        display_path = path if isinstance(path, str) else "<unknown>"
+        if not isinstance(sha, str) or not _BLOB_SHA_PATTERN.fullmatch(sha):
+            raise _blob_failure(display_path, sha, "invalid expected blob SHA")
         if type(size) is not int or size < 0 or size > MAX_FILE_BYTES:
-            raise CodingError("A selected GitHub source file exceeds the size limit.")
-        value = self.request("GET", f"/repos/{REPOSITORY}/git/blobs/{sha}", limit=MAX_FILE_BYTES * 2)
-        if value.get("encoding") != "base64" or not isinstance(value.get("content"), str):
-            raise CodingError("GitHub returned an unsupported source blob.")
+            raise _blob_failure(display_path, sha, "invalid size in the pinned Git tree")
+
         try:
-            raw = base64.b64decode(value["content"], validate=True)
-        except (ValueError, binascii.Error):
-            raise CodingError("GitHub returned an invalid source blob.") from None
-        if len(raw) > MAX_FILE_BYTES:
-            raise CodingError("A selected GitHub source file exceeds the size limit.")
+            value = self.request(
+                "GET", f"/repos/{REPOSITORY}/git/blobs/{sha}",
+                limit=MAX_FILE_BYTES * 2,
+            )
+        except CodingError as error:
+            # Convert only fixed, host-generated errors into path-aware
+            # diagnostics. Never copy GitHub's response body or arbitrary text.
+            message = str(error)
+            categories = {
+                "GitHub rejected the token. Reconnect with a valid fine-grained token.":
+                    "GitHub authentication failure (token rejected)",
+                "GitHub denied this operation. Check repository permissions.":
+                    "GitHub permission failure",
+                "GitHub API rate limit reached. Try again after its reset.":
+                    "GitHub API rate limit",
+                "GitHub resource not found or not accessible to this token.":
+                    "GitHub resource unavailable (not found or inaccessible)",
+                "GitHub returned invalid JSON.":
+                    "incomplete response (invalid or truncated JSON)",
+                "GitHub returned an incomplete response.":
+                    "incomplete response",
+                "GitHub response exceeded the size limit.":
+                    "invalid size (blob response exceeds the maximum response size)",
+                "Could not contact api.github.com. Previous state was preserved.":
+                    "GitHub transport failure",
+                "GitHub rejected the operation because repository state changed.":
+                    "GitHub request rejected because repository state changed",
+                "GitHub rejected the requested change. Check for a branch collision.":
+                    "GitHub blob request rejected (HTTP 422)",
+            }
+            category = categories.get(message)
+            if category is None:
+                status_match = re.fullmatch(r"GitHub request failed with HTTP ([1-5][0-9]{2})\.", message)
+                category = f"GitHub request failed (HTTP {status_match.group(1)})" if status_match else "GitHub API request failed"
+            raise _blob_failure(display_path, sha, category) from None
+
+        if not isinstance(value, dict):
+            raise _blob_failure(display_path, sha, "incomplete response (expected a blob object)")
+        if "truncated" in value and type(value["truncated"]) is not bool:
+            raise _blob_failure(display_path, sha, "incomplete response (invalid truncation metadata)")
+        if value.get("truncated") is True:
+            raise _blob_failure(display_path, sha, "incomplete response (GitHub marked the blob truncated)")
+        if "encoding" not in value or value.get("encoding") != "base64":
+            raise _blob_failure(display_path, sha, "unsupported encoding")
+        if "content" not in value:
+            raise _blob_failure(display_path, sha, "missing content")
+        content = value["content"]
+        if not isinstance(content, str):
+            raise _blob_failure(display_path, sha, "non-string content")
+
+        reported_size = value.get("size")
+        if (type(reported_size) is not int or reported_size < 0
+                or reported_size > MAX_FILE_BYTES or reported_size != size):
+            raise _blob_failure(display_path, sha, "invalid size (blob response does not match the pinned tree)")
+
+        reported_sha = value.get("sha")
+        if (not isinstance(reported_sha, str)
+                or not _BLOB_SHA_PATTERN.fullmatch(reported_sha)
+                or reported_sha != sha):
+            raise _blob_failure(display_path, sha, "SHA mismatch (blob response differs from the pinned tree)")
+
+        # Do not use permissive Base64 decoding: discard only explicit ASCII
+        # space, tab, CR and LF, and reject every other non-Base64 character.
+        normalized = content.translate(_BLOB_WHITESPACE)
+        expected_encoded_length = 4 * ((size + 2) // 3)
+        if len(normalized) != expected_encoded_length:
+            if len(normalized) < expected_encoded_length:
+                raise _blob_failure(display_path, sha, "incomplete response (Base64 content is shorter than the declared size)")
+            raise _blob_failure(display_path, sha, "malformed Base64 (encoded content exceeds the declared size)")
+        try:
+            raw = base64.b64decode(normalized, validate=True)
+        except (ValueError, binascii.Error, TypeError):
+            raise _blob_failure(display_path, sha, "malformed Base64") from None
+        if base64.b64encode(raw).decode("ascii") != normalized:
+            raise _blob_failure(display_path, sha, "malformed Base64 (non-canonical encoding)")
+        if len(raw) != size:
+            category = "incomplete response" if len(raw) < size else "invalid size"
+            raise _blob_failure(display_path, sha, category)
+
+        object_header = f"blob {len(raw)}\0".encode("ascii")
+        algorithm = "sha1" if len(sha) == 40 else "sha256"
+        actual_sha = hashlib.new(algorithm, object_header + raw).hexdigest()
+        if actual_sha != sha:
+            raise _blob_failure(display_path, sha, "SHA mismatch (decoded bytes do not match the Git blob object ID)")
+
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError:
-            raise CodingError("A selected GitHub source file is not UTF-8 text.") from None
+            raise _blob_failure(display_path, sha, "decoded blob is not UTF-8 text") from None
 
     def list_branches(self):
         values = self.request("GET", f"/repos/{REPOSITORY}/branches?per_page=30", limit=1_000_000)
@@ -271,15 +378,27 @@ def remote_source(revision=None, *, api=None):
         commit = owner_api.commit(revision)
         files, total = {}, 0
         for entry in owner_api.tree(commit["tree"]["sha"]):
+            if not isinstance(entry, dict):
+                raise CodingError("GitHub source tree contains an invalid entry.")
             path = entry.get("path")
             if not allowed_source(path):
                 continue
+            if path in files:
+                raise CodingError("GitHub source tree contains a duplicate selected path.")
+            if len(files) >= MAX_FILES:
+                raise CodingError("GitHub source snapshot exceeds the coding workspace file limit.")
             if entry.get("type") != "blob" or entry.get("mode") not in {"100644", "100755"}:
                 raise CodingError("GitHub source contains a selected symlink or unsupported object.")
-            content = owner_api.blob(entry.get("sha"), entry.get("size"))
-            total += len(content.encode("utf-8"))
-            if total > MAX_SOURCE_BYTES or len(files) >= MAX_FILES:
-                raise CodingError("GitHub source snapshot exceeds the coding workspace limit.")
+            declared_size = entry.get("size")
+            if type(declared_size) is not int or declared_size < 0 or declared_size > MAX_FILE_BYTES:
+                raise _blob_failure(path, entry.get("sha"), "invalid size in the pinned Git tree")
+            if total + declared_size > MAX_SOURCE_BYTES:
+                raise CodingError("GitHub source snapshot exceeds the coding workspace size limit.")
+            content = owner_api.blob(entry.get("sha"), declared_size, path=path)
+            content_size = len(content.encode("utf-8"))
+            if content_size != declared_size:
+                raise _blob_failure(path, entry.get("sha"), "invalid size after UTF-8 decoding")
+            total += content_size
             files[path] = content
         if not {"app.py", "chat.py", "scripts/check.py"} <= files.keys():
             raise CodingError("The selected GitHub revision is not a supported My AI Agent source tree.")
@@ -359,16 +478,30 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
         repo = api.repository()
         commit = api.commit(revision)
         original, modes = {}, {}
+        original_size = 0
         base_unselected_objects = {}
         base_entries = api.tree(commit["tree"]["sha"])
         for entry in base_entries:
+            if not isinstance(entry, dict):
+                raise CodingError("The pinned source tree contains an invalid entry.")
             path = entry.get("path")
             if not isinstance(path, str):
                 raise CodingError("The pinned source tree contains an invalid path.")
             if allowed_source(path):
+                if path in original or len(original) >= MAX_FILES:
+                    raise CodingError("The pinned source tree contains duplicate paths or exceeds the file limit.")
                 if entry.get("type") != "blob" or entry.get("mode") not in {"100644", "100755"}:
                     raise CodingError("The pinned source contains an unsupported selected object.")
-                original[path] = api.blob(entry.get("sha"), entry.get("size"))
+                declared_size = entry.get("size")
+                if type(declared_size) is not int or declared_size < 0 or declared_size > MAX_FILE_BYTES:
+                    raise _blob_failure(path, entry.get("sha"), "invalid size in the pinned Git tree")
+                if original_size + declared_size > MAX_SOURCE_BYTES:
+                    raise CodingError("The pinned source tree exceeds the coding workspace size limit.")
+                original[path] = api.blob(entry.get("sha"), declared_size, path=path)
+                actual_size = len(original[path].encode("utf-8"))
+                if actual_size != declared_size:
+                    raise _blob_failure(path, entry.get("sha"), "invalid size after UTF-8 decoding")
+                original_size += actual_size
                 modes[path] = entry["mode"]
             elif entry.get("type") != "tree":
                 base_unselected_objects[path] = (

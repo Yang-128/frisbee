@@ -411,16 +411,19 @@ class CodingRouteTests(unittest.TestCase):
         def invoke():
             try:
                 barrier.wait(3)
-                with patch("coding_routes.local_request"), \
-                     patch("coding_routes._start_snapshot", return_value=(
-                         dict(self.start_state), self.source_snapshot, None
-                     )):
-
-                    results.append(start(SimpleNamespace(), body))
+                results.append(start(SimpleNamespace(), body))
             except BaseException as exc:
                 failures.append(exc)
 
-        with patch("coding_routes.run_worker", side_effect=worker):
+        # Patch shared module globals once in the parent thread. Patching the
+        # same attribute independently from both worker threads races during
+        # restoration: one patch can restore the other's Mock as the final
+        # module value and contaminate every later test in this process.
+        with patch("coding_routes.local_request"), \
+             patch("coding_routes._start_snapshot", return_value=(
+                 dict(self.start_state), self.source_snapshot, None
+             )), \
+             patch("coding_routes.run_worker", side_effect=worker):
             calls = [Thread(target=invoke) for _ in range(2)]
             for call in calls:
                 call.start()
@@ -456,6 +459,93 @@ class CodingRouteTests(unittest.TestCase):
         self.assertEqual(events[0]["kind"], "status")
         self.assertIn("GitHub is not connected", events[0]["data"]["message"])
         worker.assert_called_once()
+
+    def test_selected_github_source_failure_returns_422_without_fallback_or_authorization(self):
+        secret = "coding-session-token-" + "s" * 32
+        approval = {
+            "issue": self.issue, "approved": True, "consent_id": "d" * 32,
+            "use_github_source": True, "models": [],
+        }
+        failure = (
+            "GitHub source blob for app.py (expected SHA 0123456789ab…): "
+            "SHA mismatch (decoded bytes do not match the Git blob object ID)."
+        )
+        app = FastAPI()
+        app.include_router(router)
+        with patch.dict(os.environ, {"MY_AI_AGENT_CODING_TOKEN": secret}), \
+             patch("coding_routes.github_connected", return_value=True), \
+             patch("coding_routes.remote_source", side_effect=CodingError(failure)), \
+             patch("coding_routes.committed_source") as local_source, \
+             patch("coding_routes.run_worker") as worker:
+            with TestClient(
+                app, base_url="http://127.0.0.1", client=("127.0.0.1", 12345),
+            ) as client:
+                response = client.post(
+                    "/api/coding/start/authorize", json=approval,
+                    headers={"x-coding-token": secret, "origin": "http://127.0.0.1"},
+                )
+                self.assertEqual(response.status_code, 422)
+                self.assertIn("app.py", response.json()["detail"])
+                self.assertIn("SHA mismatch", response.json()["detail"])
+
+                resume = {**approval, "authorization_id": "e" * 32}
+                resumed = client.post(
+                    "/api/coding/start", json=resume,
+                    headers={"x-coding-token": secret, "origin": "http://127.0.0.1"},
+                )
+                self.assertEqual(resumed.status_code, 409)
+
+        local_source.assert_not_called()
+        worker.assert_not_called()
+        self.assertEqual(AUTHORIZATIONS, {})
+        self.assertEqual(RUNS, {})
+
+    def test_explicitly_disabling_github_source_uses_local_committed_snapshot(self):
+        body = StartApprovalRequest(
+            issue=self.issue, approved=True, consent_id="f" * 32,
+            use_github_source=False,
+        )
+        with patch("coding_routes.github_connected", return_value=True), \
+             patch("coding_routes.remote_source") as remote_source, \
+             patch("coding_routes.committed_source", return_value=(self.revision, self.files)) as local_source:
+            state, snapshot, checkpoint = coding_routes._start_snapshot(body)
+        self.assertEqual(state["source_kind"], "local")
+        self.assertEqual(snapshot, (self.revision, self.files))
+        self.assertIsNone(checkpoint)
+        local_source.assert_called_once_with()
+        remote_source.assert_not_called()
+
+    def test_unavailable_github_connection_uses_local_committed_snapshot(self):
+        body = StartApprovalRequest(
+            issue=self.issue, approved=True, consent_id="0" * 32,
+            use_github_source=True,
+        )
+        with patch("coding_routes.github_connected", return_value=False), \
+             patch("coding_routes.remote_source") as remote_source, \
+             patch("coding_routes.committed_source", return_value=(self.revision, self.files)) as local_source:
+            state, snapshot, checkpoint = coding_routes._start_snapshot(body)
+        self.assertEqual(state["source_kind"], "local")
+        self.assertEqual(snapshot, (self.revision, self.files))
+        self.assertIsNone(checkpoint)
+        local_source.assert_called_once_with()
+        remote_source.assert_not_called()
+
+    def test_successful_github_source_snapshot_preserves_exact_pinned_revision(self):
+        body = StartApprovalRequest(
+            issue=self.issue, approved=True, consent_id="1" * 32,
+            use_github_source=True,
+        )
+        pinned_revision = "9" * 40
+        with patch("coding_routes.github_connected", return_value=True), \
+             patch("coding_routes.remote_source", return_value=(pinned_revision, self.files)) as remote_source, \
+             patch("coding_routes.committed_source") as local_source:
+            state, snapshot, checkpoint = coding_routes._start_snapshot(body)
+        self.assertEqual(state["source_kind"], "github")
+        self.assertEqual(state["source_revision"], pinned_revision)
+        self.assertEqual(snapshot, (pinned_revision, self.files))
+        self.assertIsNone(checkpoint)
+        remote_source.assert_called_once_with()
+        local_source.assert_not_called()
 
     def test_start_rejects_changed_source_or_checkpoint_state_before_worker(self):
         body = self.authorize_start_request()
