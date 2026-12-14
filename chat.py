@@ -958,7 +958,7 @@ def chat(request: ChatRequest):
                 and detail.startswith(("mcp_", "app_"))
             ):
                 execution_had_tool_calls = True
-            if kind == "tool_failed":
+            if kind == "tool_failed" and step_id != "current-time":
                 execution_had_tool_failures = True
             event_seq = append_execution_event(
                 run_id, kind, status, step_id=step_id, detail=detail
@@ -1138,10 +1138,10 @@ def chat(request: ChatRequest):
                     "as the source of truth for relative dates. "
                     "You can use MCP tools to interact with connected "
                     "services and files. "
-                    "CALENDAR DATE INTERPRETATION RULES: The authoritative "
-                    "current local date and time are injected above by the "
-                    "application in America/Vancouver time. Use that value for "
-                    "all date calculations; do not rely on the model's assumed date. "
+                    "CALENDAR DATE INTERPRETATION RULES: When an "
+                    "authoritative current local date and time is provided above, "
+                    "it is in America/Vancouver time. Use that value for all date "
+                    "calculations; do not rely on the model's assumed date. "
                     "Resolve relative dates with calendar arithmetic and verify "
                     "that every calculated date matches its stated weekday. "
                     "'Next Tuesday' means Tuesday in the next calendar week. "
