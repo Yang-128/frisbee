@@ -22,6 +22,7 @@ MAX_JSON_STRUCTURE_UNITS = 250_000
 TOKEN_ACCOUNT = "github"
 _BLOB_SHA_PATTERN = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 _BLOB_WHITESPACE = str.maketrans("", "", " \t\r\n")
+_NOT_FOUND = object()
 
 
 def _blob_failure(path, expected_sha, category):
@@ -34,6 +35,20 @@ def _blob_failure(path, expected_sha, category):
     return CodingError(
         f"GitHub source blob for {safe_path} (expected SHA {short_sha}): {category}."
     )
+
+
+def _require_json_object(value, diagnostic):
+    """Require an endpoint's JSON root or nested member to be an object."""
+    if not isinstance(value, dict):
+        raise CodingError(diagnostic)
+    return value
+
+
+def _require_json_array(value, diagnostic):
+    """Require an endpoint's JSON root or nested member to be an array."""
+    if not isinstance(value, list):
+        raise CodingError(diagnostic)
+    return value
 
 
 def _append_bounded_chunk(buffer, chunk, limit):
@@ -141,7 +156,7 @@ class GitHubAPI:
                     raise CodingError("GitHub API rate limit reached. Try again after its reset.")
                 if status == 404:
                     if not_found_ok:
-                        return None
+                        return _NOT_FOUND
                     raise CodingError("GitHub resource not found or not accessible to this token.")
                 if status == 409:
                     raise CodingError("GitHub rejected the operation because repository state changed.")
@@ -210,14 +225,18 @@ class GitHubAPI:
             raise CodingError("GitHub returned invalid JSON.") from None
 
     def repository(self):
-        value = self.request("GET", f"/repos/{REPOSITORY}", limit=500_000)
-        if value.get("full_name", "").casefold() != REPOSITORY.casefold():
+        value = _require_json_object(
+            self.request("GET", f"/repos/{REPOSITORY}", limit=500_000),
+            "GitHub returned an invalid repository response.",
+        )
+        full_name = value.get("full_name")
+        if not isinstance(full_name, str) or full_name.casefold() != REPOSITORY.casefold():
             raise CodingError("GitHub returned an unexpected repository.")
         branch = value.get("default_branch")
         if not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", branch):
             raise CodingError("GitHub returned an invalid default branch.")
         return {
-            "full_name": value["full_name"], "private": bool(value.get("private")),
+            "full_name": full_name, "private": bool(value.get("private")),
             "default_branch": branch, "html_url": value.get("html_url", ""),
             "permissions": value.get("permissions") if isinstance(value.get("permissions"), dict) else {},
         }
@@ -225,8 +244,14 @@ class GitHubAPI:
     def ref(self, branch):
         if not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", branch):
             raise CodingError("Invalid GitHub branch name.")
-        value = self.request("GET", f"/repos/{REPOSITORY}/git/ref/heads/{quote(branch, safe='')}", limit=100_000)
-        sha = (value.get("object") or {}).get("sha")
+        value = _require_json_object(
+            self.request("GET", f"/repos/{REPOSITORY}/git/ref/heads/{quote(branch, safe='')}", limit=100_000),
+            "GitHub returned an invalid branch reference response.",
+        )
+        reference = _require_json_object(
+            value.get("object"), "GitHub returned invalid branch reference metadata."
+        )
+        sha = reference.get("sha")
         if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", sha):
             raise CodingError("GitHub returned an invalid branch revision.")
         return sha
@@ -239,9 +264,15 @@ class GitHubAPI:
             "GET", f"/repos/{REPOSITORY}/git/ref/heads/{quote(branch, safe='')}",
             limit=100_000, not_found_ok=True,
         )
-        if value is None:
+        if value is _NOT_FOUND:
             return None
-        sha = (value.get("object") or {}).get("sha")
+        value = _require_json_object(
+            value, "GitHub returned an invalid branch reference response."
+        )
+        reference = _require_json_object(
+            value.get("object"), "GitHub returned invalid branch reference metadata."
+        )
+        sha = reference.get("sha")
         if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", sha):
             raise CodingError("GitHub returned an invalid branch revision.")
         return sha
@@ -249,7 +280,10 @@ class GitHubAPI:
     def issue(self, number):
         if type(number) is not int or not 1 <= number <= 1_000_000:
             raise CodingError("Enter a valid GitHub issue number.")
-        value = self.request("GET", f"/repos/{REPOSITORY}/issues/{number}", limit=200_000)
+        value = _require_json_object(
+            self.request("GET", f"/repos/{REPOSITORY}/issues/{number}", limit=200_000),
+            "GitHub returned an invalid issue response.",
+        )
         if value.get("pull_request") or value.get("number") != number:
             raise CodingError("Select a GitHub issue, not a pull request.")
         title, body = value.get("title"), value.get("body") or ""
@@ -263,16 +297,29 @@ class GitHubAPI:
     def commit(self, revision):
         if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40,64}", revision):
             raise CodingError("Invalid GitHub source revision.")
-        value = self.request("GET", f"/repos/{REPOSITORY}/git/commits/{revision}", limit=200_000)
-        if value.get("sha") != revision or not isinstance((value.get("tree") or {}).get("sha"), str):
+        value = _require_json_object(
+            self.request("GET", f"/repos/{REPOSITORY}/git/commits/{revision}", limit=200_000),
+            "GitHub returned an invalid commit response.",
+        )
+        commit_tree = _require_json_object(
+            value.get("tree"), "GitHub returned invalid commit tree metadata."
+        )
+        if value.get("sha") != revision or not isinstance(commit_tree.get("sha"), str):
             raise CodingError("GitHub commit did not match the pinned source revision.")
         return value
 
     def tree(self, tree_sha):
-        value = self.request("GET", f"/repos/{REPOSITORY}/git/trees/{tree_sha}?recursive=1")
-        entries = value.get("tree")
+        value = _require_json_object(
+            self.request("GET", f"/repos/{REPOSITORY}/git/trees/{tree_sha}?recursive=1"),
+            "GitHub returned an invalid tree response.",
+        )
+        entries = _require_json_array(
+            value.get("tree"), "GitHub source tree is incomplete or exceeds the limit."
+        )
         if value.get("truncated") or not isinstance(entries, list) or len(entries) > MAX_TREE_ENTRIES:
             raise CodingError("GitHub source tree is incomplete or exceeds the limit.")
+        if any(not isinstance(entry, dict) for entry in entries):
+            raise CodingError("GitHub source tree contains an invalid entry.")
         return entries
 
     def blob(self, sha, size, *, path=None):
@@ -381,25 +428,51 @@ class GitHubAPI:
             raise _blob_failure(display_path, sha, "decoded blob is not UTF-8 text") from None
 
     def list_branches(self):
-        values = self.request("GET", f"/repos/{REPOSITORY}/branches?per_page=30", limit=1_000_000)
-        if not isinstance(values, list):
-            raise CodingError("GitHub returned an invalid branch list.")
-        return [{"name": item.get("name", ""), "sha": (item.get("commit") or {}).get("sha", "")}
-                for item in values[:30]]
+        values = _require_json_array(
+            self.request("GET", f"/repos/{REPOSITORY}/branches?per_page=30", limit=1_000_000),
+            "GitHub returned an invalid branch list.",
+        )
+        branches = []
+        for item in values[:30]:
+            item = _require_json_object(item, "GitHub returned an invalid branch list entry.")
+            commit = _require_json_object(
+                item.get("commit"), "GitHub returned invalid branch commit metadata."
+            )
+            branches.append({"name": item.get("name", ""), "sha": commit.get("sha", "")})
+        return branches
 
     def pull_request(self, number):
         if type(number) is not int or not 1 <= number <= 1_000_000:
             raise CodingError("Enter a valid pull request number.")
-        value = self.request("GET", f"/repos/{REPOSITORY}/pulls/{number}", limit=200_000)
-        files = self.request("GET", f"/repos/{REPOSITORY}/pulls/{number}/files?per_page=50", limit=1_000_000)
+        value = _require_json_object(
+            self.request("GET", f"/repos/{REPOSITORY}/pulls/{number}", limit=200_000),
+            "GitHub returned an invalid pull-request response.",
+        )
+        base = _require_json_object(
+            value.get("base"), "GitHub returned incomplete pull-request metadata."
+        )
+        head = _require_json_object(
+            value.get("head"), "GitHub returned incomplete pull-request metadata."
+        )
+        body = value.get("body") or ""
+        if not isinstance(body, str):
+            raise CodingError("GitHub returned an invalid pull-request body.")
+        files = _require_json_array(
+            self.request("GET", f"/repos/{REPOSITORY}/pulls/{number}/files?per_page=50", limit=1_000_000),
+            "GitHub returned an invalid pull-request file list.",
+        )
+        changed_files = []
+        for item in files[:50]:
+            item = _require_json_object(item, "GitHub returned an invalid pull-request file entry.")
+            changed_files.append({
+                "path": item.get("filename", ""), "status": item.get("status", ""),
+                "additions": item.get("additions", 0), "deletions": item.get("deletions", 0),
+            })
         return {
-            "number": number, "title": value.get("title", ""), "body": (value.get("body") or "")[:12_000],
+            "number": number, "title": value.get("title", ""), "body": body[:12_000],
             "state": value.get("state", ""), "draft": bool(value.get("draft")),
-            "html_url": value.get("html_url", ""), "base": (value.get("base") or {}).get("ref", ""),
-            "head": (value.get("head") or {}).get("ref", ""),
-            "changed_files": [{"path": item.get("filename", ""), "status": item.get("status", ""),
-                               "additions": item.get("additions", 0), "deletions": item.get("deletions", 0)}
-                              for item in files[:50]] if isinstance(files, list) else [],
+            "html_url": value.get("html_url", ""), "base": base.get("ref", ""),
+            "head": head.get("ref", ""), "changed_files": changed_files,
         }
 
 
@@ -421,8 +494,11 @@ def connect_github(token):
         raise CodingError("Enter a valid GitHub fine-grained personal access token.")
     with GitHubAPI(token) as api:
         repo = api.repository()
-        api.request("GET", f"/repos/{REPOSITORY}/contents/README.md?ref={quote(repo['default_branch'], safe='')}",
-                    limit=500_000)
+        _require_json_object(
+            api.request("GET", f"/repos/{REPOSITORY}/contents/README.md?ref={quote(repo['default_branch'], safe='')}",
+                        limit=500_000),
+            "GitHub returned an invalid repository file response.",
+        )
     try:
         save_saved_credential(TOKEN_ACCOUNT, token, "verified")
     except KeychainError:
@@ -452,8 +528,11 @@ def github_status():
                 "message": "Connect a fine-grained token scoped to this repository."}
     with GitHubAPI(token) as api:
         repo = api.repository()
-        api.request("GET", f"/repos/{REPOSITORY}/contents/README.md?ref={quote(repo['default_branch'], safe='')}",
-                    limit=500_000)
+        _require_json_object(
+            api.request("GET", f"/repos/{REPOSITORY}/contents/README.md?ref={quote(repo['default_branch'], safe='')}",
+                        limit=500_000),
+            "GitHub returned an invalid repository file response.",
+        )
     return {"configured": True, "verified": True, "supported": True, "repository": REPOSITORY,
             "default_branch": repo["default_branch"], "private": repo["private"], "storage": "macOS Keychain",
             "message": "Repository/source read access verified. Publishing needs Contents: write; PR creation needs Pull requests: write."}
@@ -676,22 +755,31 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
             if path not in after:
                 tree.append({"path": path, "mode": modes.get(path, "100644"), "type": "blob", "sha": None})
                 continue
-            blob = api.request("POST", f"/repos/{REPOSITORY}/git/blobs", {
-                "content": base64.b64encode(after[path].encode("utf-8")).decode("ascii"),
-                "encoding": "base64",
-            }, limit=100_000)
+            blob = _require_json_object(
+                api.request("POST", f"/repos/{REPOSITORY}/git/blobs", {
+                    "content": base64.b64encode(after[path].encode("utf-8")).decode("ascii"),
+                    "encoding": "base64",
+                }, limit=100_000),
+                "GitHub did not create a valid source blob.",
+            )
             sha = blob.get("sha")
             if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", sha):
                 raise CodingError("GitHub did not create a valid source blob.")
             tree.append({"path": path, "mode": modes.get(path, "100644"), "type": "blob", "sha": sha})
-        new_tree = api.request("POST", f"/repos/{REPOSITORY}/git/trees",
-                               {"base_tree": commit["tree"]["sha"], "tree": tree}, limit=200_000)
+        new_tree = _require_json_object(
+            api.request("POST", f"/repos/{REPOSITORY}/git/trees",
+                        {"base_tree": commit["tree"]["sha"], "tree": tree}, limit=200_000),
+            "GitHub did not create a valid source tree.",
+        )
         tree_sha = new_tree.get("sha")
         if not isinstance(tree_sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", tree_sha):
             raise CodingError("GitHub did not create a valid source tree.")
-        new_commit = api.request("POST", f"/repos/{REPOSITORY}/git/commits", {
-            "message": f"coding: implement issue #{issue}", "tree": tree_sha, "parents": [revision],
-        }, limit=200_000)
+        new_commit = _require_json_object(
+            api.request("POST", f"/repos/{REPOSITORY}/git/commits", {
+                "message": f"coding: implement issue #{issue}", "tree": tree_sha, "parents": [revision],
+            }, limit=200_000),
+            "GitHub did not create a valid commit.",
+        )
         commit_sha = new_commit.get("sha")
         if not isinstance(commit_sha, str) or not re.fullmatch(r"[a-f0-9]{40,64}", commit_sha):
             raise CodingError("GitHub did not create a valid commit.")
@@ -701,9 +789,12 @@ def publish_snapshot(issue, revision, after, *, approved_base_branch, approved_b
         # complete base-identity read at the last possible point before it.
         validate_approved_base("during publication object preparation")
         try:
-            api.request("POST", f"/repos/{REPOSITORY}/git/refs", {
+            created_ref = _require_json_object(api.request("POST", f"/repos/{REPOSITORY}/git/refs", {
                 "ref": "refs/heads/" + branch, "sha": commit_sha,
-            }, limit=100_000)
+            }, limit=100_000), "GitHub returned an invalid publication reference response.")
+            _require_json_object(
+                created_ref.get("object"), "GitHub returned invalid publication reference metadata."
+            )
         except CodingError as create_error:
             # A second publisher outside this local listener may have created
             # the deterministic ref between lookup and POST. Reuse only if its

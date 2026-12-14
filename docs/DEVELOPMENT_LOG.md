@@ -1,3 +1,23 @@
+## 2026-12-13 — Mac validation: GitHub API response-shape remediation
+
+- Validated on macOS with Python 3.12.16, HTTPX 0.28.1 and HTTPcore 1.0.9.
+- GitHub broker tests: 95 passed using `python -m unittest tests.test_github_coding -q`.
+- Coding Agent and route regressions: 88 passed using `PYTHONPATH=tests python -m unittest tests.test_coding_agent tests.test_coding_routes -q`.
+- Full configured project check: `scripts/check.py` completed with **609 tests, OK**.
+- All four generated code indexes were regenerated twice; both runs were identical and covered 144 eligible files.
+- `git diff --check` passed.
+- Endpoint-specific response-shape validation preserves legitimate array responses from `GitHubAPI.request()` while returning fixed `CodingError` diagnostics for malformed endpoint payloads.
+- Validation used mocked responses. No live GitHub retrieval or write, Keychain operation, Docker runtime test, or Hydrogen inference was performed.
+
+## 2026-12-13 — Authenticated GitHub response shape validation
+
+- Added endpoint-specific JSON object/array validation for repository, ref, issue, commit, tree, branch-list, pull-request, pull-request-file-list, repository-file verification, and publication-write responses. Nested ref `object`, commit `tree`, branch `commit`, publication-ref `object`, and pull-request `base`/`head` objects are validated before field access. `GitHubAPI.request()` remains response-shape agnostic so legitimate array-returning endpoints continue to work.
+- Introduced a private not-found sentinel for `not_found_ok` requests so a confirmed HTTP 404 remains distinct from a successful JSON `null` body. An HTTP 200 `null` response is rejected by the endpoint wrapper rather than mistaken for an absent ref.
+- Added fixed `CodingError` diagnostics and mocked-response regressions for list/null/string/numeric roots, malformed nested objects, non-object branch and pull-request file entries, valid object and array responses, and response-content redaction. Fixtures send literal JSON `null` and the expected README metadata object.
+- Focused validation in the reconstructed exact-base source snapshot: `python -m unittest tests.test_github_coding -q` — **95 passed**; `python -m py_compile github_coding.py tests/test_github_coding.py` passed. Runtime versions: Python 3.13.5, HTTPX 0.28.1, HTTPcore 1.0.9. All four code indexes regenerated twice with identical hashes across 144 eligible files; `git diff --check` passed.
+- Attempted `python scripts/check.py` in this archive container: compilation and JavaScript checks ran, then 381 tests were discovered and the run failed with 288 import errors because `openai`, `mcp`, and `commonmark` are absent. This is an environment limitation; the complete configured suite still requires validation in the user's macOS `.venv`.
+- No live GitHub retrieval or write, Keychain operation, Docker runtime test, or Hydrogen inference was performed. No changes to response buffering, JSON complexity limits, Base64 decoding, Git blob hashes, source selection, pinned revisions, authorization, Hydrogen, or sandbox policy.
+
 ## 2026-12-13 — Agent A.2 Mac validation
 
 - Final macOS validation using Python 3.12.16: `scripts/check.py` completed with 601 tests passing.

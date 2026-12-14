@@ -1701,6 +1701,7 @@ class GitHubBrokerTests(unittest.TestCase):
             "default_branch": "main",
             "private": True,
         }
+        api.request.return_value = {"name": "README.md"}
         with (
             patch("github_coding.keychain_supported", return_value=True),
             patch("github_coding.GitHubAPI", return_value=api),
@@ -1912,6 +1913,174 @@ class GitHubBrokerTests(unittest.TestCase):
                         self.assertIsNone(api.pr_payload)
                     else:
                         self.assertEqual(api.pr_payload["draft"], True)
+
+
+    def _assert_json_endpoint_rejects(self, payload, call, diagnostic):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            if payload is None:
+                return httpx.Response(200, content=b"null", headers={"Content-Type": "application/json"})
+            return httpx.Response(200, json=payload)
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaises(CodingError) as raised:
+                call(api)
+        self.assertEqual(str(raised.exception), diagnostic)
+        self.assertNotIn("shape-response-secret-marker", str(raised.exception))
+        return requests
+
+    def test_object_endpoints_reject_list_null_string_and_numeric_roots(self):
+        revision = "a" * 40
+        cases = [
+            ("repository", lambda api: api.repository(), "GitHub returned an invalid repository response."),
+            ("ref", lambda api: api.ref("main"), "GitHub returned an invalid branch reference response."),
+            ("optional ref", lambda api: api.ref_optional("main"), "GitHub returned an invalid branch reference response."),
+            ("issue", lambda api: api.issue(7), "GitHub returned an invalid issue response."),
+            ("commit", lambda api: api.commit(revision), "GitHub returned an invalid commit response."),
+            ("tree", lambda api: api.tree("b" * 40), "GitHub returned an invalid tree response."),
+            ("pull request", lambda api: api.pull_request(7), "GitHub returned an invalid pull-request response."),
+        ]
+        invalid_roots = [([], "list"), (None, "null"), ("shape-response-secret-marker", "string"), (17, "number")]
+        for endpoint, call, diagnostic in cases:
+            for payload, label in invalid_roots:
+                with self.subTest(endpoint=endpoint, root=label):
+                    requests = self._assert_json_endpoint_rejects(payload, call, diagnostic)
+                    self.assertEqual(len(requests), 1)
+
+    def test_ref_optional_distinguishes_a_confirmed_404_from_json_null(self):
+        def not_found_handler(request):
+            return httpx.Response(404)
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(not_found_handler)) as api:
+            self.assertIsNone(api.ref_optional("missing"))
+
+        requests = self._assert_json_endpoint_rejects(
+            None, lambda api: api.ref_optional("main"),
+            "GitHub returned an invalid branch reference response.",
+        )
+        self.assertEqual(len(requests), 1)
+
+    def test_ref_and_commit_reject_unexpected_nested_object_types(self):
+        revision = "a" * 40
+        invalid_nested = [None, [], "shape-response-secret-marker", 17]
+        for nested in invalid_nested:
+            with self.subTest(endpoint="ref", nested_type=type(nested).__name__):
+                self._assert_json_endpoint_rejects(
+                    {"object": nested}, lambda api: api.ref("main"),
+                    "GitHub returned invalid branch reference metadata.",
+                )
+            with self.subTest(endpoint="commit", nested_type=type(nested).__name__):
+                self._assert_json_endpoint_rejects(
+                    {"sha": revision, "tree": nested}, lambda api: api.commit(revision),
+                    "GitHub returned invalid commit tree metadata.",
+                )
+
+    def test_pull_request_rejects_unexpected_nested_base_and_head_types(self):
+        invalid_nested = [None, [], "shape-response-secret-marker", 17]
+        for field in ("base", "head"):
+            for nested in invalid_nested:
+                with self.subTest(field=field, nested_type=type(nested).__name__):
+                    payload = {"base": {"ref": "main"}, "head": {"ref": "feature"}}
+                    payload[field] = nested
+                    requests = self._assert_json_endpoint_rejects(
+                        payload, lambda api: api.pull_request(7),
+                        "GitHub returned incomplete pull-request metadata.",
+                    )
+                    self.assertEqual(len(requests), 1, "invalid metadata must fail before requesting files")
+
+    def test_repository_tree_and_pull_request_fields_reject_wrong_shapes(self):
+        self._assert_json_endpoint_rejects(
+            {"full_name": 17, "default_branch": "main"}, lambda api: api.repository(),
+            "GitHub returned an unexpected repository.",
+        )
+        self._assert_json_endpoint_rejects(
+            {"tree": [None]}, lambda api: api.tree("b" * 40),
+            "GitHub source tree contains an invalid entry.",
+        )
+        self._assert_json_endpoint_rejects(
+            {"base": {"ref": "main"}, "head": {"ref": "feature"},
+             "body": {"secret": "shape-response-secret-marker"}},
+            lambda api: api.pull_request(7),
+            "GitHub returned an invalid pull-request body.",
+        )
+
+    def test_branch_list_rejects_non_object_entries_and_nested_commit_types(self):
+        for entry in (None, [], "shape-response-secret-marker", 17):
+            with self.subTest(entry_type=type(entry).__name__):
+                self._assert_json_endpoint_rejects(
+                    [entry], lambda api: api.list_branches(),
+                    "GitHub returned an invalid branch list entry.",
+                )
+        self._assert_json_endpoint_rejects(
+            [{"name": "main", "commit": []}], lambda api: api.list_branches(),
+            "GitHub returned invalid branch commit metadata.",
+        )
+
+    def test_pull_request_files_reject_non_array_roots_and_non_object_entries(self):
+        valid_pr = {"title": "T", "body": "B", "base": {"ref": "main"},
+                    "head": {"ref": "feature"}}
+        invalid_roots = (None, "shape-response-secret-marker", 17, {})
+        for payload in invalid_roots:
+            with self.subTest(files_root=type(payload).__name__):
+                def handler(request):
+                    if request.url.path.endswith("/files"):
+                        if payload is None:
+                            return httpx.Response(200, content=b"null", headers={"Content-Type": "application/json"})
+                        return httpx.Response(200, json=payload)
+                    return httpx.Response(200, json=valid_pr)
+                with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+                    with self.assertRaises(CodingError) as raised:
+                        api.pull_request(7)
+                self.assertEqual(str(raised.exception), "GitHub returned an invalid pull-request file list.")
+                self.assertNotIn("shape-response-secret-marker", str(raised.exception))
+
+        for entry in (None, [], "shape-response-secret-marker", 17):
+            with self.subTest(file_entry_type=type(entry).__name__):
+                def handler(request):
+                    if request.url.path.endswith("/files"):
+                        return httpx.Response(200, json=[entry])
+                    return httpx.Response(200, json=valid_pr)
+                with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+                    with self.assertRaises(CodingError) as raised:
+                        api.pull_request(7)
+                self.assertEqual(str(raised.exception), "GitHub returned an invalid pull-request file entry.")
+                self.assertNotIn("shape-response-secret-marker", str(raised.exception))
+
+    def test_valid_object_and_array_endpoint_shapes_remain_supported(self):
+        revision, tree_sha = "a" * 40, "b" * 40
+        prefix = f"/repos/{github_coding.REPOSITORY}"
+        responses = {
+            prefix: {"full_name": github_coding.REPOSITORY, "default_branch": "main", "private": True},
+            prefix + "/git/ref/heads/main": {"object": {"sha": revision}},
+            prefix + "/issues/7": {"number": 7, "title": "Issue", "body": "Details", "state": "open"},
+            prefix + f"/git/commits/{revision}": {"sha": revision, "tree": {"sha": tree_sha}},
+            prefix + f"/git/trees/{tree_sha}": {"tree": [{"path": "app.py", "type": "blob"}], "truncated": False},
+            prefix + "/branches": [{"name": "main", "commit": {"sha": revision}}],
+            prefix + "/pulls/7": {"title": "PR", "body": "Description", "base": {"ref": "main"},
+                                   "head": {"ref": "feature"}},
+            prefix + "/pulls/7/files": [{"filename": "app.py", "status": "modified",
+                                         "additions": 2, "deletions": 1}],
+        }
+
+        def handler(request):
+            if request.url.path not in responses:
+                raise AssertionError(f"Unexpected endpoint: {request.url.path}")
+            return httpx.Response(200, json=responses[request.url.path])
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            self.assertEqual(api.repository()["default_branch"], "main")
+            self.assertEqual(api.ref("main"), revision)
+            self.assertEqual(api.ref_optional("main"), revision)
+            self.assertEqual(api.issue(7)["title"], "Issue")
+            self.assertEqual(api.commit(revision)["tree"]["sha"], tree_sha)
+            self.assertEqual(api.tree(tree_sha)[0]["path"], "app.py")
+            self.assertEqual(api.list_branches(), [{"name": "main", "sha": revision}])
+            pull = api.pull_request(7)
+            self.assertEqual(pull["base"], "main")
+            self.assertEqual(pull["head"], "feature")
+            self.assertEqual(pull["changed_files"][0]["path"], "app.py")
 
 if __name__ == "__main__":
     unittest.main()
