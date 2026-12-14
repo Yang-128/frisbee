@@ -25,6 +25,17 @@ from workplace_memory import (
 from pgp_adversarial_cases import adversarial_pgp_fixtures
 
 
+
+def _retrieval_metadata(messages):
+    return {
+        "messages": messages,
+        "messages_scanned": len(messages),
+        "content_chars_processed": sum(len(str(row.get("content") or "")) for row in messages),
+        "budget_exhausted": False,
+    }
+
+
+
 def with_project_memory_row_adapter(test_method):
     """Adapt legacy conversation fixtures to the SQL-projection result shape."""
     @wraps(test_method)
@@ -3242,12 +3253,12 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             "-----END PGP PRIVATE KEY BLOCK-----\n"
             "SAFE_PROJECT_CONTEXT_AFTER deployment architecture\n"
         )
-        messages.return_value = [{
+        messages.return_value = _retrieval_metadata([{
             "conversation_id": "project-memory",
             "role": "user",
             "content": content,
             "created_at": "2026-12-08T12:00:00+00:00",
-        }]
+        }])
 
         result = search_project_memory("deployment architecture")
         serialized = json.dumps(result, ensure_ascii=False)
@@ -3557,12 +3568,12 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                 memory_content = "deployment architecture " + source
                 with patch(
                     "workplace_memory.list_project_memory_messages",
-                    return_value=[{
+                    return_value=_retrieval_metadata([{
                         "conversation_id": "malformed-pgp-project-memory",
                         "role": "user",
                         "content": memory_content,
                         "created_at": "2026-12-08T12:30:00+00:00",
-                    }],
+                    }]),
                 ):
                     result = search_project_memory("deployment architecture")
                 serialized = json.dumps(result, ensure_ascii=False)
@@ -3618,12 +3629,12 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
 
                 with patch(
                     "workplace_memory.list_project_memory_messages",
-                    return_value=[{
+                    return_value=_retrieval_metadata([{
                         "conversation_id": f"nested-dash-{dash_count}",
                         "role": "user",
                         "content": "deployment architecture " + source,
                         "created_at": "2026-12-08T12:45:00+00:00",
-                    }],
+                    }]),
                 ):
                     result = search_project_memory("deployment architecture")
                 serialized = json.dumps(result, ensure_ascii=False)
@@ -3756,12 +3767,12 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     self.assertNotIn(secret, before_snippet)
                 with patch(
                     "workplace_memory.list_project_memory_messages",
-                    return_value=[{
+                    return_value=_retrieval_metadata([{
                         "conversation_id": f"separator-{index}",
                         "role": "user",
                         "content": "deployment architecture " + source,
                         "created_at": "2026-12-08T13:00:00+00:00",
-                    }],
+                    }]),
                 ):
                     result = search_project_memory("deployment architecture")
                     after_result = search_project_memory("footerprobe")
@@ -3812,12 +3823,12 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
             self.assertEqual(_snippet(nested_source, [secret.casefold()]), "")
         with patch(
             "workplace_memory.list_project_memory_messages",
-            return_value=[{
+            return_value=_retrieval_metadata([{
                 "conversation_id": "multiple-nested",
                 "role": "assistant",
                 "content": "deployment architecture " + nested_source,
                 "created_at": "2026-12-08T13:05:00+00:00",
-            }],
+            }]),
         ):
             nested_result = search_project_memory("deployment architecture")
             nested_after_result = search_project_memory("footerprobe")
@@ -3861,12 +3872,12 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     self.assertNotIn(secret, after_snippet)
                 with patch(
                     "workplace_memory.list_project_memory_messages",
-                    return_value=[{
+                    return_value=_retrieval_metadata([{
                         "conversation_id": f"newline-{newline_index}",
                         "role": "user",
                         "content": "deployment architecture " + source,
                         "created_at": "2026-12-08T13:10:00+00:00",
-                    }],
+                    }]),
                 ):
                     result = search_project_memory("deployment architecture")
                     after_result = search_project_memory("leakcheck")
@@ -3943,12 +3954,12 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
 
         with patch(
             "workplace_memory.list_project_memory_messages",
-            return_value=[{
+            return_value=_retrieval_metadata([{
                 "conversation_id": "f01-shortened-dash-single-footer",
                 "role": "user",
                 "content": "deployment architecture " + f01_source,
                 "created_at": "2026-12-08T13:30:00+00:00",
-            }],
+            }]),
         ):
             f01_result = search_project_memory("deployment architecture")
         f01_result_rendered = repr(f01_result)
@@ -3973,12 +3984,12 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                 excerpt = _snippet(source, ["adversarial", "architecture"])
                 with patch(
                     "workplace_memory.list_project_memory_messages",
-                    return_value=[{
+                    return_value=_retrieval_metadata([{
                         "conversation_id": "pgp-adversarial-" + fixture["name"],
                         "role": "user",
                         "content": source,
                         "created_at": "2026-12-08T20:00:00+00:00",
-                    }],
+                    }]),
                 ):
                     result = search_project_memory("adversarial architecture")
                 rendered = repr(result)
@@ -4792,7 +4803,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     )
                     with patch(
                         "markdown_it.MarkdownIt.parse",
-                        return_value=[fake_token],
+                        return_value=_retrieval_metadata([fake_token]),
                     ):
                         classifications = _pgp_markdown_code_line_sets(
                             source, spans
