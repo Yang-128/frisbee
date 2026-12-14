@@ -7,7 +7,6 @@ from unittest.mock import Mock, patch
 
 from coding_agent import execute_action, run_issue, rate_limit_delay, MODEL, issue_plan, report_plan_progress, pending_plan, TOOLS, compact_messages, provider_error_category
 from coding_sandbox.policy import allowed_source
-from gemini_hydrogen import HydrogenBudget, HydrogenBudgetError
 from terminal_runner import make_patch, verified_snapshot, CodingError
 
 
@@ -236,154 +235,68 @@ class CodingTests(unittest.TestCase):
         self.assertEqual(result["usage"]["rate_retries"], 0)
         self.assertEqual(client.chat.completions.create.call_count, 2)
 
-    def test_hydrogen_invalid_usage_is_maximum_settled_and_stops_paid_inference(self):
+    def test_hydrogen_429_is_quota_blocked_and_not_retried(self):
         before = {"chat.py": "answer = False\n", "scripts/check.py": "pass\n"}
-        client = Mock()
-        response = completion(text="No source changes.")
-        response.usage = SimpleNamespace(prompt_tokens=True, completion_tokens=5)
-        client.chat.completions.create.return_value = response
-        budget = HydrogenBudget("fixture-key", 0.10)
-        with patch("gemini_hydrogen.count_request_tokens", return_value=1000):
-            result = run_issue(123, threading.Event(), Mock(),
-                fetch=lambda _: {"number": 123, "title": "Fixture", "body": "Fix result."},
-                source=lambda: ("a" * 40, before), workspace_factory=FakeWorkspace,
-                client_factory=lambda: client, usage=Mock(), pause=Mock(return_value=True),
-                provider="gemini", model="gemini-4-hydrogen", budget_guard=budget)
-        self.assertEqual(client.chat.completions.create.call_count, 1)
-        self.assertTrue(budget.overrun)
-        self.assertFalse(budget.reservation_active)
-        self.assertGreater(budget.spent, 0)
-        self.assertIn("invalid", result["reason"])
-
-    def test_hydrogen_count_preflight_failure_blocks_paid_inference(self):
-        before = {"chat.py": "answer = False\n", "scripts/check.py": "pass\n"}
-        client = Mock()
-        budget = HydrogenBudget("fixture-key", 0.10)
-        with patch("gemini_hydrogen.count_request_tokens",
-                   side_effect=HydrogenBudgetError("invalid count response")):
-            run_issue(123, threading.Event(), Mock(),
-                fetch=lambda _: {"number": 123, "title": "Fixture", "body": "Fix result."},
-                source=lambda: ("a" * 40, before), workspace_factory=FakeWorkspace,
-                client_factory=lambda: client, usage=Mock(), pause=Mock(return_value=True),
-                provider="gemini", model="gemini-4-hydrogen", budget_guard=budget)
-        client.chat.completions.create.assert_not_called()
-        self.assertEqual(budget.spent, 0)
-        self.assertEqual(budget.reserved, 0)
-        self.assertFalse(budget.reservation_active)
-
-    def test_hydrogen_429_releases_and_rereserves_before_successful_retry(self):
-        before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
-        error = RuntimeError("rate limited")
+        error = RuntimeError("quota exhausted")
         error.status_code = 429
-        error.response = SimpleNamespace(headers={"Retry-After": "4"})
         client = Mock()
-        workspace = FakeWorkspace(before, threading.Event())
-        budget = HydrogenBudget("fixture-key", 0.10)
-        reservations_at_dispatch = []
-        pause = Mock(side_effect=lambda *_args, **_kwargs: len(reservations_at_dispatch) < 2)
-        preflight_reservations = []
-        events = []
+        client.create.side_effect = error
+        checkpoints = []
+        result = run_issue(
+            123, threading.Event(), Mock(),
+            fetch=lambda _: {"number": 123, "title": "Fixture", "body": "Fix output."},
+            source=lambda: ("a" * 40, before),
+            workspace_factory=FakeWorkspace,
+            client_factory=lambda: client,
+            usage=Mock(),
+            pause=Mock(return_value=True),
+            provider="gemini", model="gemini-4-hydrogen",
+            checkpoint=lambda *args: checkpoints.append(args),
+        )
+        client.create.assert_called_once()
+        self.assertEqual(result["status"], "quota_blocked")
+        self.assertTrue(result["usage"]["quota_blocked"])
+        self.assertTrue(checkpoints)
 
-        def count_preflight(*_args, **_kwargs):
-            preflight_reservations.append(
-                (budget.reservation_active, float(budget.reserved))
-            )
-            events.append("preflight")
-            return 1000
+    def test_hydrogen_503_stops_without_automatic_retry(self):
+        before = {"chat.py": "answer = False\n", "scripts/check.py": "pass\n"}
+        error = RuntimeError("temporarily unavailable")
+        error.status_code = 503
+        client = Mock()
+        client.create.side_effect = error
+        result = run_issue(
+            123, threading.Event(), Mock(),
+            fetch=lambda _: {"number": 123, "title": "Fixture", "body": "Fix output."},
+            source=lambda: ("a" * 40, before),
+            workspace_factory=FakeWorkspace,
+            client_factory=lambda: client,
+            usage=Mock(),
+            pause=Mock(return_value=True),
+            provider="gemini", model="gemini-4-hydrogen",
+        )
+        client.create.assert_called_once()
+        self.assertEqual(result["status"], "temporarily_unavailable")
 
-        def request_with_reservation(**_kwargs):
-            events.append("dispatch")
-            reservations_at_dispatch.append(
-                (budget.reservation_active, float(budget.reserved))
-            )
-            if len(reservations_at_dispatch) == 1:
-                raise error
-            return completion(text="Fixed.")
-
-        client.chat.completions.create.side_effect = request_with_reservation
-        with patch("gemini_hydrogen.count_request_tokens", side_effect=count_preflight) as count_tokens:
-            result = run_issue(
-                123, threading.Event(), Mock(),
-                fetch=lambda _: {"number": 123, "title": "Fixture", "body": "Fix result."},
-                source=lambda: ("a" * 40, before),
-                workspace_factory=lambda *_: workspace,
-                client_factory=lambda: client,
-                usage=Mock(), pause=pause, provider="gemini",
-                model="gemini-4-hydrogen", budget_guard=budget,
-            )
-
-        # A fresh preflight must occur after the 429 and before the retry.
-        # Other preflights may also occur during run setup/finalization, so do
-        # not couple this behavior test to the helper's total call count.
-        self.assertGreaterEqual(count_tokens.call_count, 2)
-        first_dispatch = events.index("dispatch")
-        second_dispatch = events.index("dispatch", first_dispatch + 1)
-        self.assertIn("preflight", events[first_dispatch + 1:second_dispatch])
-        self.assertTrue(all(not active and amount == 0
-                            for active, amount in preflight_reservations))
-        self.assertEqual(client.chat.completions.create.call_count, 2)
-        self.assertEqual(len(reservations_at_dispatch), 2)
-        self.assertTrue(all(active for active, _amount in reservations_at_dispatch))
-        self.assertTrue(all(amount > 0 for _active, amount in reservations_at_dispatch))
-        self.assertEqual(reservations_at_dispatch[0][1], reservations_at_dispatch[1][1])
-        self.assertEqual(result["usage"]["attempts"], 2)
-        self.assertEqual(result["usage"]["requests"], 1)
-        self.assertEqual(result["usage"]["rate_retries"], 1)
-        self.assertTrue(any(call.args[1] == 65 for call in pause.call_args_list))
-
-        # Only the successful response's 10 input / 5 output tokens are charged.
-        expected_actual = (10 * 1.50 + 5 * 7.50) / 1_000_000
-        self.assertAlmostEqual(float(budget.spent), expected_actual)
-        self.assertEqual(budget.reserved, 0)
-        self.assertEqual(budget.reserved_input_tokens, 0)
-        self.assertFalse(budget.reservation_active)
-        self.assertFalse(budget.overrun)
-
-    def test_hydrogen_connection_and_timeout_failures_settle_maximum_and_stop(self):
-        class APIConnectionError(Exception):
-            pass
-
-        class APITimeoutError(Exception):
-            pass
-
-        before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
-        for error_type in (APIConnectionError, APITimeoutError):
-            with self.subTest(error_type=error_type.__name__):
-                error = error_type("uncertain request outcome")
-                client = Mock()
-                workspace = FakeWorkspace(before, threading.Event())
-                budget = HydrogenBudget("fixture-key", 0.10)
-                reservation_at_dispatch = []
-
-                def fail_after_recording_reservation(**_kwargs):
-                    reservation_at_dispatch.append(float(budget.reserved))
-                    raise error
-
-                client.chat.completions.create.side_effect = fail_after_recording_reservation
-                with patch("gemini_hydrogen.count_request_tokens", return_value=1000) as count_tokens:
-                    run_issue(
-                        123, threading.Event(), Mock(),
-                        fetch=lambda _: {"number": 123, "title": "Fixture", "body": "Fix result."},
-                        source=lambda: ("a" * 40, before),
-                        workspace_factory=lambda *_: workspace,
-                        client_factory=lambda: client,
-                        usage=Mock(), pause=Mock(return_value=True),
-                        provider="gemini", model="gemini-4-hydrogen",
-                        budget_guard=budget,
-                    )
-
-                self.assertEqual(client.chat.completions.create.call_count, 1)
-                self.assertEqual(count_tokens.call_count, 1)
-                self.assertEqual(len(reservation_at_dispatch), 1)
-                self.assertAlmostEqual(float(budget.spent), reservation_at_dispatch[0])
-                self.assertEqual(budget.reserved, 0)
-                self.assertEqual(budget.reserved_input_tokens, 0)
-                self.assertFalse(budget.reservation_active)
-                self.assertTrue(budget.overrun)
-
-                # An overrun blocks a new reservation before another preflight.
-                self.assertFalse(budget.reserve([], []))
-                self.assertEqual(count_tokens.call_count, 1)
+    def test_hydrogen_missing_usage_is_unknown_and_not_recorded_as_provider_usage(self):
+        before = {"chat.py": "answer = False\n", "scripts/check.py": "pass\n"}
+        client = Mock()
+        response = completion(text="No changes.")
+        response.usage = SimpleNamespace(prompt_tokens=None, completion_tokens=None)
+        client.create.return_value = response
+        usage = Mock()
+        result = run_issue(
+            123, threading.Event(), Mock(),
+            fetch=lambda _: {"number": 123, "title": "Fixture", "body": "Fix output."},
+            source=lambda: ("a" * 40, before),
+            workspace_factory=FakeWorkspace,
+            client_factory=lambda: client,
+            usage=usage,
+            pause=Mock(return_value=True),
+            provider="gemini", model="gemini-4-hydrogen",
+        )
+        self.assertTrue(result["usage"]["usage_unknown"])
+        self.assertEqual(result["usage"]["usage_source"], "unknown")
+        usage.assert_not_called()
 
     def test_retry_delay_is_bounded(self):
         error = SimpleNamespace(body=None, response=SimpleNamespace(headers={"Retry-After": "3600"}))
