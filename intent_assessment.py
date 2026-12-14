@@ -483,7 +483,7 @@ def assess_intent_with_model(
     configured_client = client.with_options(timeout=4.0, max_retries=0)
     request_args = {}
     if reasoning_effort in {
-        "minimal", "low", "medium", "high", "xhigh", "max"
+        "none", "minimal", "low", "medium", "high", "xhigh", "max"
     }:
         request_args["reasoning_effort"] = reasoning_effort
 
