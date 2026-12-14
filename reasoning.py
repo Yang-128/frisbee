@@ -58,7 +58,7 @@ def register_reasoning_capability(
     if mandatory:
         efforts = tuple(effort for effort in efforts if effort != "none")
     _DYNAMIC_MODEL_CAPABILITIES[(provider, model)] = {
-        "parameter": "reasoning_effort",
+        "parameter": "reasoning.effort",
         "mode": "manual_or_auto",
         "efforts": list(efforts),
         "default": default_effort if default_effort in efforts else "medium",
@@ -211,4 +211,10 @@ def reasoning_request_kwargs(
     )
     if effort is None:
         return {}
-    return {"reasoning_effort": effort}
+    capabilities = reasoning_capabilities(provider, model)
+    parameter = capabilities.get("parameter") if capabilities else None
+    if parameter == "reasoning_effort":
+        return {"reasoning_effort": effort}
+    if parameter == "reasoning.effort":
+        return {"reasoning": {"effort": effort}}
+    return {}
