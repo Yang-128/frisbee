@@ -8,6 +8,7 @@ from tool_loading import (
     tool_name,
     should_skip_tool_registry,
     is_contextual_continuation,
+    required_apps_for_continuation,
 )
 
 
@@ -84,6 +85,26 @@ class ToolLoadingTests(unittest.TestCase):
         self.assertTrue(is_contextual_continuation("Complete it"))
         self.assertTrue(is_contextual_continuation("Go ahead."))
         self.assertFalse(is_contextual_continuation("What is a prime number?"))
+
+    def test_schedule_followup_complete_it_recovers_calendar_and_tasks_scope(self):
+        required = required_apps_for_continuation(
+            "Complete it",
+            "Please schedule my week and organize my agenda.",
+            self.registry,
+        )
+        self.assertEqual(
+            required,
+            ["google_calendar", "google_tasks"],
+        )
+
+    def test_non_continuation_does_not_inherit_previous_app_scope(self):
+        self.assertIsNone(
+            required_apps_for_continuation(
+                "What is a prime number?",
+                "Please schedule my week.",
+                self.registry,
+            )
+        )
 
     def test_initial_selection_returns_app_ids(self):
         apps, mode = select_initial_apps(
