@@ -53,6 +53,17 @@ def recovery_write_boundary(events):
     }
 
 
+def recovery_matches_latest_turn(candidate, latest_user_message):
+    """Only resume when no newer user turn intervened after this run."""
+    if not isinstance(candidate, dict) or not isinstance(latest_user_message, dict):
+        return False
+    run = candidate.get("run") or {}
+    return (
+        isinstance(run.get("origin_message_id"), int)
+        and run.get("origin_message_id") == latest_user_message.get("id")
+    )
+
+
 def recovery_system_instruction(original_request, run, events):
     """Build a bounded recovery instruction without copying event payloads."""
     boundary = recovery_write_boundary(events)
