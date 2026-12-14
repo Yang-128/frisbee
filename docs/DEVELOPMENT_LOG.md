@@ -1,3 +1,12 @@
+## 2026-12-14 — Migrate project-scoped memory identity to Frisbee
+
+- Replaced the supported project association key with the exact value `frisbee` across the chat request schema, one-turn composer payload, storage allowlist, workplace-memory retrieval constant and security fixtures. Missing/null keys remain unassociated and the UI checkbox remains unchecked by default.
+- Added an idempotent SQLite startup migration that rewrites existing `my-ai-agent` project associations to `frisbee` without modifying message bodies, images, documents or timestamps. Unassociated NULL rows are untouched. The old key is rejected for new writes and project-scope retrieval requests.
+- Preserved the project-memory SQL projection as exactly `conversation_id`, `role`, `content` and `created_at`. Project-scoped chat continues to load only exact-key messages, exclude unassociated history/attachments and remove global conversation-history tools. Coding-mode historical retrieval remains independently opt-in and labels retrieved content as untrusted evidence.
+- Updated the current data-flow, feature and coding-mode security documentation. Updated coding-mode repository targeting and its project-memory label to the renamed `Yang-128/frisbee` repository/product.
+- Added regressions for idempotent legacy-key migration, preservation of associated attachments and message data, untouched NULL associations, rejection of the legacy key, API default-off behavior and the unchecked composer.
+- Validation is pending on the final integrated branch. The four generated repository indexes must be regenerated and verified before merge.
+
 ## 2026-12-13 — Simplify Frisbee's README tagline
 
 - Consolidated the three introductory brand lines into two: retained "Your AI. Your way. Your freedom." and combined the frisbee/tool metaphor with the human-creativity message as "AI is the frisbee. The game is yours to create."
