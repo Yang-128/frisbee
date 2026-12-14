@@ -24,7 +24,6 @@ GEMINI_LIMITS = {
     "gemini-3-flash": {"rpm": 5, "tpm": 250000, "rpd": 20},
     "gemini-3.1-flash-lite": {"rpm": 15, "tpm": 250000, "rpd": 500},
     "gemini-3.6-flash": {"rpm": 5, "tpm": 250000, "rpd": 20},
-    "gemini-4-hydrogen": {"rpm": 5, "tpm": 250000, "rpd": 20},
 
     # Gemma models
     "gemma-4-26b": {"rpm": 30, "tpm": 16000, "rpd": 14400},
@@ -1497,3 +1496,71 @@ def get_latest_execution(conversation_id, after_seq=0):
             (conversation_id,),
         ).fetchone()
     return get_execution(run["run_id"], after_seq) if run else None
+
+
+def reserve_hydrogen_free_request(project_id, *, rpm_limit=None, input_tpm_limit=None, rpd_limit=None):
+    """Persist one Hydrogen Free Tier request and enforce known project dashboard limits."""
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError("A verified Gemini project ID is required for quota accounting.")
+    for value in (rpm_limit, input_tpm_limit, rpd_limit):
+        if value is not None and (type(value) is not int or value <= 0):
+            raise ValueError("Hydrogen quota values must be positive integers or unknown.")
+
+    current = datetime.now(timezone.utc)
+    minute_start = (current - timedelta(minutes=1)).isoformat()
+    pacific = ZoneInfo("America/Los_Angeles")
+    today = current.astimezone(pacific).date()
+    day_start = datetime(today.year, today.month, today.day, tzinfo=pacific).astimezone(timezone.utc).isoformat()
+    event_id = uuid.uuid4().hex
+
+    with connect() as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS hydrogen_free_quota_events (
+                event_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                input_tokens INTEGER,
+                created_at TEXT NOT NULL
+            )
+        """)
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_hydrogen_free_quota_project_time "
+            "ON hydrogen_free_quota_events(project_id, created_at)"
+        )
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""
+            SELECT
+                COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS rpm_requests,
+                COALESCE(SUM(CASE WHEN created_at >= ? THEN COALESCE(input_tokens, 0) ELSE 0 END), 0) AS input_tokens,
+                COALESCE(SUM(CASE WHEN created_at >= ? AND input_tokens IS NULL THEN 1 ELSE 0 END), 0) AS unknown_input_requests,
+                COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS daily_requests
+            FROM hydrogen_free_quota_events WHERE project_id = ?
+        """, (minute_start, minute_start, minute_start, day_start, project_id)).fetchone()
+        if rpm_limit is not None and row["rpm_requests"] >= rpm_limit:
+            raise ValueError("The configured Gemini Hydrogen RPM limit is exhausted.")
+        if rpd_limit is not None and row["daily_requests"] >= rpd_limit:
+            raise ValueError("The configured Gemini Hydrogen RPD limit is exhausted.")
+        if input_tpm_limit is not None:
+            if row["unknown_input_requests"]:
+                raise ValueError("Recent Gemini Hydrogen input usage is unknown; TPM availability cannot be verified.")
+            if row["input_tokens"] >= input_tpm_limit:
+                raise ValueError("The configured Gemini Hydrogen input TPM limit is exhausted.")
+        db.execute("""
+            INSERT INTO hydrogen_free_quota_events(event_id, project_id, input_tokens, created_at)
+            VALUES (?, ?, NULL, ?)
+        """, (event_id, project_id, current.isoformat()))
+    return event_id
+
+
+def settle_hydrogen_free_request(event_id, input_tokens):
+    """Set provider-reported input usage for one quota reservation."""
+    if not isinstance(event_id, str) or not re.fullmatch(r"[a-f0-9]{32}", event_id):
+        raise ValueError("Invalid Hydrogen quota reservation identifier.")
+    if input_tokens is not None and (type(input_tokens) is not int or input_tokens < 0):
+        raise ValueError("Provider-reported input usage must be a non-negative integer or unknown.")
+    with connect() as db:
+        result = db.execute("""
+            UPDATE hydrogen_free_quota_events SET input_tokens = ?
+            WHERE event_id = ? AND input_tokens IS NULL
+        """, (input_tokens, event_id))
+        if result.rowcount != 1:
+            raise ValueError("Hydrogen quota reservation was missing or already settled.")
