@@ -5,7 +5,7 @@
 - Preserved the project-memory SQL projection as exactly `conversation_id`, `role`, `content` and `created_at`. Project-scoped chat continues to load only exact-key messages, exclude unassociated history/attachments and remove global conversation-history tools. Coding-mode historical retrieval remains independently opt-in and labels retrieved content as untrusted evidence.
 - Updated the current data-flow, feature and coding-mode security documentation. Updated coding-mode repository targeting and its project-memory label to the renamed `Yang-128/frisbee` repository/product.
 - Added regressions for idempotent legacy-key migration, preservation of associated attachments and message data, untouched NULL associations, rejection of the legacy key, API default-off behavior and the unchecked composer.
-- Validation is pending on the final integrated branch. The four generated repository indexes must be regenerated and verified before merge.
+- Validation on exact integrated HEAD `3bf3c83d6c0089503e7ddefb77090460bb5d4a07`: GitHub Actions push run [#49237942041](https://github.com/Yang-128/frisbee/actions/runs/49237942041) passed. Focused workplace-memory security suite: **108 tests, OK**. Full repository check: **395 tests, OK**. All four generated repository indexes were regenerated twice, and `git diff --exit-code` passed after both generations. Repository inventory: **136 files**. Python compilation and browser JavaScript syntax checks also passed in the same workflow.
 
 ## 2026-12-13 — Simplify Frisbee's README tagline
 
