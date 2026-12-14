@@ -45,7 +45,12 @@ from workflows import (
     workflow_apps,
 )
 from providers import get_provider_client, get_provider_model
-from intent_assessment import assess_intent, assess_intent_with_model
+from intent_assessment import (
+    assess_intent,
+    assess_intent_with_model,
+    should_skip_model_intent_assessment,
+)
+from reasoning import reasoning_request_kwargs
 from school_timetable import weekly_school_actions
 from calendar_approval import create_pending_calendar_actions
 from task_approval import only_list_task_title, prepare_google_task_proposal, prepare_only_list_create
@@ -697,9 +702,29 @@ def chat(request: ChatRequest):
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
 
-    response_verbosity = load_preferences()["preferences"][
-        "response_verbosity"
-    ]
+    turn_preferences = load_preferences()["preferences"]
+    response_verbosity = turn_preferences["response_verbosity"]
+    model_reasoning_preferences = turn_preferences.get(
+        "reasoning_effort_by_model", {}
+    )
+    reasoning_preference = model_reasoning_preferences.get(
+        f"{request.provider}:{selected_model}", "auto"
+    )
+    reasoning_kwargs = reasoning_request_kwargs(
+        request.provider,
+        selected_model,
+        reasoning_preference,
+        message,
+        has_images=bool(images),
+        has_document=document is not None,
+    )
+    assessment_reasoning_effort = (
+        reasoning_preference
+        if reasoning_preference != "auto"
+        else "low"
+    )
+    if not reasoning_kwargs:
+        assessment_reasoning_effort = None
     run_id = str(uuid.uuid4())
     if workflow_run and not activate_workflow_run(
         request.workflow_run_id,
@@ -717,7 +742,12 @@ def chat(request: ChatRequest):
     if not request.retry_without_saving and not workflow_run:
         try:
             intent_result = assess_intent(message, prior_history)
-            if intent_result.get("intent_type") != "clarification_answer":
+            if (
+                intent_result.get("intent_type") != "clarification_answer"
+                and not should_skip_model_intent_assessment(
+                    message, prior_history
+                )
+            ):
                 intent_result = assess_intent_with_model(
                     message,
                     prior_history,
@@ -725,6 +755,7 @@ def chat(request: ChatRequest):
                     selected_model,
                     document=document,
                     has_images=bool(images),
+                    reasoning_effort=assessment_reasoning_effort,
                 )
         except Exception as error:
             # Assessment is advisory. Preserve the ordinary chat path on any
@@ -1302,6 +1333,7 @@ def chat(request: ChatRequest):
                     "model": selected_model,
                     "messages": [system_message, *messages],
                     "max_tokens": 2048,
+                    **reasoning_kwargs,
                 }
                 if tool_calling_supported:
                     request_args["tools"] = available_tools
@@ -1932,6 +1964,7 @@ def chat(request: ChatRequest):
                         model=selected_model,
                         messages=[system_message, *messages],
                         max_tokens=2048,
+                        **reasoning_kwargs,
                     )
 
                     headers = response.headers
