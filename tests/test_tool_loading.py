@@ -6,6 +6,9 @@ from tool_loading import (
     select_initial_apps,
     expand_apps,
     tool_name,
+    should_skip_tool_registry,
+    is_contextual_continuation,
+    required_apps_for_continuation,
 )
 
 
@@ -51,6 +54,57 @@ class ToolLoadingTests(unittest.TestCase):
         )
         self.assertEqual(tools, [])
         self.assertEqual(mode, "general")
+
+    def test_greetings_skip_registry_and_tool_loading(self):
+        for message in ("Hi", "Hello!", "Good morning"):
+            with self.subTest(message=message):
+                self.assertTrue(should_skip_tool_registry(message))
+                self.assertEqual(
+                    select_initial_tools(message, self.registry),
+                    ([], "general"),
+                )
+
+    def test_clear_general_knowledge_question_skips_registry(self):
+        message = "What is a prime number?"
+        self.assertTrue(should_skip_tool_registry(message))
+        self.assertEqual(
+            select_initial_tools(message, self.registry),
+            ([], "general"),
+        )
+
+    def test_personal_or_current_data_question_does_not_skip_registry(self):
+        for message in ("What is my schedule today?", "What are the latest AI updates?"):
+            with self.subTest(message=message):
+                self.assertFalse(should_skip_tool_registry(message))
+
+    def test_numeric_calculations_do_not_take_the_no_tool_fast_path(self):
+        self.assertFalse(should_skip_tool_registry("Calculate 15% of 80."))
+        self.assertFalse(should_skip_tool_registry("Convert 12 km to miles."))
+
+    def test_continuation_is_recognized_for_contextual_recovery(self):
+        self.assertTrue(is_contextual_continuation("Complete it"))
+        self.assertTrue(is_contextual_continuation("Go ahead."))
+        self.assertFalse(is_contextual_continuation("What is a prime number?"))
+
+    def test_schedule_followup_complete_it_recovers_calendar_and_tasks_scope(self):
+        required = required_apps_for_continuation(
+            "Complete it",
+            "Please schedule my week and organize my agenda.",
+            self.registry,
+        )
+        self.assertEqual(
+            required,
+            ["google_calendar", "google_tasks"],
+        )
+
+    def test_non_continuation_does_not_inherit_previous_app_scope(self):
+        self.assertIsNone(
+            required_apps_for_continuation(
+                "What is a prime number?",
+                "Please schedule my week.",
+                self.registry,
+            )
+        )
 
     def test_initial_selection_returns_app_ids(self):
         apps, mode = select_initial_apps(

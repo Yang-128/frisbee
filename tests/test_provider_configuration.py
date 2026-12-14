@@ -17,6 +17,7 @@ import app
 from providers import (
     PROVIDERS,
     provider_enabled,
+    provider_key,
     get_provider_client,
     get_provider_model,
     get_available_models,
@@ -134,6 +135,26 @@ class ProviderConfigurationTests(unittest.TestCase):
         self.assertEqual(
             os.stat(self.path).st_mode & 0o777, 0o600
         )
+
+    def test_meta_environment_key_accepts_official_and_app_specific_names(self):
+        with (
+            patch.dict(os.environ, {"MODEL_API_KEY": "official-model-key"}, clear=True),
+            patch("providers.read_saved_credential", return_value=None),
+        ):
+            self.assertEqual(provider_key("meta"), "official-model-key")
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "MODEL_API_KEY": "official-model-key",
+                    "META_API_KEY": "app-meta-key",
+                },
+                clear=True,
+            ),
+            patch("providers.read_saved_credential", return_value=None),
+        ):
+            self.assertEqual(provider_key("meta"), "app-meta-key")
 
     @patch("providers.provider_key")
     def test_disabled_provider_blocks_client(self, key):
@@ -362,7 +383,7 @@ class ProviderConfigurationTests(unittest.TestCase):
         exported = export_app_configuration_endpoint()
 
         self.assertEqual(exported["format"], "my-ai-agent-configuration")
-        self.assertEqual(exported["version"], 3)
+        self.assertEqual(exported["version"], 4)
         self.assertEqual(
             exported["sections"]["providers"], self.payload()
         )
@@ -416,6 +437,34 @@ class ProviderConfigurationTests(unittest.TestCase):
             "detailed",
         )
         self.assertEqual(len(storage.list_workflows()), 1)
+
+    def test_v3_app_bundle_migrates_preferences_to_v4_shape(self):
+        payload = {
+            "format": "my-ai-agent-configuration",
+            "version": 3,
+            "sections": {
+                "providers": self.payload("enabled"),
+                "preferences": {
+                    "version": 1,
+                    "preferences": {"response_verbosity": "detailed"},
+                },
+                "workflows": [],
+            },
+        }
+        migrated = config.validate_app_configuration(
+            payload, PROVIDERS, self.tool_definitions
+        )
+        self.assertEqual(migrated["version"], 4)
+        self.assertEqual(
+            migrated["sections"]["preferences"],
+            {
+                "version": 2,
+                "preferences": {
+                    "response_verbosity": "detailed",
+                    "reasoning_effort_by_model": {},
+                },
+            },
+        )
 
     def test_app_configuration_preview_shows_changes_without_writing(self):
         self.save()

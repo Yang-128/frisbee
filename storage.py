@@ -239,6 +239,21 @@ def init_db():
         if "project_key" not in columns:
             db.execute("ALTER TABLE messages ADD COLUMN project_key TEXT")
 
+        execution_columns = {
+            row["name"]
+            for row in db.execute(
+                "PRAGMA table_info(execution_runs)"
+            ).fetchall()
+        }
+        if "origin_message_id" not in execution_columns:
+            db.execute(
+                "ALTER TABLE execution_runs ADD COLUMN origin_message_id INTEGER"
+            )
+        if "resume_of_run_id" not in execution_columns:
+            db.execute(
+                "ALTER TABLE execution_runs ADD COLUMN resume_of_run_id TEXT"
+            )
+
         # Partial index keeps project-scoped lookups away from unrelated messages.
         db.execute(
             """CREATE INDEX IF NOT EXISTS idx_messages_project_scope
@@ -400,7 +415,7 @@ def get_latest_user_message(conversation_id):
     """Fetch only the latest persisted user turn, including its private attachments."""
     with connect() as db:
         row = db.execute(
-            """SELECT role, content, images, document, project_key
+            """SELECT id, role, content, images, document, project_key
                FROM messages
                WHERE conversation_id = ? AND role = 'user'
                ORDER BY id DESC LIMIT 1""",
@@ -487,7 +502,7 @@ def save_message(
     timestamp = now()
 
     with connect() as db:
-        db.execute(
+        cursor = db.execute(
             """INSERT INTO messages
                (conversation_id, role, content, images, document, project_key, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -501,6 +516,7 @@ def save_message(
                 timestamp,
             )
         )
+        message_id = cursor.lastrowid
 
         if role == "user":
             conversation = db.execute(
@@ -524,6 +540,8 @@ def save_message(
             "UPDATE conversations SET updated_at = ? WHERE id = ?",
             (timestamp, conversation_id)
         )
+
+    return message_id
 
 
 def parse_reset_seconds(value):
@@ -1363,15 +1381,25 @@ def get_workflow_run(run_id, db=None):
 
 
 
-def start_execution(run_id, conversation_id):
-    """Create a durable execution record before streaming begins."""
+def start_execution(
+    run_id,
+    conversation_id,
+    *,
+    origin_message_id=None,
+    resume_of_run_id=None,
+):
+    """Create a durable run linked to its originating user turn."""
     timestamp = now()
     with connect() as db:
         db.execute(
             """INSERT INTO execution_runs
-               (run_id, conversation_id, status, created_at, updated_at, latest_seq)
-               VALUES (?, ?, 'running', ?, ?, 0)""",
-            (run_id, conversation_id, timestamp, timestamp),
+               (run_id, conversation_id, status, created_at, updated_at,
+                latest_seq, origin_message_id, resume_of_run_id)
+               VALUES (?, ?, 'running', ?, ?, 0, ?, ?)""",
+            (
+                run_id, conversation_id, timestamp, timestamp,
+                origin_message_id, resume_of_run_id,
+            ),
         )
     return run_id
 
@@ -1380,11 +1408,12 @@ def append_execution_event(run_id, kind, status, step_id=None, detail=None):
     """Append one redacted execution transition and update its current status."""
     allowed_kinds = {
         "run_start", "tool_start", "tool_end", "tool_failed",
-        "approval_needed", "approval_resolved", "run_completed", "run_failed",
+        "approval_needed", "approval_resolved", "run_completed",
+        "response_ready", "run_failed",
     }
     allowed_statuses = {
         "running", "completed", "failed", "waiting_for_approval",
-        "interrupted",
+        "interrupted", "response_ready",
     }
     if kind not in allowed_kinds or status not in allowed_statuses:
         raise ValueError("Unsupported execution event.")
@@ -1468,7 +1497,8 @@ def get_execution(run_id, after_seq=0):
     with connect() as db:
         run = db.execute(
             """SELECT run_id, conversation_id, status, created_at,
-                      updated_at, latest_seq
+                      updated_at, latest_seq, origin_message_id,
+                      resume_of_run_id
                FROM execution_runs WHERE run_id = ?""",
             (run_id,),
         ).fetchone()
@@ -1485,6 +1515,101 @@ def get_execution(run_id, after_seq=0):
         "protocol_version": 1,
         "run": dict(run),
         "events": [dict(event) for event in events],
+    }
+
+
+def get_latest_recoverable_execution(conversation_id):
+    """Return the latest failed run, root request, and all prior run events.
+
+    A resumed run points to its immediate parent. Walking that chain preserves
+    the original task and side-effect history across repeated recovery attempts.
+    Explicitly declined approvals are never auto-resumed.
+    """
+    with connect() as db:
+        latest = db.execute(
+            """SELECT run_id, conversation_id, status, created_at,
+                      updated_at, latest_seq, origin_message_id,
+                      resume_of_run_id
+               FROM execution_runs
+               WHERE conversation_id = ?
+               ORDER BY created_at DESC LIMIT 1""",
+            (conversation_id,),
+        ).fetchone()
+        if (
+            not latest
+            or latest["status"] not in {"failed", "interrupted"}
+            or not latest["origin_message_id"]
+        ):
+            return None
+
+        chain = [dict(latest)]
+        seen = {latest["run_id"]}
+        parent_id = latest["resume_of_run_id"]
+        while parent_id:
+            if parent_id in seen:
+                return None
+            parent = db.execute(
+                """SELECT run_id, conversation_id, status, created_at,
+                          updated_at, latest_seq, origin_message_id,
+                          resume_of_run_id
+                   FROM execution_runs
+                   WHERE run_id = ? AND conversation_id = ?""",
+                (parent_id, conversation_id),
+            ).fetchone()
+            if not parent or not parent["origin_message_id"]:
+                return None
+            parent_dict = dict(parent)
+            chain.append(parent_dict)
+            seen.add(parent_id)
+            parent_id = parent_dict["resume_of_run_id"]
+
+        root_message_id = chain[-1]["origin_message_id"]
+        all_events = []
+        for run_item in reversed(chain):
+            rows = db.execute(
+                """SELECT run_id, seq, kind, step_id, status, detail, created_at
+                   FROM execution_events
+                   WHERE run_id = ?
+                   ORDER BY seq""",
+                (run_item["run_id"],),
+            ).fetchall()
+            all_events.extend(dict(row) for row in rows)
+
+        if any(
+            event["kind"] == "approval_resolved"
+            and event["status"] == "failed"
+            for event in all_events
+        ):
+            return None
+
+        message = db.execute(
+            """SELECT id, role, content, images, document, project_key
+               FROM messages
+               WHERE id = ? AND conversation_id = ? AND role = 'user'""",
+            (root_message_id, conversation_id),
+        ).fetchone()
+        if not message:
+            return None
+
+    originating_message = dict(message)
+    try:
+        originating_message["images"] = json.loads(
+            originating_message.get("images") or "[]"
+        )
+    except (TypeError, ValueError):
+        originating_message["images"] = []
+    try:
+        originating_message["document"] = json.loads(
+            originating_message.get("document") or "null"
+        )
+    except (TypeError, ValueError):
+        originating_message["document"] = None
+
+    return {
+        "run": dict(latest),
+        "chain": chain,
+        "events": all_events,
+        "originating_message": originating_message,
     }
 
 

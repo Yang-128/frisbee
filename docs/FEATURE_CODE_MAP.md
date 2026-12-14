@@ -26,17 +26,17 @@
 
 ### Frontend behavior — `static/app.js`
 
-- **L2249** Page navigation: `async function showUsage() {`
-- **L2264** Return navigation: `function showChat() {`
-- **L2279** Reset countdown renderer: `function updateResetCountdowns() {`
-- **L2323** Usage data loading and rendering: `async function refreshUsage() {`
-- **L2332** Usage API request: `const refreshResponse = await fetch("/api/usage/refresh", {`
-- **L2341** Usage API request: `const response = await fetch("/api/usage");`
-- **L2393** Daily quota status: `function isDailyLimitReached(item) {`
-- **L2406** Quota availability check: `function hasKnownDailyLimit(item) {`
-- **L2513** Quota formatting: `function quotaText(used, limit) {`
-- **L2628** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
-- **L2652** Refresh event: `.addEventListener("click", refreshUsage);`
+- **L2400** Page navigation: `async function showUsage() {`
+- **L2415** Return navigation: `function showChat() {`
+- **L2430** Reset countdown renderer: `function updateResetCountdowns() {`
+- **L2474** Usage data loading and rendering: `async function refreshUsage() {`
+- **L2483** Usage API request: `const refreshResponse = await fetch("/api/usage/refresh", {`
+- **L2492** Usage API request: `const response = await fetch("/api/usage");`
+- **L2544** Daily quota status: `function isDailyLimitReached(item) {`
+- **L2557** Quota availability check: `function hasKnownDailyLimit(item) {`
+- **L2664** Quota formatting: `function quotaText(used, limit) {`
+- **L2779** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
+- **L2803** Refresh event: `.addEventListener("click", refreshUsage);`
 
 ### Backend API and refresh — `app.py`
 
@@ -62,66 +62,66 @@
 - **L136** Rolling usage event table/query: `ON usage_events(created_at);`
 - **L138** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
 - **L139** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
-- **L549** Daily quota persistence: `def record_usage(`
-- **L571** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L583** Daily quota table/query: `usage_daily.requests_limit`
-- **L587** Daily quota table/query: `usage_daily.requests_remaining`
-- **L591** Daily quota table/query: `usage_daily.requests_reset`
-- **L595** Daily quota table/query: `usage_daily.tokens_limit`
-- **L597** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
-- **L601** Daily quota table/query: `usage_daily.next_replenishment_at`
-- **L612** Rolling request event persistence: `def record_provider_request(`
-- **L626** Rolling usage event table/query: `INSERT INTO usage_events (`
-- **L646** Daily quota table/query: `FROM usage_daily`
-- **L656** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L675** Daily and rolling usage aggregation: `def get_daily_usage():`
-- **L700** Daily quota table/query: `FROM usage_daily AS u`
-- **L718** Rolling usage event table/query: `FROM usage_events`
-- **L725** Rolling usage event table/query: `FROM usage_events`
-- **L737** Rolling usage event table/query: `FROM usage_events`
-- **L915** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
-- **L921** Turn statistics table/query: `INSERT INTO usage_turns (`
-- **L932** Turn statistics aggregation: `def get_turn_usage():`
-- **L953** Rolling usage event table/query: `FROM usage_events`
-- **L968** Turn statistics table/query: `FROM usage_turns AS t`
+- **L567** Daily quota persistence: `def record_usage(`
+- **L589** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L601** Daily quota table/query: `usage_daily.requests_limit`
+- **L605** Daily quota table/query: `usage_daily.requests_remaining`
+- **L609** Daily quota table/query: `usage_daily.requests_reset`
+- **L613** Daily quota table/query: `usage_daily.tokens_limit`
+- **L615** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
+- **L619** Daily quota table/query: `usage_daily.next_replenishment_at`
+- **L630** Rolling request event persistence: `def record_provider_request(`
+- **L644** Rolling usage event table/query: `INSERT INTO usage_events (`
+- **L664** Daily quota table/query: `FROM usage_daily`
+- **L674** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L693** Daily and rolling usage aggregation: `def get_daily_usage():`
+- **L718** Daily quota table/query: `FROM usage_daily AS u`
+- **L736** Rolling usage event table/query: `FROM usage_events`
+- **L743** Rolling usage event table/query: `FROM usage_events`
+- **L755** Rolling usage event table/query: `FROM usage_events`
+- **L933** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
+- **L939** Turn statistics table/query: `INSERT INTO usage_turns (`
+- **L950** Turn statistics aggregation: `def get_turn_usage():`
+- **L971** Rolling usage event table/query: `FROM usage_events`
+- **L986** Turn statistics table/query: `FROM usage_turns AS t`
 
 ### Usage styling — `static/style.css`
 
-- **L426** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L609** Page layout: `.usage-page {`
-- **L617** Page heading: `.usage-heading h1 {`
-- **L622** Page heading: `.usage-heading p,`
-- **L628** Summary grid: `.usage-summary {`
-- **L635** Summary cards: `.usage-card {`
-- **L642** Summary cards: `.usage-card span {`
-- **L647** Summary cards: `.usage-card strong {`
-- **L653** Section layout: `.usage-section h2 {`
-- **L801** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L830** Provider grid: `.provider-status-grid {`
-- **L837** Provider cards: `.provider-status-card {`
-- **L847** Provider cards: `.provider-status-card:hover {`
-- **L887** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L1055** Responsive breakpoint: `@media (max-width: 900px) {`
-- **L1061** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L1424** Responsive breakpoint: `@media (max-width: 760px) {`
-- **L1538** Responsive breakpoint: `@media (max-width: 600px) {`
-- **L1683** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L1924** Responsive breakpoint: `@media (max-width: 380px) {`
-- **L2289** Page layout: `.usage-page, .tools-page, .files-page {`
-- **L2293** Page heading: `.usage-heading, .tools-heading, .files-heading { max-width: 1160px; margin: 0 auto 28px; }`
-- **L2294** Page heading: `.usage-heading h1, .tools-heading h1, .files-heading h1 {`
-- **L2298** Page heading: `.usage-heading p, .tools-heading p, .files-heading p { max-width: 650px; margin: 0; color: #91a0b4; font-size: 13px; line-height: 1.7; }`
-- **L2299** Summary grid: `.usage-summary, .provider-status-grid, .usage-section, .tools-summary, .tools-section, .files-browser { max-width: 1160px; margin-left: auto; margin-right: auto; }`
-- **L2300** Summary grid: `.usage-summary { gap: 12px; margin-top: 26px; margin-bottom: 35px; }`
-- **L2301** Summary cards: `.usage-card {`
-- **L2306** Summary cards: `.usage-card span { color: #8fa0b5; font-size: 10px; font-weight: 570; letter-spacing: .025em; }`
-- **L2307** Summary cards: `.usage-card strong { display: block; margin-top: 9px; color: #edf1fa; font-size: 27px; font-weight: 640; letter-spacing: -.04em; }`
-- **L2308** Section layout: `.usage-section h2, .tools-section h2 { margin: 32px 0 15px; color: #e7ecf6; font-size: 15px; font-weight: 640; letter-spacing: -.02em; }`
-- **L2521** Responsive breakpoint: `@media (max-width: 680px) {`
-- **L2559** Responsive breakpoint: `@media (max-width: 1050px) {`
-- **L2564** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L2628** Responsive breakpoint: `@media (max-width: 390px) {`
-- **L2634** Responsive breakpoint: `@media (prefers-reduced-motion: reduce) {`
+- **L432** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L645** Page layout: `.usage-page {`
+- **L653** Page heading: `.usage-heading h1 {`
+- **L658** Page heading: `.usage-heading p,`
+- **L664** Summary grid: `.usage-summary {`
+- **L671** Summary cards: `.usage-card {`
+- **L678** Summary cards: `.usage-card span {`
+- **L683** Summary cards: `.usage-card strong {`
+- **L689** Section layout: `.usage-section h2 {`
+- **L837** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L866** Provider grid: `.provider-status-grid {`
+- **L873** Provider cards: `.provider-status-card {`
+- **L883** Provider cards: `.provider-status-card:hover {`
+- **L923** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L1091** Responsive breakpoint: `@media (max-width: 900px) {`
+- **L1097** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L1460** Responsive breakpoint: `@media (max-width: 760px) {`
+- **L1574** Responsive breakpoint: `@media (max-width: 600px) {`
+- **L1719** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L1960** Responsive breakpoint: `@media (max-width: 380px) {`
+- **L2325** Page layout: `.usage-page, .tools-page, .files-page {`
+- **L2329** Page heading: `.usage-heading, .tools-heading, .files-heading { max-width: 1160px; margin: 0 auto 28px; }`
+- **L2330** Page heading: `.usage-heading h1, .tools-heading h1, .files-heading h1 {`
+- **L2334** Page heading: `.usage-heading p, .tools-heading p, .files-heading p { max-width: 650px; margin: 0; color: #91a0b4; font-size: 13px; line-height: 1.7; }`
+- **L2335** Summary grid: `.usage-summary, .provider-status-grid, .usage-section, .tools-summary, .tools-section, .files-browser { max-width: 1160px; margin-left: auto; margin-right: auto; }`
+- **L2336** Summary grid: `.usage-summary { gap: 12px; margin-top: 26px; margin-bottom: 35px; }`
+- **L2337** Summary cards: `.usage-card {`
+- **L2342** Summary cards: `.usage-card span { color: #8fa0b5; font-size: 10px; font-weight: 570; letter-spacing: .025em; }`
+- **L2343** Summary cards: `.usage-card strong { display: block; margin-top: 9px; color: #edf1fa; font-size: 27px; font-weight: 640; letter-spacing: -.04em; }`
+- **L2344** Section layout: `.usage-section h2, .tools-section h2 { margin: 32px 0 15px; color: #e7ecf6; font-size: 15px; font-weight: 640; letter-spacing: -.02em; }`
+- **L2557** Responsive breakpoint: `@media (max-width: 680px) {`
+- **L2595** Responsive breakpoint: `@media (max-width: 1050px) {`
+- **L2600** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L2664** Responsive breakpoint: `@media (max-width: 390px) {`
+- **L2670** Responsive breakpoint: `@media (prefers-reduced-motion: reduce) {`
 
 ## Current redesign targets
 

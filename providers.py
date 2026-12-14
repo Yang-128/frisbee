@@ -2,6 +2,13 @@ import os
 import re
 from datetime import date, datetime, timezone
 
+from reasoning import (
+    ALL_REASONING_EFFORTS,
+    reasoning_capabilities,
+    register_reasoning_capability,
+    clear_reasoning_capabilities,
+)
+
 
 def model_display_name(model_id, official_name=None):
     """Return a readable model name without changing its API identifier."""
@@ -122,6 +129,19 @@ PROVIDERS = {
             "inclusionai/ling-3.2-flash:free",
         ],
     },
+    "meta": {
+        "name": "Meta Model API",
+        "api_key": "META_API_KEY",
+        "base_url": "https://api.meta.ai/v1",
+        "default_model": "muse-ember-1.1",
+        "display_model": "Muse Ember 1.1",
+        "recommended": [
+            "muse-ember-1.1",
+            "muse-wonder-1.0",
+            "muse-spark-1.3",
+            "muse-ember-1.0",
+        ],
+    },
     "gemini": {
         "name": "Google Gemini",
         "api_key": "GEMINI_API_KEY",
@@ -165,6 +185,15 @@ SESSION_PROVIDER_VALIDATION = {}
 
 
 
+def _environment_provider_key(provider):
+    if provider == "meta":
+        return (
+            os.getenv("META_API_KEY", "").strip()
+            or os.getenv("MODEL_API_KEY", "").strip()
+        )
+    return os.getenv(PROVIDERS[provider]["api_key"], "").strip()
+
+
 def credential_status(provider):
     status = {
         "keychain_supported": keychain_supported(),
@@ -201,9 +230,7 @@ def credential_status(provider):
             "can_remove_key": True,
         }
 
-    configured = bool(
-        os.getenv(PROVIDERS[provider]["api_key"], "").strip()
-    )
+    configured = bool(_environment_provider_key(provider))
 
     return {
         **status,
@@ -227,9 +254,7 @@ def provider_key(provider):
     if saved:
         return saved["key"]
 
-    return os.getenv(
-        PROVIDERS[provider]["api_key"], ""
-    ).strip()
+    return _environment_provider_key(provider)
 
 
 def is_listed_free_chat(model):
@@ -277,6 +302,14 @@ def get_provider_client(provider_name):
     if not api_key:
         raise ValueError(f"{config['name']} API key is not configured")
 
+    if provider_name == "meta":
+        return OpenAI(
+            api_key=api_key,
+            base_url=config["base_url"],
+            timeout=120.0,
+            max_retries=0,
+        )
+
     if provider_name == "gemini":
         return OpenAI(
             api_key=api_key,
@@ -286,9 +319,19 @@ def get_provider_client(provider_name):
         )
 
     if provider_name in EXTERNAL_CONNECTIONS:
-        return OpenAI(api_key=api_key, base_url=config["base_url"],
-                      http_client=httpx.Client(follow_redirects=False), timeout=45.0)
-    return OpenAI(api_key=api_key, base_url=config["base_url"])
+        return OpenAI(
+            api_key=api_key,
+            base_url=config["base_url"],
+            http_client=httpx.Client(follow_redirects=False),
+            timeout=60.0,
+            max_retries=0,
+        )
+    return OpenAI(
+        api_key=api_key,
+        base_url=config["base_url"],
+        timeout=60.0,
+        max_retries=0,
+    )
 
 
 def get_provider_model(provider_name):
@@ -313,6 +356,9 @@ def openrouter_chat_models(catalog, *, free_only=False):
     Paid text models remain in the main provider picker. The optional free_only
     mode powers the separate free-model discovery view.
     """
+    if not free_only:
+        clear_reasoning_capabilities("openrouter")
+
     models = []
     zero_prices = {"0", "0.0", "0.00"}
     for model in catalog:
@@ -349,11 +395,26 @@ def openrouter_chat_models(catalog, *, free_only=False):
             and (not is_free or str(pricing.get("file", "0")) in zero_prices)
         )
 
+        reasoning_data = model.get("reasoning")
+        if isinstance(reasoning_data, dict) and "supported_efforts" in reasoning_data:
+            efforts = reasoning_data.get("supported_efforts")
+            if efforts is None:
+                efforts = list(ALL_REASONING_EFFORTS)
+            if isinstance(efforts, list) and efforts:
+                register_reasoning_capability(
+                    "openrouter",
+                    model["id"],
+                    efforts,
+                    default_effort=reasoning_data.get("default_effort"),
+                    mandatory=reasoning_data.get("mandatory") is True,
+                )
+
         models.append({
             "id": model["id"],
             "name": model_display_name(model["id"], model.get("name")),
             "context_length": model.get("context_length") or 0,
             "created": model.get("created") or 0,
+            "reasoning": reasoning_capabilities("openrouter", model["id"]),
             "capabilities": {
                 "text": True,
                 "image": supports_image,
@@ -432,6 +493,11 @@ def is_supported_chat_model(provider, model_id):
             return False
         # Gemma 4 has documented native function calling through the Gemini API.
         return normalized.startswith("gemini-") or normalized.startswith("gemma-4-")
+    if provider == "meta":
+        return model_id in {
+            "muse-ember-1.1", "muse-ember-1.0",
+            "muse-wonder-1.0", "muse-spark-1.3",
+        }
     if provider == "groq":
         # Groq's hosted chat models support tool use. The live models endpoint
         # supplies the current account's active IDs; task-specific models above
@@ -523,6 +589,26 @@ def get_available_models(provider_name, *, strict=False):
             response.raise_for_status()
 
             models.extend(openrouter_chat_models(response.json()["data"]))
+
+        elif provider_name == "meta":
+            client = get_provider_client(provider_name)
+            available = client.models.list()
+            for model in available.data:
+                model_id = getattr(model, "id", None)
+                if not is_supported_chat_model("meta", model_id):
+                    continue
+                models.append({
+                    "id": model_id,
+                    "name": model_display_name(model_id),
+                    "context_length": getattr(model, "context_length", 1_048_576) or 1_048_576,
+                    "capabilities": {
+                        "text": True,
+                        "image": True,
+                        "document": False,
+                        "tools": True,
+                    },
+                    "reasoning": reasoning_capabilities("meta", model_id),
+                })
 
         elif provider_name == "gemini":
             # This application sends Chat Completions requests through Google's

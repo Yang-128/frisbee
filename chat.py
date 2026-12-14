@@ -2,7 +2,6 @@ import json
 import base64
 import binascii
 import re
-import traceback
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -25,15 +24,20 @@ from storage import (
     append_execution_event,
     get_execution,
     get_latest_execution,
+    get_latest_recoverable_execution,
     activate_workflow_run,
     get_workflow_run,
     update_workflow_run,
 )
 from tools import get_all_tool_definitions, execute_tool
+from chat_streaming import stream_chat_completion
 from tool_loading import (
     EXPAND_TOOL_NAME,
     select_initial_tools,
     expand_apps,
+    should_skip_tool_registry,
+    is_contextual_continuation,
+    required_apps_for_continuation,
 )
 from apps import app_id_for_tool
 from preferences import load_preferences
@@ -45,7 +49,20 @@ from workflows import (
     workflow_apps,
 )
 from providers import get_provider_client, get_provider_model
-from intent_assessment import assess_intent, assess_intent_with_model
+from intent_assessment import (
+    assess_intent,
+    assess_intent_with_model,
+    should_skip_model_intent_assessment,
+)
+from execution_recovery import (
+    recovery_system_instruction,
+    recovery_write_boundary,
+    recovery_matches_latest_turn,
+)
+from reasoning import (
+    reasoning_request_kwargs,
+    intent_assessment_reasoning_effort,
+)
 from school_timetable import weekly_school_actions
 from calendar_approval import create_pending_calendar_actions
 from task_approval import only_list_task_title, prepare_google_task_proposal, prepare_only_list_create
@@ -142,9 +159,8 @@ def execute_chat_tool(
             arguments["query"] = ""
 
             print(
-                f"[CALENDAR DATE] Resolved 'next {match.group(1)}' "
-                f"to {target_date.isoformat()} ({match.group(1)}); "
-                f"searching {start.isoformat()} to {end.isoformat()}",
+                "[CALENDAR DATE] Resolved relative weekday using local timezone; "
+                "personal date/time values omitted from diagnostics.",
                 flush=True,
             )
 
@@ -152,44 +168,15 @@ def execute_chat_tool(
 
 
 def format_provider_error(error):
-    """Extract the actual provider/API failure reason."""
+    """Return safe operational metadata without echoing provider response bodies."""
     response = getattr(error, "response", None)
-    status = getattr(error, "status_code", None) or getattr(response, "status_code", None)
-    payload = getattr(error, "body", None)
-
-    if payload is None and response is not None:
-        try:
-            payload = response.json()
-        except Exception:
-            payload = getattr(response, "text", None)
-
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except (ValueError, TypeError):
-            pass
-
-    reason = None
-    if isinstance(payload, dict):
-        details = payload.get("error", payload)
-        if isinstance(details, dict):
-            for key in ("message", "detail", "description", "reason"):
-                value = details.get(key)
-                if isinstance(value, str) and value.strip():
-                    reason = value.strip()
-                    break
-            if not reason:
-                reason = json.dumps(details, ensure_ascii=False)
-        elif isinstance(details, str):
-            reason = details.strip()
-    elif isinstance(payload, str) and payload.strip():
-        reason = payload.strip()
-
-    if not reason:
-        reason = str(error).strip() or type(error).__name__
-
-    prefix = f"Provider request failed (HTTP {status})" if status else f"Provider request failed ({type(error).__name__})"
-    return f"{prefix}: {reason}"
+    status = (
+        getattr(error, "status_code", None)
+        or getattr(response, "status_code", None)
+    )
+    if status:
+        return f"Provider request failed (HTTP {status}; {type(error).__name__})."
+    return f"Provider request failed ({type(error).__name__})."
 
 
 class ChatRequest(BaseModel):
@@ -569,18 +556,25 @@ def decide_extensions(request: ExtensionDecisionRequest):
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception as error:
-        detail = format_provider_error(error)
-        print(f"Extension assessment failed [{request.provider}/{request.model}]: {detail}", flush=True)
+        print(
+            f"Extension assessment failed provider={request.provider} "
+            f"model={request.model or 'default'} "
+            f"error_type={type(error).__name__}",
+            flush=True,
+        )
         raise HTTPException(
             status_code=502,
-            detail=f"Extension assessment failed: {detail}"
+            detail=f"Extension assessment failed ({type(error).__name__})."
         )
 
 
 @router.post("/api/chat")
 def chat(request: ChatRequest):
     message = request.message.strip()
+    submitted_message = message
     project_key_for_turn = request.project_key
+    recovery_context = None
+    saved_user_message_id = None
     retry_user_message = None
     retry_matches_persisted_turn = False
     if request.retry_without_saving:
@@ -677,6 +671,36 @@ def chat(request: ChatRequest):
         if document is None:
             document = persisted_document
 
+    submitted_images = list(images)
+    submitted_document = document
+
+    if (
+        not request.retry_without_saving
+        and not workflow_run
+        and is_contextual_continuation(message)
+    ):
+        candidate = get_latest_recoverable_execution(
+            request.conversation_id
+        )
+        latest_persisted_user = get_latest_user_message(
+            request.conversation_id
+        )
+        if (
+            candidate
+            and recovery_matches_latest_turn(
+                candidate, latest_persisted_user
+            )
+        ):
+            origin = candidate["originating_message"]
+            # Never resume across personal/project scope boundaries.
+            if origin.get("project_key") == project_key_for_turn:
+                recovery_context = candidate
+                if not images:
+                    images = origin.get("images") or []
+                if document is None:
+                    document = origin.get("document")
+                message = str(origin.get("content") or "").strip()
+
     if images:
         from providers import get_available_models
         available = get_available_models(request.provider)
@@ -697,9 +721,39 @@ def chat(request: ChatRequest):
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
 
-    response_verbosity = load_preferences()["preferences"][
-        "response_verbosity"
-    ]
+    turn_preferences = load_preferences()["preferences"]
+    response_verbosity = turn_preferences["response_verbosity"]
+    model_reasoning_preferences = turn_preferences.get(
+        "reasoning_effort_by_model", {}
+    )
+    reasoning_preference = model_reasoning_preferences.get(
+        f"{request.provider}:{selected_model}", "auto"
+    )
+    reasoning_kwargs = reasoning_request_kwargs(
+        request.provider,
+        selected_model,
+        reasoning_preference,
+        message,
+        has_images=bool(images),
+        has_document=document is not None,
+    )
+    # Intent classification is a bounded internal task. Use the lowest
+    # verified level for this provider/model, independent of the user's
+    # manual generation preference.
+    assessment_reasoning_effort = intent_assessment_reasoning_effort(
+        request.provider, selected_model
+    )
+    assessment_reasoning_kwargs = (
+        reasoning_request_kwargs(
+            request.provider,
+            selected_model,
+            assessment_reasoning_effort,
+            message,
+            has_images=bool(images),
+            has_document=document is not None,
+        )
+        if assessment_reasoning_effort else {}
+    )
     run_id = str(uuid.uuid4())
     if workflow_run and not activate_workflow_run(
         request.workflow_run_id,
@@ -714,10 +768,19 @@ def chat(request: ChatRequest):
     # previous assistant question as the latest message.
     prior_history = conversation.get("messages", [])
     intent_result = {"needs_clarification": False, "intent_type": "direct"}
-    if not request.retry_without_saving and not workflow_run:
+    if (
+        not request.retry_without_saving
+        and not workflow_run
+        and recovery_context is None
+    ):
         try:
             intent_result = assess_intent(message, prior_history)
-            if intent_result.get("intent_type") != "clarification_answer":
+            if (
+                intent_result.get("intent_type") != "clarification_answer"
+                and not should_skip_model_intent_assessment(
+                    message, prior_history
+                )
+            ):
                 intent_result = assess_intent_with_model(
                     message,
                     prior_history,
@@ -725,13 +788,14 @@ def chat(request: ChatRequest):
                     selected_model,
                     document=document,
                     has_images=bool(images),
+                    reasoning_kwargs=assessment_reasoning_kwargs,
                 )
         except Exception as error:
             # Assessment is advisory. Preserve the ordinary chat path on any
             # provider, timeout, or malformed-response failure.
             print(
-                f"[INTENT ASSESSMENT] Failed open for {request.provider}/{selected_model}: "
-                f"{type(error).__name__}: {error}",
+                f"[INTENT ASSESSMENT] Failed open provider={request.provider} "
+                f"model={selected_model} error_type={type(error).__name__}",
                 flush=True,
             )
             intent_result = {"needs_clarification": False, "intent_type": "direct"}
@@ -768,15 +832,17 @@ def chat(request: ChatRequest):
             print(f"[INTENT ASSESSMENT] Request tracking failed: {type(error).__name__}", flush=True)
 
     if not request.retry_without_saving:
-        save_message(
+        saved_user_message_id = save_message(
             request.conversation_id,
             "user",
-            message,
-            images=images,
-            document=document,
+            submitted_message,
+            images=submitted_images,
+            document=submitted_document,
             title=intent_result.get("title"),
             project_key=request.project_key,
         )
+    elif retry_matches_persisted_turn:
+        saved_user_message_id = retry_user_message.get("id")
 
     if intent_result.get("needs_clarification"):
         clarification_reply = intent_result["question"].strip()
@@ -858,47 +924,123 @@ def chat(request: ChatRequest):
         raise HTTPException(status_code=404, detail="Conversation not found")
     messages = _build_execution_messages(updated)
 
-    start_execution(run_id, request.conversation_id)
+    # Each run points to the submitted user turn. Repeated recovery walks
+    # resume_of_run_id back to the root request and aggregates prior events.
+    origin_message_id = saved_user_message_id
+    if not isinstance(origin_message_id, int):
+        origin_message_id = None
+    start_execution(
+        run_id,
+        request.conversation_id,
+        origin_message_id=origin_message_id,
+        resume_of_run_id=(
+            recovery_context["run"]["run_id"] if recovery_context else None
+        ),
+    )
 
     def generate():
         full_reply = ""
+        streamed_model_text = ""
         turn_input_tokens = assessment_input_tokens
         turn_output_tokens = assessment_output_tokens
         has_turn_usage = isinstance(assessment_usage, dict)
         assistant_saved = False
         event_seq = 0
+        execution_had_tool_calls = False
+        execution_had_tool_failures = False
 
         def progress(kind, status, step_id=None, detail=None):
-            nonlocal event_seq
+            nonlocal event_seq, execution_had_tool_calls, execution_had_tool_failures
+            if (
+                kind == "tool_start"
+                and step_id != "current-time"
+                and isinstance(detail, str)
+                and detail.startswith(("mcp_", "app_"))
+            ):
+                execution_had_tool_calls = True
+            if kind == "tool_failed" and step_id != "current-time":
+                execution_had_tool_failures = True
             event_seq = append_execution_event(
                 run_id, kind, status, step_id=step_id, detail=detail
             )
             return event_seq
 
         try:
-            progress("run_start", "running", detail="Request accepted")
+            progress(
+                "run_start",
+                "running",
+                detail=(
+                    "Resuming a previous execution"
+                    if recovery_context else "Request accepted"
+                ),
+            )
             progress(
                 "tool_start", "running",
                 step_id="app-selection", detail="Select relevant apps",
             )
-            all_tool_definitions = get_all_tool_definitions()
+            skip_registry = should_skip_tool_registry(
+                message,
+                has_images=bool(images),
+                daily_digest=is_daily_digest(message),
+                required_apps=workflow_app_ids,
+            )
+            all_tool_definitions = (
+                [] if skip_registry else get_all_tool_definitions()
+            )
             if project_key_for_turn:
                 all_tool_definitions = [
                     tool for tool in all_tool_definitions
                     if tool.get("function", {}).get("name")
                     not in PROJECT_SCOPED_HISTORY_TOOLS
                 ]
+            recovery_boundary = (
+                recovery_write_boundary(recovery_context["events"])
+                if recovery_context else {
+                    "completed": [], "uncertain": [], "blocked_tools": [],
+                }
+            )
+            blocked_recovery_tools = set(
+                recovery_boundary["blocked_tools"]
+            )
+            if blocked_recovery_tools:
+                all_tool_definitions = [
+                    tool for tool in all_tool_definitions
+                    if tool.get("function", {}).get("name")
+                    not in blocked_recovery_tools
+                ]
             registered_names = {
                 tool["function"]["name"]
                 for tool in all_tool_definitions
             }
-            available_tools, tool_scope = select_initial_tools(
-                message,
-                all_tool_definitions,
-                has_images=bool(images),
-                daily_digest=is_daily_digest(message),
-                required_apps=workflow_app_ids,
-            )
+
+            required_apps = workflow_app_ids
+            if required_apps is None and prior_history and all_tool_definitions:
+                previous_user_request = next(
+                    (
+                        item.get("content", "")
+                        for item in reversed(prior_history)
+                        if item.get("role") == "user"
+                        and isinstance(item.get("content"), str)
+                        and item.get("content").strip()
+                    ),
+                    "",
+                )
+                required_apps = required_apps_for_continuation(
+                    message,
+                    previous_user_request,
+                    all_tool_definitions,
+                )
+
+            if skip_registry:
+                available_tools, tool_scope = [], "general"
+            else:
+                available_tools, tool_scope = select_initial_tools(
+                    message,
+                    all_tool_definitions,
+                    has_images=bool(images),
+                    daily_digest=is_daily_digest(message),
+                    required_apps=required_apps,
+                )
             tool_calling_supported = bool(available_tools)
             progress(
                 "tool_end", "completed",
@@ -912,22 +1054,34 @@ def chat(request: ChatRequest):
                 flush=True,
             )
 
-            progress(
-                "tool_start", "running",
-                step_id="current-time", detail="Get current local time",
+            needs_authoritative_time = bool(
+                {"google_calendar", "google_tasks", "system"}
+                & {
+                    app_id_for_tool(tool["function"]["name"])
+                    for tool in available_tools
+                    if tool["function"]["name"] != EXPAND_TOOL_NAME
+                }
             )
-            try:
-                calendar_reference_time = execute_tool("mcp_get_current_time", {})
+            calendar_reference_time = None
+            if needs_authoritative_time:
                 progress(
-                    "tool_end", "completed",
+                    "tool_start", "running",
                     step_id="current-time", detail="Get current local time",
                 )
-            except Exception as error:
-                calendar_reference_time = f"UNAVAILABLE: {error}"
-                progress(
-                    "tool_failed", "failed",
-                    step_id="current-time", detail="Current local time unavailable",
-                )
+                try:
+                    calendar_reference_time = execute_tool(
+                        "mcp_get_current_time", {}
+                    )
+                    progress(
+                        "tool_end", "completed",
+                        step_id="current-time", detail="Get current local time",
+                    )
+                except Exception as error:
+                    calendar_reference_time = f"UNAVAILABLE: {error}"
+                    progress(
+                        "tool_failed", "failed",
+                        step_id="current-time", detail="Current local time unavailable",
+                    )
 
             system_message = {
                 "role": "system",
@@ -975,15 +1129,19 @@ def chat(request: ChatRequest):
                     "Selecting an app never authorizes an external change. "
                     "Use available tools when useful. "
                     "AUTHORITATIVE CURRENT LOCAL DATE/TIME: "
-                    + calendar_reference_time
-                    + ". This value is injected by the application for this request. "
-                    "Use it as the source of truth for all relative dates. "
+                    + (
+                        calendar_reference_time
+                        if calendar_reference_time is not None
+                        else "Not retrieved; this request does not require current-time-dependent app data"
+                    )
+                    + ". When an authoritative time value is provided, use it "
+                    "as the source of truth for relative dates. "
                     "You can use MCP tools to interact with connected "
                     "services and files. "
-                    "CALENDAR DATE INTERPRETATION RULES: The authoritative "
-                    "current local date and time are injected above by the "
-                    "application in America/Vancouver time. Use that value for "
-                    "all date calculations; do not rely on the model's assumed date. "
+                    "CALENDAR DATE INTERPRETATION RULES: When an "
+                    "authoritative current local date and time is provided above, "
+                    "it is in America/Vancouver time. Use that value for all date "
+                    "calculations; do not rely on the model's assumed date. "
                     "Resolve relative dates with calendar arithmetic and verify "
                     "that every calculated date matches its stated weekday. "
                     "'Next Tuesday' means Tuesday in the next calendar week. "
@@ -1218,10 +1376,23 @@ def chat(request: ChatRequest):
                         )
 
                 except Exception as error:
-                    print(f"Conversation retrieval warning: {error}")
+                    print(
+                        f"Conversation retrieval warning: {type(error).__name__}",
+                        flush=True,
+                    )
                     system_message["content"] += (
                         "\n\nPrevious conversation retrieval failed."
                     )
+
+            if recovery_context:
+                system_message["content"] += (
+                    "\n\n"
+                    + recovery_system_instruction(
+                        recovery_context["originating_message"]["content"],
+                        recovery_context["run"],
+                        recovery_context["events"],
+                    )
+                )
 
             result = None
             calendar_proposal = None
@@ -1302,14 +1473,37 @@ def chat(request: ChatRequest):
                     "model": selected_model,
                     "messages": [system_message, *messages],
                     "max_tokens": 2048,
+                    **reasoning_kwargs,
                 }
                 if tool_calling_supported:
                     request_args["tools"] = available_tools
                     request_args["tool_choice"] = "auto"
 
                 try:
-                    response = client.chat.completions.with_raw_response.create(
-                        **request_args
+                    completion = None
+                    for stream_kind, stream_value in stream_chat_completion(
+                        client,
+                        request_args,
+                        include_usage=request.provider in {"groq", "openrouter"},
+                    ):
+                        if stream_kind == "content":
+                            streamed_model_text += stream_value
+                            if daily_digest is None:
+                                yield stream_value
+                        else:
+                            completion = stream_value
+                    if completion is None:
+                        raise ValueError("The provider ended the stream without a completion.")
+                    if completion.headers:
+                        save_provider_headers(
+                            request.provider, selected_model, completion.headers
+                        )
+                    print(
+                        f"[MODEL LATENCY] provider={request.provider} "
+                        f"model={selected_model} "
+                        f"first_token_ms={completion.first_token_ms} "
+                        f"elapsed_ms={completion.elapsed_ms} streaming=true",
+                        flush=True,
                     )
                 except Exception as error:
                     error_body = getattr(error, "body", None) or {}
@@ -1342,11 +1536,6 @@ def chat(request: ChatRequest):
                         result = None
                         break
                     raise
-
-                headers = response.headers
-                completion = response.parse()
-
-                save_provider_headers(request.provider, selected_model, headers)
 
                 input_tokens = 0
                 output_tokens = 0
@@ -1928,16 +2117,38 @@ def chat(request: ChatRequest):
 
             if result is None and calendar_proposal is None and task_proposal is None:
                 try:
-                    response = client.chat.completions.with_raw_response.create(
-                        model=selected_model,
-                        messages=[system_message, *messages],
-                        max_tokens=2048,
+                    completion = None
+                    final_request_args = {
+                        "model": selected_model,
+                        "messages": [system_message, *messages],
+                        "max_tokens": 2048,
+                        **reasoning_kwargs,
+                    }
+                    for stream_kind, stream_value in stream_chat_completion(
+                        client,
+                        final_request_args,
+                        include_usage=request.provider in {"groq", "openrouter"},
+                    ):
+                        if stream_kind == "content":
+                            streamed_model_text += stream_value
+                            if daily_digest is None:
+                                yield stream_value
+                        else:
+                            completion = stream_value
+                    if completion is None:
+                        raise ValueError("The provider ended the final stream without a completion.")
+                    if completion.headers:
+                        save_provider_headers(
+                            request.provider, selected_model, completion.headers
+                        )
+                    print(
+                        f"[MODEL LATENCY] provider={request.provider} "
+                        f"model={selected_model} "
+                        f"first_token_ms={completion.first_token_ms} "
+                        f"elapsed_ms={completion.elapsed_ms} "
+                        f"streaming=true final=true",
+                        flush=True,
                     )
-
-                    headers = response.headers
-                    completion = response.parse()
-
-                    save_provider_headers(request.provider, selected_model, headers)
 
                     input_tokens = 0
                     output_tokens = 0
@@ -1984,8 +2195,9 @@ def chat(request: ChatRequest):
                             "generate a final response. Please try a narrower request."
                         )
                     print(
-                        f"Final synthesis failed [{request.provider}/{selected_model}]: "
-                        f"{final_error}",
+                        f"Final synthesis failed provider={request.provider} "
+                        f"model={selected_model} "
+                        f"error_type={type(final_error).__name__}",
                         flush=True,
                     )
                     result = type("FallbackMessage", (), {"content": fallback})()
@@ -2041,15 +2253,43 @@ def chat(request: ChatRequest):
                         + "-->"
                     )
 
-            full_reply = "\n\n".join(proposal_parts) if proposal_parts else (result.content or "")
+            proposal_reply = "\n\n".join(proposal_parts)
+            final_model_text = (
+                result.content or ""
+                if result is not None
+                else ""
+            )
+            full_reply = streamed_model_text
+            if proposal_reply:
+                full_reply += (
+                    ("\n\n" if full_reply else "") + proposal_reply
+                )
+            elif not full_reply:
+                full_reply = final_model_text
+
             if daily_digest is not None and not proposal_parts:
                 full_reply = ensure_digest_coverage(full_reply, daily_digest)
+                # Digest coverage may add or reorder required items, so emit
+                # the final verified text only after reconciliation.
+                for index in range(0, len(full_reply), 80):
+                    yield full_reply[index:index + 80]
+            elif proposal_reply:
+                suffix = proposal_reply
+                if suffix:
+                    if streamed_model_text:
+                        suffix = "\n\n" + suffix
+                    for index in range(0, len(suffix), 80):
+                        yield suffix[index:index + 80]
+            elif not streamed_model_text and full_reply:
+                # Provider-side streaming can end without visible content when
+                # the local fallback supplies the final answer.
+                for index in range(0, len(full_reply), 80):
+                    yield full_reply[index:index + 80]
 
-            print(f"[CALENDAR DEBUG] Final reply ready ({len(full_reply)} characters).", flush=True)
-
-            for index in range(0, len(full_reply), 40):
-                yield full_reply[index:index + 40]
-            print("[CALENDAR DEBUG] Reply stream completed.", flush=True)
+            print(
+                f"[CHAT STREAM] Final reply ready ({len(full_reply)} characters).",
+                flush=True,
+            )
 
             if has_turn_usage:
                 record_turn_usage(
@@ -2080,7 +2320,30 @@ def chat(request: ChatRequest):
                     error=None,
                 )
             if not pending_approval:
-                progress("run_completed", "completed", detail="Response ready")
+                if execution_had_tool_calls and execution_had_tool_failures:
+                    progress(
+                        "run_failed",
+                        "failed",
+                        detail=(
+                            "One or more task operations failed. The response "
+                            "may be partial; continue to resume the original task."
+                        ),
+                    )
+                elif execution_had_tool_calls:
+                    progress(
+                        "run_completed",
+                        "completed",
+                        detail="Task execution steps completed successfully",
+                    )
+                else:
+                    progress(
+                        "response_ready",
+                        "response_ready",
+                        detail=(
+                            "Response generated; task completion was not "
+                            "independently confirmed."
+                        ),
+                    )
 
         except Exception as error:
             if workflow_run:
@@ -2093,15 +2356,17 @@ def chat(request: ChatRequest):
                 progress("run_failed", "failed", detail="The request could not be completed")
             except Exception:
                 pass
-            response = getattr(error, "response", None)
             status_code = getattr(error, "status_code", None)
 
+            # Provider exception strings and response bodies can contain
+            # prompt fragments, account data, URLs or credentials. Persist
+            # only non-content operational metadata.
             details = [
-                f"Exception: {type(error).__name__}: {error}",
-                f"Status: {status_code}",
-                f"Response body: {response.text if response is not None else None}",
-                f"Error body: {getattr(error, 'body', None)}",
-                traceback.format_exc(),
+                f"Exception type: {type(error).__name__}",
+                f"Provider: {request.provider}",
+                f"Model: {selected_model}",
+                f"HTTP status: {status_code}",
+                "Sensitive exception details omitted.",
                 "=" * 60,
             ]
 

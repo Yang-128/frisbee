@@ -2,7 +2,13 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from intent_assessment import assess_intent, assess_intent_with_model, _validated_options, _is_single_pending_question
+from intent_assessment import (
+    assess_intent,
+    assess_intent_with_model,
+    should_skip_model_intent_assessment,
+    _validated_options,
+    _is_single_pending_question,
+)
 
 
 def completion(content, usage=None):
@@ -30,6 +36,41 @@ class FakeClient:
 
 
 class IntentRecoveryTests(unittest.TestCase):
+    def test_greeting_skips_model_intent_assessment(self):
+        for message in ("hi", "Hello!", "Good morning"):
+            with self.subTest(message=message):
+                self.assertTrue(
+                    should_skip_model_intent_assessment(message, [])
+                )
+
+    def test_simple_general_knowledge_request_skips_model_assessment(self):
+        self.assertTrue(
+            should_skip_model_intent_assessment(
+                "What is a prime number?", []
+            )
+        )
+        self.assertTrue(
+            should_skip_model_intent_assessment(
+                "Define photosynthesis.", []
+            )
+        )
+
+    def test_short_external_context_request_keeps_model_assessment(self):
+        self.assertFalse(
+            should_skip_model_intent_assessment(
+                "What is my schedule today?", []
+            )
+        )
+
+    def test_pending_clarification_answer_keeps_deterministic_recovery(self):
+        history = [
+            {"role": "user", "content": "Help me prepare for an interview."},
+            {"role": "assistant", "content": "What role is the interview for?"},
+        ]
+        self.assertFalse(
+            should_skip_model_intent_assessment("Internship.", history)
+        )
+
     def test_no_pending_question_proceeds_without_classifying_new_intent(self):
         history = [
             {"role": "user", "content": "What is 15% of 80?"},
@@ -237,6 +278,45 @@ class ModelAssessmentTests(unittest.TestCase):
         self.assertEqual(call["max_tokens"], 220)
         self.assertNotIn("tools", call)
         self.assertNotIn("stream", call)
+
+    def test_openrouter_assessment_uses_nested_reasoning_effort_shape(self):
+        client = FakeClient(completion(
+            '{"decision":"proceed","confidence":"high"}'
+        ))
+        assess_intent_with_model(
+            "Please classify this request.", [],
+            client, "provider/reasoning-chat",
+            reasoning_kwargs={"reasoning": {"effort": "low"}},
+        )
+        self.assertEqual(
+            client.calls[0]["reasoning"],
+            {"effort": "low"},
+        )
+        self.assertNotIn("reasoning_effort", client.calls[0])
+
+    def test_meta_assessment_uses_top_level_reasoning_effort(self):
+        client = FakeClient(completion(
+            '{"decision":"proceed","confidence":"high"}'
+        ))
+        assess_intent_with_model(
+            "Please classify this request.", [],
+            client, "muse-ember-1.1",
+            reasoning_kwargs={"reasoning_effort": "low"},
+        )
+        self.assertEqual(client.calls[0]["reasoning_effort"], "low")
+        self.assertNotIn("reasoning", client.calls[0])
+
+    def test_invalid_reasoning_kwargs_are_not_forwarded(self):
+        client = FakeClient(completion(
+            '{"decision":"proceed","confidence":"high"}'
+        ))
+        assess_intent_with_model(
+            "Please classify this request.", [],
+            client, "selected-model",
+            reasoning_kwargs={"reasoning_effort": "unsupported"},
+        )
+        self.assertNotIn("reasoning_effort", client.calls[0])
+        self.assertNotIn("reasoning", client.calls[0])
 
     def test_clarification_has_one_question_and_bounded_options(self):
         client = FakeClient(completion(

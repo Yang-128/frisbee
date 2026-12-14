@@ -96,6 +96,33 @@ GENERAL_START = re.compile(
     re.I,
 )
 
+GREETING_ONLY = re.compile(
+    r"^(?:hi|hello|hey|hiya|good morning|good afternoon|good evening|"
+    r"thanks|thank you|how are you)[!?.\s]*$",
+    re.I,
+)
+
+GENERAL_QUESTION = re.compile(
+    r"^(?:what is|what are|who is|who are|why is|why are|why does|"
+    r"how does|how do|where is|when did|define|explain briefly|"
+    r"tell me about)\b",
+    re.I,
+)
+
+CONTEXTUAL_CONTINUATION = re.compile(
+    r"^(?:complete it|finish it|continue|go ahead|do it|please do|"
+    r"proceed|yes|sure|that works|carry on|keep going|finish this|"
+    r"continue with it)[.!?\s]*$",
+    re.I,
+)
+
+
+CALCULATION_HINT = re.compile(
+    r"\b(?:calculate|percentage|unit conversion|sum of|average of|"
+    r"group(?:ed)? totals|group by|convert [+-]?\d)\b",
+    re.I,
+)
+
 EXTERNAL_HINT = re.compile(
     r"\b(?:my|our|today|tomorrow|yesterday|"
     r"currently|current|recent|latest|"
@@ -106,6 +133,65 @@ EXTERNAL_HINT = re.compile(
     r"send|update|delete|remember)\b",
     re.I,
 )
+
+
+def is_contextual_continuation(message):
+    return bool(
+        isinstance(message, str)
+        and CONTEXTUAL_CONTINUATION.fullmatch(" ".join(message.split()))
+    )
+
+
+def required_apps_for_continuation(
+    message,
+    previous_request,
+    registry,
+    *,
+    previous_has_images=False,
+):
+    """Recover the previous task's app scope for a short continuation."""
+    if not is_contextual_continuation(message):
+        return None
+    if not isinstance(previous_request, str) or not previous_request.strip():
+        return None
+    previous_tools, _ = select_initial_tools(
+        previous_request,
+        registry,
+        has_images=previous_has_images,
+    )
+    selected = sorted({
+        app_id_for_tool(tool_name(tool))
+        for tool in previous_tools
+        if tool_name(tool) != EXPAND_TOOL_NAME
+    })
+    return selected or None
+
+
+def should_skip_tool_registry(
+    message,
+    *,
+    has_images=False,
+    daily_digest=False,
+    required_apps=None,
+):
+    """Return true only for deterministic no-tool requests."""
+    if required_apps is not None or has_images or daily_digest:
+        return False
+    text = " ".join(str(message or "").lower().split())
+    if GREETING_ONLY.fullmatch(text):
+        return True
+    if CALCULATION_HINT.search(text):
+        return False
+    selected_apps = any(
+        re.search(pattern, text, re.I)
+        for pattern in PATTERNS.values()
+    )
+    if selected_apps:
+        return False
+    return bool(
+        (GENERAL_START.search(text) or GENERAL_QUESTION.search(text))
+        and not EXTERNAL_HINT.search(text)
+    )
 
 
 def scoped_tools(selected, registry):
@@ -157,6 +243,9 @@ def select_initial_apps(
     if has_images:
         return sorted(available_apps), "full"
 
+    if GREETING_ONLY.fullmatch(text):
+        return [], "general"
+
     selected_apps = {
         app_id for app_id, pattern in PATTERNS.items()
         if re.search(pattern, text, re.I)
@@ -170,7 +259,10 @@ def select_initial_apps(
     # General questions receive no tool definitions only when
     # there are no obvious external-data requirements.
     if not selected_apps:
-        if GENERAL_START.search(text) and not EXTERNAL_HINT.search(text):
+        if (
+            (GENERAL_START.search(text) or GENERAL_QUESTION.search(text))
+            and not EXTERNAL_HINT.search(text)
+        ):
             return [], "general"
 
         # Short follow-ups and ambiguous requests get full access.

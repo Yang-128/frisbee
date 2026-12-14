@@ -50,17 +50,24 @@
 - `app`
 - `apps`
 - `calendar_approval`
+- `chat_streaming`
+- `execution_recovery`
 - `gmail_approval`
 - `gmail_digest`
 - `intent_assessment`
 - `preferences`
 - `providers`
+- `reasoning`
 - `school_timetable`
 - `storage`
 - `task_approval`
 - `tool_loading`
 - `tools`
 - `workflows`
+
+### `chat_streaming.py`
+
+- No imports of other local Python modules detected.
 
 ### `coding_agent.py`
 
@@ -97,6 +104,10 @@
 ### `coding_sandbox/worker.py`
 
 - `policy`
+
+### `execution_recovery.py`
+
+- No imports of other local Python modules detected.
 
 ### `external_development.py`
 
@@ -159,7 +170,12 @@
 
 - `provider_configuration`
 - `provider_keychain`
+- `reasoning`
 - `runtime`
+
+### `reasoning.py`
+
+- No imports of other local Python modules detected.
 
 ### `runtime.py`
 
@@ -227,6 +243,7 @@
 - `app`
 - `provider_ranking`
 - `providers`
+- `reasoning`
 - `storage`
 
 ### `tests/test_chat_intent_assessment.py`
@@ -234,6 +251,10 @@
 - `chat`
 - `storage`
 - `workplace_memory`
+
+### `tests/test_chat_streaming.py`
+
+- `chat_streaming`
 
 ### `tests/test_coding_agent.py`
 
@@ -264,6 +285,10 @@
 - `app`
 - `mcp_client`
 - `mcp_server`
+
+### `tests/test_execution_recovery.py`
+
+- `execution_recovery`
 
 ### `tests/test_execution_status.py`
 
@@ -321,6 +346,10 @@
 - `app`
 - `provider_keychain`
 - `providers`
+
+### `tests/test_reasoning.py`
+
+- `reasoning`
 
 ### `tests/test_repository_index_generation.py`
 

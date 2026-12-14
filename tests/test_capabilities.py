@@ -14,6 +14,7 @@ from providers import (
     get_available_models, is_non_chat_model, is_supported_chat_model,
     openrouter_chat_models, rank_models,
  )
+from reasoning import reasoning_capabilities, resolve_reasoning_effort
 
 
 class CapabilityTests(unittest.TestCase):
@@ -150,6 +151,46 @@ class CapabilityTests(unittest.TestCase):
         self.assertTrue(by_id["gemma-4-26b-a4b-it"]["capabilities"]["image"])
         self.assertTrue(is_non_chat_model("gemini-3.8-flash-tts"))
         self.assertTrue(is_non_chat_model("text-embedding-model"))
+
+    def test_meta_catalog_exposes_only_supported_chat_models_and_reasoning_effort(self):
+        from types import SimpleNamespace
+
+        listed = [
+            SimpleNamespace(id="muse-ember-1.1"),
+            SimpleNamespace(id="muse-ember-1.0"),
+            SimpleNamespace(id="muse-wonder-1.0"),
+            SimpleNamespace(id="muse-spark-1.3"),
+            SimpleNamespace(id="muse-ember-1.1-transcribe"),
+        ]
+        client = SimpleNamespace(models=SimpleNamespace(
+            list=lambda: SimpleNamespace(data=listed)
+        ))
+        with (
+            patch("providers.provider_enabled", return_value=True),
+            patch("providers.provider_key", return_value="test-key"),
+            patch("providers.get_provider_client", return_value=client),
+        ):
+            models = get_available_models("meta")
+
+        by_id = {model["id"]: model for model in models}
+        self.assertEqual(set(by_id), {
+            "muse-ember-1.1", "muse-ember-1.0",
+            "muse-wonder-1.0", "muse-spark-1.3",
+        })
+        self.assertEqual(
+            by_id["muse-ember-1.1"]["reasoning"]["efforts"],
+            ["minimal", "low", "medium", "high", "xhigh", "max"],
+        )
+        self.assertEqual(
+            by_id["muse-ember-1.0"]["reasoning"]["efforts"],
+            ["minimal", "low", "medium", "high", "xhigh", "max"],
+        )
+        for model_id in ("muse-wonder-1.0", "muse-spark-1.3"):
+            self.assertEqual(
+                by_id[model_id]["reasoning"]["efforts"],
+                ["minimal", "low", "medium", "high", "xhigh", "max"],
+            )
+        self.assertEqual(PROVIDERS["meta"]["default_model"], "muse-ember-1.1")
 
     def test_provider_filter_keeps_dynamic_general_models_and_hides_specialists(self):
         self.assertEqual(
@@ -357,6 +398,93 @@ class CapabilityTests(unittest.TestCase):
         )
         self.assertFalse(
             free_by_id["provider/free-text-paid-image:free"]["capabilities"]["image"]
+        )
+
+    def test_openrouter_model_catalog_exposes_advertised_reasoning_levels(self):
+        model = {
+            "id": "provider/reasoning-chat",
+            "name": "Reasoning Chat",
+            "pricing": {"prompt": "0.1", "completion": "0.2"},
+            "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"],
+            },
+            "supported_parameters": ["tools", "reasoning"],
+            "reasoning": {
+                "supported_efforts": ["none", "minimal", "low", "medium", "high"],
+                "default_effort": "medium",
+                "mandatory": False,
+            },
+        }
+        result = openrouter_chat_models([model])
+        self.assertEqual(len(result), 1)
+        capability = result[0]["reasoning"]
+        self.assertEqual(
+            capability["efforts"],
+            ["none", "minimal", "low", "medium", "high"],
+        )
+        self.assertEqual(
+            resolve_reasoning_effort(
+                "openrouter", "provider/reasoning-chat", "auto", "Hi"
+            ),
+            "none",
+        )
+        self.assertEqual(
+            resolve_reasoning_effort(
+                "openrouter", "provider/reasoning-chat", "high", "Hi"
+            ),
+            "high",
+        )
+
+    def test_openrouter_null_reasoning_efforts_enable_all_values(self):
+        model = {
+            "id": "provider/all-reasoning",
+            "name": "Reasoning Chat",
+            "pricing": {"prompt": "0.1", "completion": "0.2"},
+            "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"],
+            },
+            "supported_parameters": ["tools", "reasoning"],
+            "reasoning": {
+                "supported_efforts": None,
+                "default_effort": "medium",
+                "mandatory": False,
+            },
+        }
+        result = openrouter_chat_models([model])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(
+            result[0]["reasoning"]["efforts"],
+            ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+        )
+        self.assertEqual(
+            result[0]["reasoning"]["parameter"],
+            "reasoning.effort",
+        )
+
+    def test_openrouter_reasoning_off_is_hidden_when_mandatory(self):
+        model = {
+            "id": "provider/mandatory-reasoning",
+            "pricing": {"prompt": "0.1", "completion": "0.2"},
+            "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"],
+            },
+            "supported_parameters": ["tools"],
+            "reasoning": {
+                "supported_efforts": ["none", "minimal", "low", "medium"],
+                "default_effort": "medium",
+                "mandatory": True,
+            },
+        }
+        result = openrouter_chat_models([model])
+        self.assertNotIn("none", result[0]["reasoning"]["efforts"])
+        self.assertNotEqual(
+            resolve_reasoning_effort(
+                "openrouter", "provider/mandatory-reasoning", "auto", "Hello"
+            ),
+            "none",
         )
 
     def test_unpriced_openrouter_image_input_does_not_hide_paid_text_chat(self):

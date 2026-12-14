@@ -44,6 +44,19 @@ class ExecutionStatusTests(unittest.TestCase):
         self.assertEqual(result["run"]["latest_seq"], 3)
         self.assertEqual(result["run"]["status"], "running")
 
+    def test_response_ready_is_not_reported_as_task_completion(self):
+        storage.start_execution("run-response-ready", "conversation-1")
+        storage.append_execution_event(
+            "run-response-ready",
+            "response_ready",
+            "response_ready",
+            detail="Response generated; task completion was not independently confirmed.",
+        )
+        result = storage.get_execution("run-response-ready")
+        self.assertEqual(result["run"]["status"], "response_ready")
+        self.assertEqual(result["events"][-1]["kind"], "response_ready")
+        self.assertNotEqual(result["run"]["status"], "completed")
+
     def test_tool_step_failure_does_not_end_the_parent_run(self):
         storage.start_execution("run-step-failure", "conversation-1")
         storage.append_execution_event(
@@ -72,6 +85,132 @@ class ExecutionStatusTests(unittest.TestCase):
             "run-2", "run_failed", "failed", detail="The request could not be completed"
         )
         self.assertEqual(storage.get_execution("run-2")["run"]["status"], "failed")
+
+    def test_execution_links_to_originating_message_and_recovers_attachments(self):
+        message_id = storage.save_message(
+            "conversation-1",
+            "user",
+            "Prepare my project report.",
+            images=["image-data"],
+            document={"path": "report.txt", "content": "source"},
+        )
+        storage.start_execution(
+            "run-origin",
+            "conversation-1",
+            origin_message_id=message_id,
+        )
+        storage.append_execution_event(
+            "run-origin", "run_start", "running"
+        )
+        storage.append_execution_event(
+            "run-origin", "run_failed", "failed",
+            detail="The request could not be completed",
+        )
+
+        execution = storage.get_execution("run-origin")
+        self.assertEqual(execution["run"]["origin_message_id"], message_id)
+        recoverable = storage.get_latest_recoverable_execution("conversation-1")
+        self.assertEqual(recoverable["run"]["run_id"], "run-origin")
+        self.assertEqual(
+            recoverable["originating_message"]["content"],
+            "Prepare my project report.",
+        )
+        self.assertEqual(
+            recoverable["originating_message"]["images"], ["image-data"]
+        )
+        self.assertEqual(
+            recoverable["originating_message"]["document"],
+            {"path": "report.txt", "content": "source"},
+        )
+
+    def test_resumed_execution_preserves_root_request_and_prior_events(self):
+        message_id = storage.save_message(
+            "conversation-1", "user", "Schedule my rehearsal."
+        )
+        storage.start_execution(
+            "run-first", "conversation-1",
+            origin_message_id=message_id,
+        )
+        storage.append_execution_event(
+            "run-first", "tool_start", "running",
+            step_id="call-1", detail="mcp_create_calendar_events",
+        )
+        storage.append_execution_event(
+            "run-first", "run_failed", "failed"
+        )
+
+        continuation_id = storage.save_message(
+            "conversation-1", "user", "Complete it."
+        )
+        storage.start_execution(
+            "run-second", "conversation-1",
+            origin_message_id=continuation_id,
+            resume_of_run_id="run-first",
+        )
+        storage.append_execution_event(
+            "run-second", "tool_failed", "failed",
+            step_id="call-1", detail="mcp_create_calendar_events",
+        )
+        storage.append_execution_event("run-second", "run_failed", "failed")
+
+        execution = storage.get_execution("run-second")
+        self.assertEqual(
+            execution["run"]["origin_message_id"], continuation_id
+        )
+        self.assertEqual(execution["run"]["resume_of_run_id"], "run-first")
+
+        recoverable = storage.get_latest_recoverable_execution("conversation-1")
+        self.assertEqual(
+            recoverable["originating_message"]["id"], message_id
+        )
+        self.assertEqual(
+            recoverable["originating_message"]["content"],
+            "Schedule my rehearsal.",
+        )
+        self.assertEqual(recoverable["run"]["origin_message_id"], continuation_id)
+        self.assertEqual(
+            [event["run_id"] for event in recoverable["events"]],
+            ["run-first", "run-first", "run-second", "run-second"],
+        )
+
+    def test_latest_completed_run_prevents_stale_failure_recovery(self):
+        message_id = storage.save_message(
+            "conversation-1", "user", "Create a document."
+        )
+        storage.start_execution(
+            "run-failed", "conversation-1",
+            origin_message_id=message_id,
+        )
+        storage.append_execution_event("run-failed", "run_failed", "failed")
+        storage.start_execution(
+            "run-complete", "conversation-1",
+            origin_message_id=message_id,
+        )
+        storage.append_execution_event(
+            "run-complete", "run_completed", "completed"
+        )
+        self.assertIsNone(
+            storage.get_latest_recoverable_execution("conversation-1")
+        )
+
+    def test_declined_approval_is_not_automatically_recovered(self):
+        message_id = storage.save_message(
+            "conversation-1", "user", "Send the email."
+        )
+        storage.start_execution(
+            "run-declined", "conversation-1",
+            origin_message_id=message_id,
+        )
+        storage.append_execution_event(
+            "run-declined", "approval_needed", "waiting_for_approval"
+        )
+        storage.append_execution_event(
+            "run-declined", "approval_resolved", "failed",
+            detail="User declined",
+        )
+        self.assertIsNone(
+            storage.get_latest_recoverable_execution("conversation-1")
+        )
 
     def test_latest_execution_is_scoped_to_conversation(self):
         storage.start_execution("run-3", "conversation-1")

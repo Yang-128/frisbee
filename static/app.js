@@ -100,6 +100,9 @@ let currentConversationId = null;
 let busy = false;
 let selectedModel = "";
 let automaticModel = true;
+let modelReasoningPreferences = {};
+let reasoningPreferencesRevision = "";
+let reasoningPreferencesLoaded = false;
 const freeCatalogs = new Map();
 let catalogRequest = 0;
 let selectedProvider = "gemini";
@@ -131,7 +134,9 @@ function openModelDiscovery() {
     openProviderManagement();
     return;
   }
-  document.getElementById("discovery-heading").textContent = (providerConfigs[selectedProvider]?.name || selectedProvider) + " free models";
+  document.getElementById("discovery-heading").textContent =
+    (providerConfigs[selectedProvider]?.name || selectedProvider) +
+    (selectedProvider === "meta" ? " models" : " free models");
   for (const link of modelDialog.querySelectorAll("[data-provider]")) {
     link.closest("li").hidden = link.dataset.provider !== selectedProvider;
   }
@@ -232,6 +237,106 @@ function getSelectedModelInfo() {
     freeCatalogs.get(selectedProvider)?.models.find(model => model.id === selectedModel);
 }
 
+function currentReasoningPreferenceKey() {
+  return selectedModel ? selectedProvider + ":" + selectedModel : "";
+}
+
+function updateReasoningSelector() {
+  const capability = getSelectedModelInfo()?.reasoning;
+  if (
+    !capability ||
+    capability.mode !== "manual_or_auto" ||
+    !Array.isArray(capability.efforts) ||
+    !capability.efforts.length
+  ) {
+    reasoningControl.hidden = true;
+    reasoningStatus.textContent = "";
+    reasoningSelector.replaceChildren();
+    return;
+  }
+
+  reasoningSelector.replaceChildren(
+    new Option("Auto · task-aware", "auto")
+  );
+  for (const effort of capability.efforts) {
+    reasoningSelector.add(new Option(
+      effort.charAt(0).toUpperCase() + effort.slice(1),
+      effort
+    ));
+  }
+  const stored = modelReasoningPreferences[currentReasoningPreferenceKey()] || "auto";
+  reasoningSelector.value = capability.efforts.includes(stored) ? stored : "auto";
+  reasoningControl.hidden = false;
+  reasoningControl.title =
+    "Auto selects effort from task complexity. A manual choice overrides Auto for this model.";
+}
+
+async function loadModelReasoningPreferences(force = false) {
+  if (reasoningPreferencesLoaded && !force) return;
+  const response = await fetch("/api/preferences", {cache: "no-store"});
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || "Could not load reasoning preferences.");
+  modelReasoningPreferences =
+    data.preferences.reasoning_effort_by_model || {};
+  reasoningPreferencesRevision = data.revision;
+  reasoningPreferencesLoaded = true;
+  updateReasoningSelector();
+}
+
+async function saveModelReasoningPreference(choice) {
+  await loadModelReasoningPreferences();
+  const key = currentReasoningPreferenceKey();
+  if (!key) return;
+  const currentPreferences = await fetch("/api/preferences", {cache: "no-store"});
+  const currentData = await currentPreferences.json();
+  if (!currentPreferences.ok) {
+    throw new Error(currentData.detail || "Could not reload preferences.");
+  }
+  const next = {
+    ...(currentData.preferences.reasoning_effort_by_model || {}),
+  };
+  if (choice === "auto") delete next[key];
+  else next[key] = choice;
+
+  const payload = {
+    version: 2,
+    preferences: {
+      response_verbosity: currentData.preferences.response_verbosity,
+      reasoning_effort_by_model: next,
+    },
+  };
+  const response = await fetch("/api/preferences", {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      "If-Match": currentData.revision,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || "Could not save reasoning preference.");
+  modelReasoningPreferences = data.preferences.reasoning_effort_by_model || {};
+  reasoningPreferencesRevision = data.revision;
+  preferencesRevision = data.revision;
+  reasoningPreferencesLoaded = true;
+}
+
+reasoningSelector.addEventListener("change", async () => {
+  const choice = reasoningSelector.value;
+  reasoningSelector.disabled = true;
+  reasoningStatus.textContent = "Saving…";
+  try {
+    await saveModelReasoningPreference(choice);
+    reasoningStatus.textContent = "Reasoning preference saved.";
+    updateReasoningSelector();
+  } catch (error) {
+    reasoningStatus.textContent = error.message;
+    await loadModelReasoningPreferences(true).catch(() => {});
+  } finally {
+    reasoningSelector.disabled = false;
+  }
+});
+
 const checkModels = document.getElementById("check-models");
 const catalogStatus = document.getElementById("catalog-status");
 const catalogResults = document.getElementById("catalog-results");
@@ -311,9 +416,25 @@ async function checkCatalog(showResults) {
   catalogResults.replaceChildren();
   catalogStatus.textContent = "Checking " + name + "…";
   try {
-    const response = await fetch("/api/free-models?provider=" + encodeURIComponent(provider), {cache: "no-store"});
-    if (!response.ok) throw new Error("Could not verify " + name + "’s free models. Try again.");
-    const data = await response.json();
+    let data;
+    if (provider === "meta") {
+      const response = await fetch("/api/providers", {cache: "no-store"});
+      if (!response.ok) throw new Error("Could not load Meta Model API models. Try again.");
+      const providers = await response.json();
+      const metaProvider = providers.find(item => item.id === "meta");
+      if (!metaProvider) throw new Error("Meta Model API is not available.");
+      data = {
+        provider,
+        models: metaProvider.models || [],
+        configured: Boolean(metaProvider.configured),
+        is_free_catalog: false,
+      };
+    } else {
+      const response = await fetch("/api/free-models?provider=" + encodeURIComponent(provider), {cache: "no-store"});
+      if (!response.ok) throw new Error("Could not verify " + name + "’s free models. Try again.");
+      data = await response.json();
+      data.is_free_catalog = true;
+    }
     if (request !== catalogRequest || provider !== selectedProvider) return;
     freeCatalogs.set(provider, data);
     discoveredModels = data.models;
@@ -328,7 +449,11 @@ async function checkCatalog(showResults) {
     populateModelSelector();
     providerStatus.textContent = data.configured ? (selectedModel ? "● API key configured" : "No free default available") : "API key missing";
     catalogStatus.textContent = discoveredModels.length
-      ? name + " · " + discoveredModels.length + " free-tier chat models. Account tier and rate limits apply."
+      ? (
+          data.is_free_catalog
+            ? name + " · " + discoveredModels.length + " free-tier chat models. Account tier and rate limits apply."
+            : name + " · " + discoveredModels.length + " available chat models."
+        )
       : "No qualifying chat models found for " + name + ".";
     renderDiscoveredModels();
   } catch (error) {
@@ -345,11 +470,12 @@ priority.addEventListener("change", renderDiscoveredModels);
 function populateModelSelector() {
   const provider = providerConfigs[selectedProvider];
   const catalog = freeCatalogs.get(selectedProvider);
-  const free = catalog?.models || [];
+  const free = catalog?.is_free_catalog === false ? [] : (catalog?.models || []);
   const preferred = free.find(model => model.id === provider?.default_model);
   const recommended = catalog?.configured ? (preferred || free[0]) : preferred;
+  const catalogModels = catalog?.configured ? (catalog?.models || []) : [];
   const choices = new Map();
-  for (const model of [...(catalog?.configured ? free : []), ...(provider?.models || [])]) {
+  for (const model of [...catalogModels, ...(provider?.models || [])]) {
     if (!choices.has(model.id)) choices.set(model.id, model);
   }
   if (!automaticModel && !choices.has(selectedModel)) automaticModel = true;
@@ -363,9 +489,25 @@ function populateModelSelector() {
   modelSelector.add(new Option("Check free models…", discoverOption));
   modelSelector.value = automaticModel ? "__default__" : selectedModel;
   updateModelDisplay();
+  updateReasoningSelector();
 }
 
 form.parentElement.insertBefore(modelSelector, form);
+
+const reasoningControl = document.createElement("label");
+reasoningControl.className = "reasoning-effort-control";
+reasoningControl.textContent = "Reasoning ";
+const reasoningSelector = document.createElement("select");
+reasoningSelector.id = "reasoning-effort-selector";
+reasoningSelector.setAttribute("aria-label", "Reasoning effort");
+reasoningControl.append(reasoningSelector);
+reasoningControl.hidden = true;
+form.parentElement.insertBefore(reasoningControl, form);
+
+const reasoningStatus = document.createElement("span");
+reasoningStatus.id = "reasoning-effort-status";
+reasoningStatus.setAttribute("role", "status");
+form.parentElement.insertBefore(reasoningStatus, form);
 
 const providerStatus = document.createElement("span");
 providerStatus.id = "composer-provider-status";
@@ -829,6 +971,9 @@ modelSelector.addEventListener("change", () => {
 });
 
 async function refreshProviderStatus() {
+  void loadModelReasoningPreferences().catch(error => {
+    reasoningStatus.textContent = error.message;
+  });
   try {
     const response = await fetch("/api/providers");
     if (!response.ok) throw new Error("Status unavailable");
@@ -1965,6 +2110,7 @@ function updateExecutionProgress(node, event) {
     approval_needed: event.detail || "Waiting for your approval",
     approval_resolved: event.detail || "Approval decision recorded",
     run_completed: "Completed",
+    response_ready: event.detail || "Response ready; task completion is unconfirmed",
     run_failed: event.detail || "The request failed"
   };
   node.textContent = labels[event.kind] || "Working…";
@@ -1988,7 +2134,7 @@ async function pollExecutionProgress(runId, node, shouldStop, initialSeq = 0) {
           updateExecutionProgress(node, event);
         }
         const state = data.run?.status;
-        if (["completed", "failed", "interrupted"].includes(state)) {
+        if (["completed", "response_ready", "failed", "interrupted"].includes(state)) {
           return { status: state, lastSeq };
         }
       }
@@ -2099,6 +2245,9 @@ async function sendMessage(text) {
 
   const responseMessage = addMessage("Thinking...", "agent");
   responseMessage.classList.add("loading");
+  const streamingTextNode = document.createElement("div");
+  streamingTextNode.className = "streaming-response-text";
+  responseMessage.appendChild(streamingTextNode);
   const progressNode = document.createElement("div");
   progressNode.className = "execution-progress";
   progressNode.setAttribute("role", "status");
@@ -2149,19 +2298,21 @@ async function sendMessage(text) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let responseRaw = "";
+    const followReply =
+      conversationPage.scrollHeight -
+      conversationPage.clientHeight -
+      conversationPage.scrollTop <= 8;
 
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       responseRaw += decoder.decode(value, { stream: true });
+      streamingTextNode.textContent = responseRaw;
+      if (followReply) scrollToBottom();
     }
 
     responseRaw += decoder.decode();
-
-    const followReply =
-      conversationPage.scrollHeight -
-      conversationPage.clientHeight -
-      conversationPage.scrollTop <= 8;
+    streamingTextNode.textContent = responseRaw;
 
     renderMessageContent(responseMessage, responseRaw);
     responseMessage.classList.remove("loading");
@@ -2667,6 +2818,11 @@ document.getElementById("settings-button").addEventListener("click", async () =>
     document.getElementById("response-verbosity").value =
       data.preferences.response_verbosity;
     preferencesRevision = data.revision;
+    modelReasoningPreferences =
+      data.preferences.reasoning_effort_by_model || {};
+    reasoningPreferencesRevision = data.revision;
+    reasoningPreferencesLoaded = true;
+    updateReasoningSelector();
     status.textContent = "";
   } catch (error) {
     status.textContent = error.message;
@@ -2687,10 +2843,11 @@ async function savePreferences(reset = false) {
         },
         ...(!reset ? {
           body: JSON.stringify({
-            version: 1,
+            version: 2,
             preferences: {
               response_verbosity:
-                document.getElementById("response-verbosity").value
+                document.getElementById("response-verbosity").value,
+              reasoning_effort_by_model: modelReasoningPreferences
             }
           })
         } : {})
@@ -2701,6 +2858,11 @@ async function savePreferences(reset = false) {
     preferencesRevision = data.revision;
     document.getElementById("response-verbosity").value =
       data.preferences.response_verbosity;
+    modelReasoningPreferences =
+      data.preferences.reasoning_effort_by_model || {};
+    reasoningPreferencesRevision = data.revision;
+    reasoningPreferencesLoaded = true;
+    updateReasoningSelector();
     status.textContent = "Settings saved.";
   } catch (error) {
     status.textContent = error.message;

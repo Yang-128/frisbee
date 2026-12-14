@@ -47,6 +47,7 @@ class CredentialTests(unittest.TestCase):
             "GROQ_API_KEY": "",
             "OPENROUTER_API_KEY": "",
             "GEMINI_API_KEY": "",
+            "META_API_KEY": "",
         })
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -61,6 +62,7 @@ class CredentialTests(unittest.TestCase):
     def test_supported_providers(self, get):
         payloads = {
             "groq": {"data": []},
+            "meta": {"data": [{"id": "muse-ember-1.1"}]},
             "gemini": {"models": []},
             "openrouter": {"data": {"label": "test"}},
             "vercel": {"balance": "5.00"},

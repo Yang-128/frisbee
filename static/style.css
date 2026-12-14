@@ -341,6 +341,12 @@ button {
   background: #34313d;
 }
 
+.streaming-response-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-height: 1em;
+}
+
 .message.agent {
   align-self: flex-start;
   background: var(--panel);
@@ -552,6 +558,35 @@ button {
 
 #provider-selector,
 #model-selector,
+#reasoning-effort-selector,
+#model-search {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  margin: 0 8px 10px 0;
+  font: inherit;
+  min-height: 40px;
+  max-width: 100%;
+  outline: none;
+}
+
+.reasoning-effort-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0 8px 10px 0;
+}
+
+#reasoning-effort-status {
+  color: var(--muted);
+  font-size: 11px;
+  margin: 0 8px 10px 0;
+}
+
 #model-search {
   background: var(--panel);
   color: var(--text);
@@ -566,7 +601,8 @@ button {
 }
 
 #provider-selector,
-#model-selector {
+#model-selector,
+#reasoning-effort-selector {
   cursor: pointer;
 }
 

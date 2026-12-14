@@ -23,7 +23,7 @@ MAX_APP_CONFIGURATION_BYTES = 5 * 1024 * 1024
 LOCK = RLock()
 MODES = {"auto", "enabled", "disabled", "removed"}
 APP_CONFIGURATION_FORMAT = "my-ai-agent-configuration"
-APP_CONFIGURATION_VERSION = 3
+APP_CONFIGURATION_VERSION = 4
 
 
 class ConfigurationError(ValueError):
@@ -123,7 +123,7 @@ def validate_app_configuration(
         and set(payload) == {"format", "version", "sections"}
         and payload["format"] == APP_CONFIGURATION_FORMAT
         and type(payload["version"]) is int
-        and payload["version"] == APP_CONFIGURATION_VERSION
+        and payload["version"] in {3, APP_CONFIGURATION_VERSION}
         and isinstance(payload["sections"], dict)
         and set(payload["sections"]) == {
             "providers", "preferences", "workflows"
