@@ -27,6 +27,15 @@ MODEL_REASONING_CAPABILITIES = {
 }
 
 
+def clear_reasoning_capabilities(provider: str) -> None:
+    """Discard previously advertised dynamic controls for one provider."""
+    for key in [
+        key for key in _DYNAMIC_MODEL_CAPABILITIES
+        if key[0] == provider
+    ]:
+        _DYNAMIC_MODEL_CAPABILITIES.pop(key, None)
+
+
 def register_reasoning_capability(
     provider: str,
     model: str,
@@ -158,7 +167,16 @@ def resolve_reasoning_effort(
     )
     if selected == "minimal" and "none" in allowed and not capabilities.get("mandatory"):
         return "none"
-    return selected if selected in allowed else capabilities["auto_default"]
+    if selected in allowed:
+        return selected
+    for fallback in (
+        capabilities.get("auto_default"),
+        capabilities.get("default"),
+        allowed[0],
+    ):
+        if fallback in allowed:
+            return fallback
+    return allowed[0]
 
 
 def reasoning_request_kwargs(
