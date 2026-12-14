@@ -410,6 +410,42 @@ def _validated_options(value: Any) -> list[str] | None:
     return options
 
 
+_SIMPLE_ASSESSMENT_QUERY = re.compile(
+    r"^(?:what is|who is|define|translate|calculate|convert|explain briefly)\\b",
+    re.IGNORECASE,
+)
+_GREETING_ONLY = re.compile(
+    r"^(?:hi|hello|hey|hiya|good morning|good afternoon|good evening|"
+    r"thanks|thank you|how are you)[!?.\\s]*$",
+    re.IGNORECASE,
+)
+_CONTEXT_DEPENDENT_HINT = re.compile(
+    r"\\b(?:my|our|today|tomorrow|yesterday|current|recent|latest|"
+    r"right now|this week|previous|earlier|that one|this one|"
+    r"schedule|calendar|task|email|inbox|find|search|check|verify)\\b",
+    re.IGNORECASE,
+)
+
+
+def should_skip_model_intent_assessment(
+    message: str,
+    history: list[dict[str, Any]] | None = None,
+) -> bool:
+    """Avoid a second model call for greetings and unmistakably simple asks."""
+    if not isinstance(message, str) or not message.strip():
+        return True
+    if _pending_clarification(history):
+        return False
+    text = " ".join(message.split())
+    if _GREETING_ONLY.fullmatch(text):
+        return True
+    return (
+        len(text.split()) <= 14
+        and bool(_SIMPLE_ASSESSMENT_QUERY.match(text))
+        and not _CONTEXT_DEPENDENT_HINT.search(text)
+    )
+
+
 def assess_intent_with_model(
     message: str,
     history: list[dict[str, Any]] | None,
@@ -417,6 +453,7 @@ def assess_intent_with_model(
     model: str,
     document: dict[str, Any] | None = None,
     has_images: bool = False,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     """Make one bounded, non-streaming, tool-free request using the selected client.
 
@@ -444,6 +481,12 @@ def assess_intent_with_model(
             payload["attached_document"] = {"excerpt": str(document)[:1600]}
 
     configured_client = client.with_options(timeout=4.0, max_retries=0)
+    request_args = {}
+    if reasoning_effort in {
+        "minimal", "low", "medium", "high", "xhigh", "max"
+    }:
+        request_args["reasoning_effort"] = reasoning_effort
+
     completion = configured_client.chat.completions.create(
         model=model,
         messages=[
@@ -455,6 +498,7 @@ def assess_intent_with_model(
         ],
         temperature=0,
         max_tokens=220,
+        **request_args,
     )
 
     choices = getattr(completion, "choices", None)
