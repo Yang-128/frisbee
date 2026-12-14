@@ -493,7 +493,7 @@ def save_message(
     conversation_id, role, content, images=None, document=None, title=None,
     project_key=None,
 ):
-    if project_key not in (None, PROJECT_MEMORY_KEY)
+    if project_key not in (None, PROJECT_MEMORY_KEY):
         raise ValueError("Unsupported message project association.")
     timestamp = now()
 
