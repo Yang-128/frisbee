@@ -25,6 +25,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_chat_intent_assessment.py' -v
           python -m unittest discover -s tests -p 'test_storage_project_memory.py' -v
           python -m unittest discover -s tests -p 'test_coding_chain.py' -v
+          python -m unittest discover -s tests -p 'test_workplace_memory.py' -v
       - name: Verify generated repository indexes
         run: |
           python scripts/generate_code_map.py
