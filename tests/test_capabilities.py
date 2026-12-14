@@ -433,6 +433,33 @@ class CapabilityTests(unittest.TestCase):
             "high",
         )
 
+    def test_openrouter_null_reasoning_efforts_enable_all_values(self):
+        model = {
+            "id": "provider/all-reasoning",
+            "name": "Reasoning Chat",
+            "pricing": {"prompt": "0.1", "completion": "0.2"},
+            "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"],
+            },
+            "supported_parameters": ["tools", "reasoning"],
+            "reasoning": {
+                "supported_efforts": None,
+                "default_effort": "medium",
+                "mandatory": False,
+            },
+        }
+        result = openrouter_chat_models([model])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(
+            result[0]["reasoning"]["efforts"],
+            ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+        )
+        self.assertEqual(
+            result[0]["reasoning"]["parameter"],
+            "reasoning.effort",
+        )
+
     def test_openrouter_reasoning_off_is_hidden_when_mandatory(self):
         model = {
             "id": "provider/mandatory-reasoning",
