@@ -1211,15 +1211,15 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 348 | function | `StorageProjectMemoryTests.test_legacy_project_key_is_rejected_for_new_scope_operations` |
 | 358 | function | `StorageProjectMemoryTests.test_unknown_project_association_is_rejected` |
 | 363 | function | `StorageProjectMemoryTests.test_embedded_nul_oversized_messages_are_rejected_before_full_body_materialization` |
-| 408 | function | `StorageProjectMemoryTests.test_aggregate_budget_rejects_next_body_before_selecting_it` |
-| 454 | function | `StorageProjectMemoryTests.test_exact_250000_character_unicode_message_is_accepted` |
-| 475 | function | `StorageProjectMemoryTests.test_500_matching_row_boundary_reports_additional_history` |
-| 507 | class | `_TrackingConnection` |
-| 508 | function | `_TrackingConnection.__init__` |
-| 512 | function | `_TrackingConnection.__enter__` |
-| 516 | function | `_TrackingConnection.__exit__` |
-| 519 | function | `_TrackingConnection.execute` |
-| 523 | function | `_TrackingConnection.__getattr__` |
+| 409 | function | `StorageProjectMemoryTests.test_aggregate_budget_rejects_next_body_before_selecting_it` |
+| 455 | function | `StorageProjectMemoryTests.test_exact_250000_character_unicode_message_is_accepted` |
+| 476 | function | `StorageProjectMemoryTests.test_500_matching_row_boundary_reports_additional_history` |
+| 508 | class | `_TrackingConnection` |
+| 509 | function | `_TrackingConnection.__init__` |
+| 513 | function | `_TrackingConnection.__enter__` |
+| 517 | function | `_TrackingConnection.__exit__` |
+| 520 | function | `_TrackingConnection.execute` |
+| 524 | function | `_TrackingConnection.__getattr__` |
 
 ### `tests/test_terminal_runner.py`
 
