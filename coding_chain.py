@@ -1,5 +1,7 @@
 """Bounded, explicitly authorized free-model continuation for the coding runner."""
+import os
 import uuid
+from datetime import datetime, timezone
 
 from coding_agent import PROVIDER, MODEL, run_issue, fetch_issue
 from coding_checkpoints import CheckpointStore
@@ -13,7 +15,7 @@ MAX_STAGES = 3
 
 def free_candidates(provider):
     """Only enabled, credentialed providers with published free tool-capable models."""
-    from providers import discover_free_models, provider_enabled, provider_key, is_paid_coding_only_model
+    from providers import discover_free_models, provider_enabled, provider_key, is_developer_only_model
     if provider not in SUPPORTED or not provider_enabled(provider) or not provider_key(provider):
         return []
     models = discover_free_models(provider)
@@ -22,66 +24,103 @@ def free_candidates(provider):
          "context_length": m.get("context_length", 0)}
         for m in models if m.get("capabilities", {}).get("tools")
         and (m.get("free_tier") is True or m.get("free") is True)
-        and not is_paid_coding_only_model(m["id"])
+        and not is_developer_only_model(m["id"])
         and (provider != "openrouter" or m["id"].endswith(":free"))
         # Require sufficient advertised context for the bounded stage.
         and (m.get("context_length") or 0) >= 65536
     ]
 
 
-def paid_candidates():
-    """Return only the explicitly supported paid Hydrogen coding route."""
-    from providers import get_available_models, provider_enabled, provider_key
+def hydrogen_free_candidate():
+    """Expose Hydrogen only after the project Free Tier and billing gate passes."""
+    from providers import provider_key
+    from gemini_hydrogen_free import verify_project
     if not provider_enabled("gemini") or not provider_key("gemini"):
-        return []
+        return None
     try:
-        available = {m["id"]: m for m in get_available_models("gemini", strict=True, include_paid_hydrogen=True)}
+        verified = verify_project(provider_key("gemini"))
     except Exception:
-        return []
-    model = available.get("gemini-4-hydrogen")
-    if (not model or not model.get("capabilities", {}).get("tools")
-            or (model.get("context_length") or 0) < 65536):
-        return []
-    return [{"provider": "gemini", "model": "gemini-4-hydrogen",
-             "name": model.get("name", "Gemini 4 Hydrogen"),
-             "context_length": model.get("context_length", 0),
-             "paid": True, "input_usd_per_million": 1.50,
-             "output_usd_per_million": 7.50}]
+        return None
+    return {
+        "provider": "gemini", "model": "gemini-4-hydrogen",
+        "name": "Gemini 4 Hydrogen — Free Tier (Developer Coding Mode)",
+        "context_length": 1_048_576, "free_tier": True, "developer_only": True,
+        "project_id": verified.project_id,
+    }
 
 
-def catalog():
+def hydrogen_quota_info():
+    names = {
+        "rpm": "GEMINI_HYDROGEN_FREE_RPM",
+        "input_tpm": "GEMINI_HYDROGEN_FREE_INPUT_TPM",
+        "rpd": "GEMINI_HYDROGEN_FREE_RPD",
+    }
+    values = {}
+    for metric, env_name in names.items():
+        raw = os.getenv(env_name, "").strip()
+        try:
+            value = int(raw) if raw else None
+        except ValueError:
+            value = None
+        values[metric] = value if value is not None and value > 0 else None
+    values["source"] = "operator_ai_studio_dashboard" if any(
+        values[key] is not None for key in ("rpm", "input_tpm", "rpd")
+    ) else "unknown"
+    return values
+
+
+def verify_quota_refresh(project_id):
+    """Require a recent project-bound AI Studio quota review before resume."""
+    if os.getenv("GEMINI_HYDROGEN_QUOTA_CHECKED_PROJECT", "").strip() != project_id:
+        raise CodingError("Review the AI Studio quota dashboard and bind the check to GEMINI_HYDROGEN_QUOTA_CHECKED_PROJECT before resuming.")
+    try:
+        checked = datetime.fromisoformat(os.getenv("GEMINI_HYDROGEN_QUOTA_CHECKED_AT", "").replace("Z", "+00:00"))
+    except ValueError:
+        raise CodingError("The Hydrogen quota recheck timestamp is missing or invalid.") from None
+    age = (datetime.now(timezone.utc) - checked.astimezone(timezone.utc)).total_seconds() if checked.tzinfo else float("inf")
+    if age < 0 or age > 3600:
+        raise CodingError("The Hydrogen quota dashboard check must be refreshed within one hour.")
+
+
+def catalog(*, allow_hydrogen_free=False):
     models, unavailable = [], []
     for provider in SUPPORTED:
         try:
             models.extend(free_candidates(provider))
         except Exception:
             unavailable.append(provider)
-    try:
-        paid = paid_candidates()
-    except Exception:
-        paid = []
-        unavailable.append("gemini-paid")
-    return {"models": models, "paid_models": paid, "unavailable": unavailable}
+    if allow_hydrogen_free:
+        hydrogen = hydrogen_free_candidate()
+        if hydrogen:
+            hydrogen["quota"] = hydrogen_quota_info()
+            models.append(hydrogen)
+        else:
+            unavailable.append("gemini-4-hydrogen")
+    return {"models": models, "unavailable": unavailable}
 
 
-def authorize(selection, *, allow_paid=False):
-    """Revalidate exact provider/model immediately before each dispatch."""
+def authorize(selection):
+    """Revalidate canonical developer-only identity and Free Tier project status."""
     provider, model = selection["provider"], selection["model"]
-    from providers import is_paid_coding_only_model
-    if is_paid_coding_only_model(model):
+    from providers import is_developer_only_model, provider_key
+    if is_developer_only_model(model):
         if provider != "gemini" or model != "gemini-4-hydrogen":
-            raise CodingError("Gemini 4 Hydrogen is available only through the dedicated Gemini paid coding route.")
-        if not allow_paid:
-            raise CodingError("Gemini 4 Hydrogen is paid; explicitly approve paid use and set a per-run budget.")
-        if not paid_candidates():
-            raise CodingError("Gemini 4 Hydrogen is not currently available with verified tool support.")
+            raise CodingError("Gemini 4 Hydrogen is restricted to the dedicated Gemini Developer Coding Mode surface.")
+        from gemini_hydrogen_free import verify_project
+        verify_project(provider_key("gemini"))
         return
-    if not any(m["model"] == model for m in free_candidates(provider)):
+    if not any(item["model"] == model for item in free_candidates(provider)):
         raise CodingError("Selected model is not currently verified as free, available and tool-capable.")
 
 
 def model_interval(provider, model):
-    # The free plan can vary by model; conservative fallback where limits are unknown.
+    # Unknown Hydrogen RPM is paced at one request/minute. No quota is invented.
+    if model == "gemini-4-hydrogen":
+        try:
+            rpm = float(os.getenv("GEMINI_HYDROGEN_FREE_RPM", ""))
+            return max(60.0, 60.0 / rpm) if rpm > 0 else 60.0
+        except (TypeError, ValueError):
+            return 60.0
     from storage import get_daily_usage
     from storage import get_gemini_limits
     for row in get_daily_usage():
@@ -89,15 +128,11 @@ def model_interval(provider, model):
             if row.get("rpd_limit") and row.get("requests_remaining") == 0:
                 raise CodingError("Local accounting indicates exhausted request quota.")
             if row.get("rpm_limit"):
-                floor = 26.0 if model == "gemini-4-hydrogen" else 5.5
-                factor = 130 if model == "gemini-4-hydrogen" else 65
-                return max(floor, factor / row["rpm_limit"])
+                return max(5.5, 65 / row["rpm_limit"])
     if provider == "gemini":
         limits = get_gemini_limits(model)
         if limits and limits.get("rpm"):
-            # Hydrogen uses a CountTokens preflight plus the inference request.
-            floor = 26.0 if model == "gemini-4-hydrogen" else 5.5
-            return max(floor, (130 if model == "gemini-4-hydrogen" else 65) / limits["rpm"])
+            return max(5.5, 65 / limits["rpm"])
     return 13.0
 
 
@@ -111,37 +146,39 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
               store=None, source=None, stage=run_issue,
               validate=authorize, interval_for=model_interval, client=client_for,
               use_github_source=True, include_workplace_memory=False,
-              paid_approved=False, paid_budget_usd=0,
               authorized_checkpoint=None, authorized_checkpoint_version=None):
     """Each stage starts fresh model context, but restores the same verified source."""
     store = store if store is not None else CheckpointStore()
     selections = selections or [{"provider": PROVIDER, "model": MODEL}]
-    from providers import is_paid_coding_only_model
-    hydrogen_selections = [s for s in selections if is_paid_coding_only_model(s.get("model"))]
+    from providers import is_developer_only_model, provider_key
+    hydrogen_selections = [s for s in selections if is_developer_only_model(s.get("model"))]
     if any(s.get("provider") != "gemini" or s.get("model") != "gemini-4-hydrogen"
            for s in hydrogen_selections):
-        raise CodingError("Gemini 4 Hydrogen is available only through the dedicated Gemini paid coding route.")
+        raise CodingError("Gemini 4 Hydrogen is restricted to the dedicated Gemini Developer Coding Mode surface.")
     hydrogen_selected = bool(hydrogen_selections)
+    if hydrogen_selected and len(selections) != 1:
+        raise CodingError("Gemini 4 Hydrogen Free Tier runs cannot include alternative providers or fallback models.")
+    if hydrogen_selected and include_workplace_memory:
+        raise CodingError("Workplace memory is disabled for Gemini 4 Hydrogen Free Tier requests.")
+    if hydrogen_selected:
+        from github_coding import github_connected, repository_is_public
+        if not use_github_source or not github_connected() or not repository_is_public():
+            raise CodingError("Gemini 4 Hydrogen Free Tier requires a connected, verified public GitHub repository snapshot.")
+        from gemini_hydrogen_free import verify_project
+        verify_project(provider_key("gemini"))
     if source is None:
         connected_github = use_github_source and github_connected()
         if use_github_source and not connected_github:
             emit("status", {"message": "GitHub is not connected; using the local committed source snapshot."})
         source = remote_source if connected_github else committed_source
-    hydrogen_budget = None
-    if hydrogen_selected:
-        if not paid_approved or not 0.01 <= float(paid_budget_usd) <= 25:
-            raise CodingError("Gemini 4 Hydrogen requires explicit paid-use approval and a per-run budget between $0.01 and $25.")
-        from providers import provider_key
-        from gemini_hydrogen import HydrogenBudget, HydrogenBudgetError
-        try:
-            hydrogen_budget = HydrogenBudget(provider_key("gemini"), paid_budget_usd)
-        except HydrogenBudgetError as exc:
-            raise CodingError(str(exc)) from exc
     if len(selections) > MAX_STAGES or len({(s["provider"], s["model"]) for s in selections}) != len(selections):
         raise CodingError("Select up to three distinct coding models.")
     if any(s["provider"] not in SUPPORTED for s in selections):
         raise CodingError("Unsupported coding provider.")
     revision, original = source()
+    if hydrogen_selected:
+        from gemini_hydrogen_free import assert_safe_snapshot
+        original = assert_safe_snapshot(original)
     identifier = checkpoint_id or uuid.uuid4().hex
     current = original
     history = []
@@ -152,12 +189,20 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             raise CodingError("Checkpoint issue or base commit does not match this checkout.")
         current = record["files"]
         history = record["history"]
+        if hydrogen_selected:
+            from gemini_hydrogen_free import assert_safe_snapshot, safe_tool_result
+            current = assert_safe_snapshot(current)
+            safe_tool_result(history)
+            if history and history[-1].get("quota_status") == "blocked":
+                verify_quota_refresh(os.getenv("GEMINI_HYDROGEN_PROJECT_ID", "").strip())
         if authorized_checkpoint_version is not None:
             from external_development import snapshot_version
             if snapshot_version(current) != authorized_checkpoint_version:
                 raise CodingError("The authorized checkpoint snapshot changed before worker initialization.")
     additional_context = ""
     if include_workplace_memory:
+        if hydrogen_selected:
+            raise CodingError("Workplace memory is forcibly disabled for Hydrogen Free Tier.")
         issue = fetch_issue(number)
         memory_query = (issue.get("title", "") + " " + (issue.get("body", "") or "")[:120])[:240]
         memory = search_project_memory(memory_query, issue_number=number)
@@ -171,8 +216,8 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
         provider, model = selection["provider"], selection["model"]
         try:
             # Recheck the current published free listing, even for the default.
-            if is_paid_coding_only_model(model):
-                authorize(selection, allow_paid=paid_approved)
+            if is_developer_only_model(model):
+                authorize(selection)
             else:
                 validate(selection)
             interval = interval_for(provider, model)
@@ -187,22 +232,37 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             nonlocal current, history
             if rev != revision:
                 raise CodingError("Stage source commit changed.")
+            if hydrogen_selected:
+                from gemini_hydrogen_free import assert_safe_snapshot, safe_tool_result
+                files = assert_safe_snapshot(files)
+                safe_tool_result(progress)
             store.save(identifier, number, revision, files, stage_history + [progress])
             current = files
             history = (stage_history + [progress])[-12:]
             emit("checkpoint", {"id": identifier, "changed_paths": progress.get("changed_paths", []),
                                 "model": model, "reason": progress.get("reason")})
 
+        interaction_id = None
+        if hydrogen_selected and history:
+            previous = history[-1]
+            if (previous.get("provider") == provider and previous.get("model") == model
+                    and isinstance(previous.get("provider_interaction_id"), str)):
+                interaction_id = previous["provider_interaction_id"]
+
+        def make_client():
+            if hydrogen_selected:
+                from gemini_hydrogen_free import GeminiHydrogenFreeAdapter
+                return GeminiHydrogenFreeAdapter(provider_key("gemini"),
+                    previous_interaction_id=interaction_id)
+            return client(provider)
+
         result = stage(number, stop, emit, source=lambda: (revision, original),
                        initial=current if history else None, handoff=history[-3:] if history else None,
                        provider=provider, model=model, interval=interval,
-                       client_factory=lambda: client(provider), checkpoint=save_stage,
-                       additional_context=additional_context,
-                       budget_guard=hydrogen_budget if is_paid_coding_only_model(model) else None)
+                       client_factory=make_client, checkpoint=save_stage,
+                       additional_context=additional_context)
         last = result
-        if hydrogen_budget:
-            result["paid_budget"] = hydrogen_budget.report()
-        if result["status"] == "review":
+        if result["status"] == "review" or hydrogen_selected:
             break
         emit("status", {"message": "Stage incomplete; retaining checkpoint for the next authorized model."})
     if last is None:
