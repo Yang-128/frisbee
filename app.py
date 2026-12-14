@@ -95,7 +95,8 @@ from google_integrations import (
 
 load_dotenv(ENV_FILE, override=True)
 
-app = FastAPI(title="My AI Agent")
+app = FastAPI(title="Frisbee")
+app.state.hydrogen_free_surface = False
 
 
 
