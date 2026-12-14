@@ -55,35 +55,35 @@
 
 ### Usage persistence and aggregation — `storage.py`
 
-- **L104** Daily quota table/query: `CREATE TABLE IF NOT EXISTS usage_daily (`
-- **L118** Turn statistics table/query: `CREATE TABLE IF NOT EXISTS usage_turns (`
-- **L129** Rolling usage event table/query: `CREATE TABLE IF NOT EXISTS usage_events (`
-- **L138** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_created`
-- **L139** Rolling usage event table/query: `ON usage_events(created_at);`
-- **L141** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
-- **L142** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
-- **L560** Daily quota persistence: `def record_usage(`
-- **L582** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L594** Daily quota table/query: `usage_daily.requests_limit`
-- **L598** Daily quota table/query: `usage_daily.requests_remaining`
-- **L602** Daily quota table/query: `usage_daily.requests_reset`
-- **L606** Daily quota table/query: `usage_daily.tokens_limit`
-- **L608** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
-- **L612** Daily quota table/query: `usage_daily.next_replenishment_at`
-- **L623** Rolling request event persistence: `def record_provider_request(`
-- **L637** Rolling usage event table/query: `INSERT INTO usage_events (`
-- **L657** Daily quota table/query: `FROM usage_daily`
-- **L667** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L686** Daily and rolling usage aggregation: `def get_daily_usage():`
-- **L711** Daily quota table/query: `FROM usage_daily AS u`
-- **L729** Rolling usage event table/query: `FROM usage_events`
-- **L736** Rolling usage event table/query: `FROM usage_events`
-- **L748** Rolling usage event table/query: `FROM usage_events`
-- **L926** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
-- **L932** Turn statistics table/query: `INSERT INTO usage_turns (`
-- **L943** Turn statistics aggregation: `def get_turn_usage():`
-- **L964** Rolling usage event table/query: `FROM usage_events`
-- **L979** Turn statistics table/query: `FROM usage_turns AS t`
+- **L108** Daily quota table/query: `CREATE TABLE IF NOT EXISTS usage_daily (`
+- **L122** Turn statistics table/query: `CREATE TABLE IF NOT EXISTS usage_turns (`
+- **L133** Rolling usage event table/query: `CREATE TABLE IF NOT EXISTS usage_events (`
+- **L142** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_created`
+- **L143** Rolling usage event table/query: `ON usage_events(created_at);`
+- **L145** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
+- **L146** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
+- **L664** Daily quota persistence: `def record_usage(`
+- **L686** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L698** Daily quota table/query: `usage_daily.requests_limit`
+- **L702** Daily quota table/query: `usage_daily.requests_remaining`
+- **L706** Daily quota table/query: `usage_daily.requests_reset`
+- **L710** Daily quota table/query: `usage_daily.tokens_limit`
+- **L712** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
+- **L716** Daily quota table/query: `usage_daily.next_replenishment_at`
+- **L727** Rolling request event persistence: `def record_provider_request(`
+- **L741** Rolling usage event table/query: `INSERT INTO usage_events (`
+- **L761** Daily quota table/query: `FROM usage_daily`
+- **L771** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L790** Daily and rolling usage aggregation: `def get_daily_usage():`
+- **L815** Daily quota table/query: `FROM usage_daily AS u`
+- **L833** Rolling usage event table/query: `FROM usage_events`
+- **L840** Rolling usage event table/query: `FROM usage_events`
+- **L852** Rolling usage event table/query: `FROM usage_events`
+- **L1030** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
+- **L1036** Turn statistics table/query: `INSERT INTO usage_turns (`
+- **L1047** Turn statistics aggregation: `def get_turn_usage():`
+- **L1068** Rolling usage event table/query: `FROM usage_events`
+- **L1083** Turn statistics table/query: `FROM usage_turns AS t`
 
 ### Usage styling — `static/style.css`
 

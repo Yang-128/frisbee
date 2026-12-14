@@ -364,6 +364,7 @@
 ### `tests/test_workplace_memory_security.py`
 
 - `pgp_adversarial_cases`
+- `storage`
 - `workplace_memory`
 
 ### `tool_loading.py`
