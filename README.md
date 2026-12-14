@@ -4,6 +4,8 @@
 
 *The frisbee is a tool. The game is yours.*
 
+> **AI is the frisbee. Humanity decides what game to play.**
+
 ## Why Frisbee exists
 
 We are living through a remarkable shift. Knowledge, creative tools, computing power, and artificial intelligence that once felt distant or inaccessible are becoming available to more people. A growing ecosystem of AI models, APIs, tools, and free services gives individuals possibilities that were difficult to imagine just a few years ago.
