@@ -56,6 +56,7 @@ from intent_assessment import (
 from execution_recovery import (
     recovery_system_instruction,
     recovery_write_boundary,
+    recovery_matches_latest_turn,
 )
 from reasoning import (
     reasoning_request_kwargs,
@@ -680,7 +681,15 @@ def chat(request: ChatRequest):
         candidate = get_latest_recoverable_execution(
             request.conversation_id
         )
-        if candidate:
+        latest_persisted_user = get_latest_user_message(
+            request.conversation_id
+        )
+        if (
+            candidate
+            and recovery_matches_latest_turn(
+                candidate, latest_persisted_user
+            )
+        ):
             origin = candidate["originating_message"]
             # Never resume across personal/project scope boundaries.
             if origin.get("project_key") == project_key_for_turn:
@@ -914,11 +923,9 @@ def chat(request: ChatRequest):
         raise HTTPException(status_code=404, detail="Conversation not found")
     messages = _build_execution_messages(updated)
 
-    origin_message_id = (
-        recovery_context["originating_message"]["id"]
-        if recovery_context
-        else saved_user_message_id
-    )
+    # Each run points to the submitted user turn. Repeated recovery walks
+    # resume_of_run_id back to the root request and aggregates prior events.
+    origin_message_id = saved_user_message_id
     if not isinstance(origin_message_id, int):
         origin_message_id = None
     start_execution(
