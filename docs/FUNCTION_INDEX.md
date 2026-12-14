@@ -673,6 +673,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1659 | function | `get_execution` |
 | 1683 | function | `get_latest_execution` |
 | 1694 | function | `_count_project_memory_utf8_codepoints` |
+
 ### `task_approval.py`
 
 | Line | Kind | Symbol |
@@ -1238,6 +1239,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 914 | function | `_TrackingConnection.executemany` |
 | 918 | function | `_TrackingConnection.cursor` |
 | 925 | function | `_TrackingConnection.__getattr__` |
+
 ### `tests/test_terminal_runner.py`
 
 | Line | Kind | Symbol |
