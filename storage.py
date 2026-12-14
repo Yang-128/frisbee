@@ -1519,12 +1519,14 @@ def get_execution(run_id, after_seq=0):
 
 
 def get_latest_recoverable_execution(conversation_id):
-    """Return the latest failed/interrupted run and its originating user turn.
+    """Return the latest failed run, root request, and all prior run events.
 
-    Explicitly declined or failed approvals are never auto-resumed.
+    A resumed run points to its immediate parent. Walking that chain preserves
+    the original task and side-effect history across repeated recovery attempts.
+    Explicitly declined approvals are never auto-resumed.
     """
     with connect() as db:
-        run = db.execute(
+        latest = db.execute(
             """SELECT run_id, conversation_id, status, created_at,
                       updated_at, latest_seq, origin_message_id,
                       resume_of_run_id
@@ -1534,23 +1536,49 @@ def get_latest_recoverable_execution(conversation_id):
             (conversation_id,),
         ).fetchone()
         if (
-            not run
-            or run["status"] not in {"failed", "interrupted"}
-            or not run["origin_message_id"]
+            not latest
+            or latest["status"] not in {"failed", "interrupted"}
+            or not latest["origin_message_id"]
         ):
             return None
 
-        events = db.execute(
-            """SELECT seq, kind, step_id, status, detail, created_at
-               FROM execution_events
-               WHERE run_id = ?
-               ORDER BY seq""",
-            (run["run_id"],),
-        ).fetchall()
+        chain = [dict(latest)]
+        seen = {latest["run_id"]}
+        parent_id = latest["resume_of_run_id"]
+        while parent_id:
+            if parent_id in seen:
+                return None
+            parent = db.execute(
+                """SELECT run_id, conversation_id, status, created_at,
+                          updated_at, latest_seq, origin_message_id,
+                          resume_of_run_id
+                   FROM execution_runs
+                   WHERE run_id = ? AND conversation_id = ?""",
+                (parent_id, conversation_id),
+            ).fetchone()
+            if not parent or not parent["origin_message_id"]:
+                return None
+            parent_dict = dict(parent)
+            chain.append(parent_dict)
+            seen.add(parent_id)
+            parent_id = parent_dict["resume_of_run_id"]
+
+        root_message_id = chain[-1]["origin_message_id"]
+        all_events = []
+        for run_item in reversed(chain):
+            rows = db.execute(
+                """SELECT run_id, seq, kind, step_id, status, detail, created_at
+                   FROM execution_events
+                   WHERE run_id = ?
+                   ORDER BY seq""",
+                (run_item["run_id"],),
+            ).fetchall()
+            all_events.extend(dict(row) for row in rows)
+
         if any(
             event["kind"] == "approval_resolved"
             and event["status"] == "failed"
-            for event in events
+            for event in all_events
         ):
             return None
 
@@ -1558,7 +1586,7 @@ def get_latest_recoverable_execution(conversation_id):
             """SELECT id, role, content, images, document, project_key
                FROM messages
                WHERE id = ? AND conversation_id = ? AND role = 'user'""",
-            (run["origin_message_id"], conversation_id),
+            (root_message_id, conversation_id),
         ).fetchone()
         if not message:
             return None
@@ -1578,8 +1606,9 @@ def get_latest_recoverable_execution(conversation_id):
         originating_message["document"] = None
 
     return {
-        "run": dict(run),
-        "events": [dict(event) for event in events],
+        "run": dict(latest),
+        "chain": chain,
+        "events": all_events,
         "originating_message": originating_message,
     }
 
