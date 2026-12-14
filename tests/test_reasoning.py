@@ -142,6 +142,44 @@ class ReasoningTests(unittest.TestCase):
             "high",
         )
 
+    def test_provider_specific_request_shapes_are_used(self):
+        from reasoning import register_reasoning_capability
+
+        register_reasoning_capability(
+            "openrouter",
+            "provider/request-shape",
+            ["none", "low", "high"],
+            default_effort="low",
+        )
+        self.assertEqual(
+            reasoning_request_kwargs(
+                "meta", "muse-ember-1.1", "low", "Hi"
+            ),
+            {"reasoning_effort": "low"},
+        )
+        self.assertEqual(
+            reasoning_request_kwargs(
+                "openrouter", "provider/request-shape", "high", "Hi"
+            ),
+            {"reasoning": {"effort": "high"}},
+        )
+
+    def test_openrouter_null_effort_catalog_can_enable_all_advertised_levels(self):
+        from reasoning import register_reasoning_capability, reasoning_capabilities
+
+        register_reasoning_capability(
+            "openrouter",
+            "provider/all-efforts",
+            ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+            mandatory=False,
+        )
+        self.assertEqual(
+            reasoning_capabilities(
+                "openrouter", "provider/all-efforts"
+            )["efforts"],
+            ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+        )
+
     def test_auto_never_silently_uses_max(self):
         self.assertNotEqual(
             choose_auto_reasoning_effort(
