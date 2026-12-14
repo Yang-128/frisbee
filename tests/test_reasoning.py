@@ -180,6 +180,33 @@ class ReasoningTests(unittest.TestCase):
             ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
         )
 
+    def test_empty_mandatory_effort_catalog_fails_closed(self):
+        from reasoning import register_reasoning_capability, resolve_reasoning_effort
+
+        register_reasoning_capability(
+            "openrouter",
+            "provider/none-only-mandatory",
+            ["none"],
+            mandatory=True,
+        )
+        self.assertIsNone(
+            resolve_reasoning_effort(
+                "openrouter",
+                "provider/none-only-mandatory",
+                "auto",
+                "Hello",
+            )
+        )
+        self.assertEqual(
+            reasoning_request_kwargs(
+                "openrouter",
+                "provider/none-only-mandatory",
+                "auto",
+                "Hello",
+            ),
+            {},
+        )
+
     def test_auto_never_silently_uses_max(self):
         self.assertNotEqual(
             choose_auto_reasoning_effort(
