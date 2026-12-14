@@ -981,7 +981,8 @@ def open_pull_request(issue, publication, summary=""):
                     base = _require_json_object(
                         item.get("base"), "GitHub returned incomplete pull-request identity metadata."
                     )
-                    if not isinstance(head.get("ref"), str) or not isinstance(base.get("ref"), str):
+                    if (not _valid_git_branch_ref(head.get("ref"))
+                            or not _valid_git_branch_ref(base.get("ref"))):
                         raise CodingError("GitHub returned incomplete pull-request identity metadata.")
                 existing.extend(page_items)
                 if len(page_items) < 100:
@@ -1130,3 +1131,34 @@ def open_pull_request(issue, publication, summary=""):
         # still hold after GitHub completed the write. If they drifted, report
         # an uncertain consequential result and leave the PR for manual review.
         return final_verified_pr(result, created=True)
+
+
+def _valid_git_branch_ref(value):
+    """Return whether value is a well-formed short Git branch reference."""
+    if not isinstance(value, str) or not value or value == "@":
+        return False
+
+    if any(
+        character == " "
+        or ord(character) < 0x20
+        or ord(character) == 0x7f
+        or character in "~^:?*["
+        or character == "\\"
+        for character in value
+    ):
+        return False
+
+    if (
+        value.startswith("/")
+        or value.endswith("/")
+        or "//" in value
+        or ".." in value
+        or "@{" in value
+        or value.endswith(".")
+    ):
+        return False
+
+    return all(
+        component and not component.startswith(".") and not component.endswith(".lock")
+        for component in value.split("/")
+    )
