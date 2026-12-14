@@ -8,6 +8,9 @@ from runtime import DB_PATH
 
 GROQ_REFILL_INTERVAL_SECONDS = 90
 
+PROJECT_MEMORY_KEY = "frisbee"
+LEGACY_PROJECT_MEMORY_KEYS = ("my-ai-agent",)
+
 # Official Groq Free Tier daily token limits.
 GROQ_TPD_LIMITS = {
     "openai/gpt-oss-120b": 200000,
@@ -239,6 +242,14 @@ def init_db():
         if "project_key" not in columns:
             db.execute("ALTER TABLE messages ADD COLUMN project_key TEXT")
 
+        # Preserve existing project-memory associations across the product rename.
+        # This idempotent migration leaves NULL/unassociated messages untouched.
+        for legacy_project_key in LEGACY_PROJECT_MEMORY_KEYS:
+            db.execute(
+                "UPDATE messages SET project_key = ? WHERE project_key = ?",
+                (PROJECT_MEMORY_KEY, legacy_project_key),
+            )
+
         # Partial index keeps project-scoped lookups away from unrelated messages.
         db.execute(
             """CREATE INDEX IF NOT EXISTS idx_messages_project_scope
@@ -424,7 +435,7 @@ def get_latest_user_message(conversation_id):
 
 def get_project_conversation(conversation_id, project_key, *, include_documents=False):
     """Load only messages explicitly associated with the requested project."""
-    if project_key != "my-ai-agent":
+    if project_key != PROJECT_MEMORY_KEY
         raise ValueError("Unsupported project scope.")
 
     with connect() as db:
@@ -463,7 +474,7 @@ def get_project_conversation(conversation_id, project_key, *, include_documents=
 
 def list_project_memory_messages(project_key):
     """Return only project-associated text metadata required for memory search."""
-    if project_key != "my-ai-agent":
+    if project_key != PROJECT_MEMORY_KEY
         raise ValueError("Unsupported project scope.")
 
     with connect() as db:
@@ -482,7 +493,7 @@ def save_message(
     conversation_id, role, content, images=None, document=None, title=None,
     project_key=None,
 ):
-    if project_key not in (None, "my-ai-agent"):
+    if project_key not in (None, PROJECT_MEMORY_KEY)
         raise ValueError("Unsupported message project association.")
     timestamp = now()
 

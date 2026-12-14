@@ -201,7 +201,7 @@ class ChatRequest(BaseModel):
     images: list[str] = []
     retry_without_saving: bool = False
     document_path: str | None = None
-    project_key: Literal["my-ai-agent"] | None = None
+    project_key: Literal["frisbee"] | None = None
     workflow_run_id: str | None = None
 
 

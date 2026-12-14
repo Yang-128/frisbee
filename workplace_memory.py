@@ -1,9 +1,9 @@
 """Bounded retrieval of explicitly associated project messages."""
 import re
 from bisect import bisect_right
-from storage import list_project_memory_messages
+from storage import PROJECT_MEMORY_KEY, list_project_memory_messages
 
-PROJECT_KEY = "my-ai-agent"
+PROJECT_KEY = PROJECT_MEMORY_KEY
 
 _CREDENTIAL_SEPARATOR = r"[_.\s-]*"
 _CREDENTIAL_NAMES = (
@@ -2417,7 +2417,7 @@ def _snippet(content, terms):
 
 
 def search_project_memory(query, *, issue_number=None, limit=5):
-    """Search only messages explicitly associated with the My AI Agent project."""
+    """Search only messages explicitly associated with the Frisbee project."""
     if not isinstance(query, str) or not query.strip() or len(query) > 240:
         raise ValueError("Enter a workplace-memory query of 1–240 characters.")
     if issue_number is not None and (type(issue_number) is not int or not 1 <= issue_number <= 1_000_000):
