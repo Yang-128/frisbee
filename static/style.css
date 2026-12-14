@@ -341,6 +341,12 @@ button {
   background: #34313d;
 }
 
+.streaming-response-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-height: 1em;
+}
+
 .message.agent {
   align-self: flex-start;
   background: var(--panel);
