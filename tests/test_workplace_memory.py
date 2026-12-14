@@ -41,7 +41,7 @@ class WorkplaceMemoryTests(unittest.TestCase):
             {
                 "conversation_id": "conversation-a",
                 "role": "user",
-                "content": "Deployment plan for the next release.",
+                "content": "Deployment plan for ALPHA_RELEASE.",
                 "created_at": "2026-12-01",
             },
             {
@@ -53,7 +53,7 @@ class WorkplaceMemoryTests(unittest.TestCase):
             {
                 "conversation_id": "conversation-b",
                 "role": "user",
-                "content": "Deployment plan for the next release.",
+                "content": "Deployment plan for BETA_RELEASE.",
                 "created_at": "2026-12-15",
             },
             {
@@ -68,8 +68,8 @@ class WorkplaceMemoryTests(unittest.TestCase):
         result = search_project_memory("deployment", issue_number=154)
 
         self.assertEqual(len(result["results"]), 2)
-        self.assertIn("Deployment plan", result["results"][0]["excerpts"][0])
-        self.assertIn("Deployment plan", result["results"][1]["excerpts"][0])
+        self.assertIn("ALPHA_RELEASE", result["results"][0]["excerpts"][0])
+        self.assertIn("BETA_RELEASE", result["results"][1]["excerpts"][0])
 
     @patch("workplace_memory.list_project_memory_messages", return_value=_retrieval_metadata([]))
     def test_empty_memory_returns_empty_results(self, _):

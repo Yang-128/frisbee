@@ -7,6 +7,15 @@ from unittest.mock import MagicMock, Mock, patch
 
 from coding_agent import run_issue
 from coding_chain import MAX_WORKPLACE_MEMORY_CONTEXT_CHARS, free_candidates, run_chain
+
+def _retrieval_metadata(rows):
+    return {
+        "messages": rows,
+        "messages_scanned": len(rows),
+        "content_chars_processed": sum(len(row["content"]) for row in rows),
+        "budget_exhausted": False,
+    }
+
 from coding_checkpoints import CheckpointStore
 from terminal_runner import CodingError, make_patch
 from pgp_adversarial_cases import adversarial_pgp_fixtures
@@ -352,12 +361,12 @@ class CodingChainTests(unittest.TestCase):
                 checkpoint_id = f"{fixture_index + 1:032x}"
                 try:
                     with self.subTest(memory_case=name):
-                        memory_rows.return_value = [{
+                        memory_rows.return_value = _retrieval_metadata([{
                             "conversation_id": "project-memory",
                             "role": "user",
                             "content": content,
                             "created_at": "2026-12-08T12:00:00+00:00",
-                        }]
+                        }])
                         previous_calls = len(
                             provider_client.chat.completions.create.call_args_list
                         )
@@ -431,12 +440,12 @@ class CodingChainTests(unittest.TestCase):
                 checkpoint_id = f"{fixture_index + 1:032x}"
                 try:
                     with self.subTest(pgp_fixture=fixture["name"]):
-                        memory_rows.return_value = [{
+                        memory_rows.return_value = _retrieval_metadata([{
                             "conversation_id": "pgp-adversarial-" + fixture["name"],
                             "role": "user",
                             "content": fixture["content"],
                             "created_at": "2026-12-08T20:00:00+00:00",
-                        }]
+                        }])
                         previous_calls = len(
                             provider_client.chat.completions.create.call_args_list
                         )
