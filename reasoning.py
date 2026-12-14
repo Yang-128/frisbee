@@ -1,0 +1,147 @@
+"""Model-aware reasoning controls for OpenAI-compatible providers.
+
+Only provider/model pairs with an explicit capability declaration receive
+provider-specific reasoning parameters. Unknown models fail closed.
+"""
+
+import re
+
+
+REASONING_EFFORTS = (
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+AUTO_REASONING = "auto"
+
+# This table is intentionally exact: display names and gateway model aliases do
+# not establish that a provider accepts Meta's reasoning_effort parameter.
+MODEL_REASONING_CAPABILITIES = {
+    ("meta", "muse-ember-1.1"): REASONING_EFFORTS,
+    ("meta", "muse-ember-1.0"): REASONING_EFFORTS,
+    ("meta", "muse-wonder-1.0"): REASONING_EFFORTS,
+    ("meta", "muse-spark-1.3"): REASONING_EFFORTS,
+}
+
+
+def reasoning_capabilities(provider: str, model: str) -> dict | None:
+    """Return the verified manual reasoning options for this exact route."""
+    if not isinstance(provider, str) or not isinstance(model, str):
+        return None
+    efforts = MODEL_REASONING_CAPABILITIES.get((provider, model))
+    if not efforts:
+        return None
+    return {
+        "parameter": "reasoning_effort",
+        "mode": "manual_or_auto",
+        "efforts": list(efforts),
+        "default": "max" if model.startswith(("muse-ember", "muse-wonder")) else "high",
+        "auto_default": "medium",
+    }
+
+
+_GREETING = re.compile(
+    r"^(?:hi|hello|hey|hiya|good morning|good afternoon|good evening|"
+    r"thanks|thank you|how are you|what's up)[!?.\s]*$",
+    re.IGNORECASE,
+)
+_HIGH_COMPLEXITY = re.compile(
+    r"\b(?:architect(?:ure)?|comprehensive|deep dive|debug|diagnos(?:e|is)|"
+    r"hard problem|multi[- ]step|optimi[sz]e|proof|prove|refactor|"
+    r"security|threat model|root cause|independent review|"
+    r"adversarial|implementation plan|compare and evaluate)\b",
+    re.IGNORECASE,
+)
+_SIMPLE = re.compile(
+    r"^(?:what is|what's|who is|who's|when is|where is|define|explain briefly|"
+    r"translate|calculate|convert|how do you say)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_DEEP = re.compile(
+    r"\b(?:maximum reasoning|deepest reasoning|use max(?:imum)? effort|"
+    r"think as deeply as possible|xhigh effort)\b",
+    re.IGNORECASE,
+)
+
+
+def choose_auto_reasoning_effort(
+    message: str,
+    *,
+    has_images: bool = False,
+    has_document: bool = False,
+) -> str:
+    """Choose a conservative task-aware effort; never auto-select max."""
+    text = " ".join(str(message or "").split())
+    if _GREETING.fullmatch(text):
+        return "minimal"
+    if _EXPLICIT_DEEP.search(text):
+        return "xhigh"
+    words = text.split()
+    if (
+        not has_images
+        and not has_document
+        and len(words) <= 18
+        and (_SIMPLE.search(text) or len(words) <= 7)
+        and not _HIGH_COMPLEXITY.search(text)
+    ):
+        return "low"
+    if (
+        _HIGH_COMPLEXITY.search(text)
+        or len(words) >= 100
+        or has_images
+        or has_document
+    ):
+        return "high"
+    return "medium"
+
+
+def resolve_reasoning_effort(
+    provider: str,
+    model: str,
+    preference: str | None,
+    message: str,
+    *,
+    has_images: bool = False,
+    has_document: bool = False,
+) -> str | None:
+    """Resolve Auto/manual choice, returning None for unsupported model routes."""
+    capabilities = reasoning_capabilities(provider, model)
+    if not capabilities:
+        return None
+
+    allowed = capabilities["efforts"]
+    if isinstance(preference, str) and preference in allowed:
+        return preference
+
+    selected = choose_auto_reasoning_effort(
+        message,
+        has_images=has_images,
+        has_document=has_document,
+    )
+    return selected if selected in allowed else capabilities["auto_default"]
+
+
+def reasoning_request_kwargs(
+    provider: str,
+    model: str,
+    preference: str | None,
+    message: str,
+    *,
+    has_images: bool = False,
+    has_document: bool = False,
+) -> dict:
+    """Return only request parameters explicitly supported by this route."""
+    effort = resolve_reasoning_effort(
+        provider,
+        model,
+        preference,
+        message,
+        has_images=has_images,
+        has_document=has_document,
+    )
+    if effort is None:
+        return {}
+    return {"reasoning_effort": effort}
