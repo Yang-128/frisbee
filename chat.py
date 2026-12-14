@@ -2,7 +2,6 @@ import json
 import base64
 import binascii
 import re
-import traceback
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -2343,15 +2342,17 @@ def chat(request: ChatRequest):
                 progress("run_failed", "failed", detail="The request could not be completed")
             except Exception:
                 pass
-            response = getattr(error, "response", None)
             status_code = getattr(error, "status_code", None)
 
+            # Provider exception strings and response bodies can contain
+            # prompt fragments, account data, URLs or credentials. Persist
+            # only non-content operational metadata.
             details = [
-                f"Exception: {type(error).__name__}: {error}",
-                f"Status: {status_code}",
-                f"Response body: {response.text if response is not None else None}",
-                f"Error body: {getattr(error, 'body', None)}",
-                traceback.format_exc(),
+                f"Exception type: {type(error).__name__}",
+                f"Provider: {request.provider}",
+                f"Model: {selected_model}",
+                f"HTTP status: {status_code}",
+                "Sensitive exception details omitted.",
                 "=" * 60,
             ]
 
