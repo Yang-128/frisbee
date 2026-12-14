@@ -43,6 +43,30 @@ class ChatStreamingTests(unittest.TestCase):
         self.assertTrue(args["stream"])
         self.assertEqual(args["stream_options"], {"include_usage": True})
 
+    def test_provider_response_headers_survive_stream_assembly(self):
+        stream = Mock()
+        stream.__iter__ = Mock(return_value=iter([
+            chunk(SimpleNamespace(content="OK", tool_calls=None))
+        ]))
+        stream.response = SimpleNamespace(headers={
+            "x-ratelimit-limit-requests": "100",
+            "x-ratelimit-remaining-requests": "97",
+        })
+        client = SimpleNamespace(chat=SimpleNamespace(
+            completions=SimpleNamespace(create=Mock(return_value=stream))
+        ))
+
+        events = list(stream_chat_completion(
+            client, {"model": "test-model", "messages": []}
+        ))
+        self.assertEqual(
+            events[-1][1].headers,
+            {
+                "x-ratelimit-limit-requests": "100",
+                "x-ratelimit-remaining-requests": "97",
+            },
+        )
+
     def test_tool_call_fragments_are_reassembled_by_index(self):
         fragments = [
             SimpleNamespace(
