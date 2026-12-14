@@ -858,6 +858,44 @@ class StorageProjectMemoryTests(unittest.TestCase):
         self.assertEqual(retrieval["content_chars_processed"], len(content))
         self.assertFalse(retrieval["budget_exhausted"])
 
+    def test_sql_tracker_instruments_cursor_execute_and_chunk_fetches(self):
+        content = "cursor-path-" * 900
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "cursor-tracking.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", content, project_key="frisbee",
+                )
+                with storage.connect() as db:
+                    message_id = db.execute(
+                        "SELECT id FROM messages WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()["id"]
+
+                statements = []
+                calls = []
+                chunk_lengths = []
+                original_connect = storage.connect
+                tracked = _TrackingConnection(
+                    original_connect(), statements, calls, chunk_lengths
+                )
+                cursor = tracked.cursor()
+                sql = (
+                    "SELECT substr(CAST(content AS BLOB), ?, ?) AS chunk "
+                    "FROM messages WHERE id = ?"
+                )
+                cursor.execute(sql, (1, 8192, message_id))
+                row = cursor.fetchone()
+                tracked.connection.close()
+
+        self.assertIsInstance(row["chunk"], bytes)
+        self.assertEqual(len(row["chunk"]), 8192)
+        self.assertEqual(statements, [sql])
+        self.assertEqual(calls, [(sql, (1, 8192, message_id))])
+        self.assertEqual(chunk_lengths, [8192])
+
     def test_utf16_database_encoding_fails_closed_before_body_fetch(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "utf16.sqlite3"
@@ -916,22 +954,24 @@ class _TrackingCursor:
         self.cursor.executemany(sql, parameters)
         return self
 
-    def fetchone(self):
-        row = self.cursor.fetchone()
+    def _record_chunk(self, row):
         if self.is_chunk_query and row is not None:
             chunk = row["chunk"]
             if isinstance(chunk, bytes):
                 self.chunk_lengths.append(len(chunk))
         return row
 
+    def fetchone(self):
+        return self._record_chunk(self.cursor.fetchone())
+
     def fetchall(self):
-        return self.cursor.fetchall()
+        return [self._record_chunk(row) for row in self.cursor.fetchall()]
 
     def __iter__(self):
         return self
 
     def __next__(self):
-        return next(self.cursor)
+        return self._record_chunk(next(self.cursor))
 
     def __getattr__(self, name):
         return getattr(self.cursor, name)
