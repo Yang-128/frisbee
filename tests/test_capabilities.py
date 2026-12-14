@@ -152,6 +152,43 @@ class CapabilityTests(unittest.TestCase):
         self.assertTrue(is_non_chat_model("gemini-3.8-flash-tts"))
         self.assertTrue(is_non_chat_model("text-embedding-model"))
 
+    def test_meta_catalog_exposes_only_supported_chat_models_and_reasoning_effort(self):
+        from types import SimpleNamespace
+
+        listed = [
+            SimpleNamespace(id="muse-ember-1.1"),
+            SimpleNamespace(id="muse-ember-1.0"),
+            SimpleNamespace(id="muse-wonder-1.0"),
+            SimpleNamespace(id="muse-spark-1.3"),
+            SimpleNamespace(id="muse-ember-1.1-transcribe"),
+        ]
+        client = SimpleNamespace(models=SimpleNamespace(
+            list=lambda: SimpleNamespace(data=listed)
+        ))
+        with (
+            patch("providers.provider_enabled", return_value=True),
+            patch("providers.provider_key", return_value="test-key"),
+            patch("providers.get_provider_client", return_value=client),
+        ):
+            models = get_available_models("meta")
+
+        by_id = {model["id"]: model for model in models}
+        self.assertEqual(set(by_id), {
+            "muse-ember-1.1", "muse-ember-1.0",
+            "muse-wonder-1.0", "muse-spark-1.3",
+        })
+        self.assertEqual(
+            by_id["muse-ember-1.1"]["reasoning"]["efforts"],
+            ["minimal", "low", "medium", "high", "xhigh", "max"],
+        )
+        self.assertEqual(
+            by_id["muse-ember-1.0"]["reasoning"]["efforts"],
+            ["minimal", "low", "medium", "high", "xhigh", "max"],
+        )
+        self.assertIsNone(by_id["muse-wonder-1.0"]["reasoning"])
+        self.assertIsNone(by_id["muse-spark-1.3"]["reasoning"])
+        self.assertEqual(PROVIDERS["meta"]["default_model"], "muse-ember-1.1")
+
     def test_provider_filter_keeps_dynamic_general_models_and_hides_specialists(self):
         self.assertEqual(
             PROVIDERS["gemini"]["default_model"],
