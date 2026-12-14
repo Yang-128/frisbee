@@ -157,9 +157,8 @@ def execute_chat_tool(
             arguments["query"] = ""
 
             print(
-                f"[CALENDAR DATE] Resolved 'next {match.group(1)}' "
-                f"to {target_date.isoformat()} ({match.group(1)}); "
-                f"searching {start.isoformat()} to {end.isoformat()}",
+                "[CALENDAR DATE] Resolved relative weekday using local timezone; "
+                "personal date/time values omitted from diagnostics.",
                 flush=True,
             )
 
