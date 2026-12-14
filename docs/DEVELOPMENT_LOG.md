@@ -1,3 +1,9 @@
+## 2026-12-13 — Add Frisbee's core philosophy line to README
+
+- Added the statement "AI is the frisbee. Humanity decides what game to play." as a prominent pull quote directly below the primary tagline, making the product philosophy immediately visible.
+- Documentation-only change. No application code or generated indexes changed; tests were not run for this README-only copy update.
+- README change commit: `8fb7be4558c4000f6dd0df4e725c59f8341afad3`.
+
 ## 2026-12-13 — Introduce Frisbee product identity and philosophy
 
 - Repositioned the README around Frisbee as a free, open-source personal AI workspace: connect supported AI providers with user-owned API keys, discover free models and free-tier options where available, and shape an assistant around personal needs.
