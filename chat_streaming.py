@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 from time import perf_counter
+from collections.abc import Mapping
 
 
 def stream_chat_completion(client, request_args, *, include_usage=False):
@@ -18,7 +19,8 @@ def stream_chat_completion(client, request_args, *, include_usage=False):
     started = perf_counter()
     stream = client.chat.completions.create(**args)
     response = getattr(stream, "response", None)
-    response_headers = dict(getattr(response, "headers", {}) or {})
+    headers = getattr(response, "headers", None)
+    response_headers = dict(headers) if isinstance(headers, Mapping) else {}
     text_parts = []
     calls_by_index = {}
     usage = None
