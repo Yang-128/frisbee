@@ -30,6 +30,7 @@ from storage import (
     update_workflow_run,
 )
 from tools import get_all_tool_definitions, execute_tool
+from chat_streaming import stream_chat_completion
 from tool_loading import (
     EXPAND_TOOL_NAME,
     select_initial_tools,
@@ -895,6 +896,7 @@ def chat(request: ChatRequest):
 
     def generate():
         full_reply = ""
+        streamed_model_text = ""
         turn_input_tokens = assessment_input_tokens
         turn_output_tokens = assessment_output_tokens
         has_turn_usage = isinstance(assessment_usage, dict)
@@ -1396,8 +1398,25 @@ def chat(request: ChatRequest):
                     request_args["tool_choice"] = "auto"
 
                 try:
-                    response = client.chat.completions.with_raw_response.create(
-                        **request_args
+                    completion = None
+                    for stream_kind, stream_value in stream_chat_completion(
+                        client,
+                        request_args,
+                        include_usage=request.provider in {"groq", "openrouter"},
+                    ):
+                        if stream_kind == "content":
+                            streamed_model_text += stream_value
+                            if daily_digest is None:
+                                yield stream_value
+                        else:
+                            completion = stream_value
+                    if completion is None:
+                        raise ValueError("The provider ended the stream without a completion.")
+                    print(
+                        f"[MODEL LATENCY] provider={request.provider} "
+                        f"model={selected_model} elapsed_ms={completion.elapsed_ms} "
+                        f"streaming=true",
+                        flush=True,
                     )
                 except Exception as error:
                     error_body = getattr(error, "body", None) or {}
@@ -1430,11 +1449,6 @@ def chat(request: ChatRequest):
                         result = None
                         break
                     raise
-
-                headers = response.headers
-                completion = response.parse()
-
-                save_provider_headers(request.provider, selected_model, headers)
 
                 input_tokens = 0
                 output_tokens = 0
@@ -2016,17 +2030,32 @@ def chat(request: ChatRequest):
 
             if result is None and calendar_proposal is None and task_proposal is None:
                 try:
-                    response = client.chat.completions.with_raw_response.create(
-                        model=selected_model,
-                        messages=[system_message, *messages],
-                        max_tokens=2048,
+                    completion = None
+                    final_request_args = {
+                        "model": selected_model,
+                        "messages": [system_message, *messages],
+                        "max_tokens": 2048,
                         **reasoning_kwargs,
+                    }
+                    for stream_kind, stream_value in stream_chat_completion(
+                        client,
+                        final_request_args,
+                        include_usage=request.provider in {"groq", "openrouter"},
+                    ):
+                        if stream_kind == "content":
+                            streamed_model_text += stream_value
+                            if daily_digest is None:
+                                yield stream_value
+                        else:
+                            completion = stream_value
+                    if completion is None:
+                        raise ValueError("The provider ended the final stream without a completion.")
+                    print(
+                        f"[MODEL LATENCY] provider={request.provider} "
+                        f"model={selected_model} elapsed_ms={completion.elapsed_ms} "
+                        f"streaming=true final=true",
+                        flush=True,
                     )
-
-                    headers = response.headers
-                    completion = response.parse()
-
-                    save_provider_headers(request.provider, selected_model, headers)
 
                     input_tokens = 0
                     output_tokens = 0
@@ -2130,15 +2159,38 @@ def chat(request: ChatRequest):
                         + "-->"
                     )
 
-            full_reply = "\n\n".join(proposal_parts) if proposal_parts else (result.content or "")
+            proposal_reply = "\n\n".join(proposal_parts)
+            final_model_text = (
+                result.content or ""
+                if result is not None
+                else ""
+            )
+            full_reply = streamed_model_text
+            if proposal_reply:
+                full_reply += (
+                    ("\n\n" if full_reply else "") + proposal_reply
+                )
+            elif not full_reply:
+                full_reply = final_model_text
+
             if daily_digest is not None and not proposal_parts:
                 full_reply = ensure_digest_coverage(full_reply, daily_digest)
+                # Digest coverage may add or reorder required items, so emit
+                # the final verified text only after reconciliation.
+                for index in range(0, len(full_reply), 80):
+                    yield full_reply[index:index + 80]
+            elif proposal_reply:
+                suffix = proposal_reply
+                if suffix:
+                    if streamed_model_text:
+                        suffix = "\n\n" + suffix
+                    for index in range(0, len(suffix), 80):
+                        yield suffix[index:index + 80]
 
-            print(f"[CALENDAR DEBUG] Final reply ready ({len(full_reply)} characters).", flush=True)
-
-            for index in range(0, len(full_reply), 40):
-                yield full_reply[index:index + 40]
-            print("[CALENDAR DEBUG] Reply stream completed.", flush=True)
+            print(
+                f"[CHAT STREAM] Final reply ready ({len(full_reply)} characters).",
+                flush=True,
+            )
 
             if has_turn_usage:
                 record_turn_usage(
