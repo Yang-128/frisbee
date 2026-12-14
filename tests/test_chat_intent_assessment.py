@@ -427,6 +427,43 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             patch.object(chat, "record_turn_usage"),
         )
 
+    def test_greeting_skips_registry_and_current_time_provider_tools(self):
+        captured = {}
+        fake_client = self._fake_streaming_client(
+            captured, response_text="Hello."
+        )
+        patches = self._streaming_chat_patches(fake_client)
+        with ExitStack() as stack:
+            mocks = [stack.enter_context(item) for item in patches]
+            registry = mocks[1]
+            stack.enter_context(patch.object(
+                chat, "get_conversation",
+                return_value={"id": "conversation-1", "messages": []},
+            ))
+            stack.enter_context(patch.object(
+                chat, "validate_images", return_value=[]
+            ))
+            stack.enter_context(patch.object(chat, "save_message", return_value=42))
+            stack.enter_context(patch.object(
+                chat, "load_preferences",
+                return_value={"preferences": {
+                    "response_verbosity": "balanced",
+                    "reasoning_effort_by_model": {},
+                }},
+            ))
+            response = chat.chat(chat.ChatRequest(
+                conversation_id="conversation-1",
+                message="Hi",
+                provider="groq",
+                model="selected-model",
+            ))
+            output = "".join(self._consume_stream(response))
+
+        registry.assert_not_called()
+        self.assertEqual(output, "Hello.")
+        self.assertTrue(captured["arguments"]["stream"])
+        self.assertNotIn("tools", captured["arguments"])
+
     def test_project_opted_in_turn_excludes_personal_history_and_global_history_tools(self):
         captured = {}
         fake_client = self._fake_streaming_client(captured)
