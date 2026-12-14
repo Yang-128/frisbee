@@ -6,6 +6,7 @@ from reasoning import (
     ALL_REASONING_EFFORTS,
     reasoning_capabilities,
     register_reasoning_capability,
+    clear_reasoning_capabilities,
 )
 
 
@@ -350,6 +351,9 @@ def openrouter_chat_models(catalog, *, free_only=False):
     Paid text models remain in the main provider picker. The optional free_only
     mode powers the separate free-model discovery view.
     """
+    if not free_only:
+        clear_reasoning_capabilities("openrouter")
+
     models = []
     zero_prices = {"0", "0.0", "0.00"}
     for model in catalog:
