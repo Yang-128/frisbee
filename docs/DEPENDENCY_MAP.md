@@ -187,7 +187,7 @@
 
 ### `storage.py`
 
-- `runtime`
+- No imports of other local Python modules detected.
 
 ### `task_approval.py`
 
@@ -295,7 +295,7 @@
 
 ### `tests/test_project_memory_ui.py`
 
-- No imports of other local Python modules detected.
+- `chat`
 
 ### `tests/test_provider_compatibility.py`
 

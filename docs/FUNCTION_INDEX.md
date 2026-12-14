@@ -617,56 +617,6 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 |---:|---|---|
 | 12 | function | `main` |
 
-### `storage.py`
-
-| Line | Kind | Symbol |
-|---:|---|---|
-| 9 | constant | `GROQ_REFILL_INTERVAL_SECONDS` |
-| 12 | constant | `GROQ_TPD_LIMITS` |
-| 18 | constant | `GEMINI_LIMITS` |
-| 49 | function | `connect` |
-| 55 | function | `now` |
-| 59 | function | `usage_day` |
-| 68 | function | `get_gemini_limits` |
-| 73 | function | `get_default_gemini_rpd` |
-| 78 | function | `init_db` |
-| 320 | function | `create_conversation` |
-| 335 | function | `list_conversations` |
-| 359 | function | `get_conversation` |
-| 399 | function | `get_latest_user_message` |
-| 425 | function | `get_project_conversation` |
-| 464 | function | `list_project_memory_messages` |
-| 481 | function | `save_message` |
-| 529 | function | `parse_reset_seconds` |
-| 549 | function | `record_usage` |
-| 612 | function | `record_provider_request` |
-| 675 | function | `get_daily_usage` |
-| 915 | function | `record_turn_usage` |
-| 932 | function | `get_turn_usage` |
-| 981 | function | `get_tool_settings` |
-| 990 | function | `set_tools_enabled` |
-| 1003 | function | `set_tool_enabled` |
-| 1007 | function | `get_user_preferences` |
-| 1018 | function | `set_user_preferences` |
-| 1036 | function | `list_workflows` |
-| 1059 | function | `get_workflow` |
-| 1082 | function | `save_workflow` |
-| 1125 | function | `replace_workflows` |
-| 1154 | function | `delete_workflow` |
-| 1177 | function | `create_workflow_run` |
-| 1206 | function | `update_workflow_run` |
-| 1217 | function | `activate_workflow_run` |
-| 1236 | function | `finish_workflow_run_for_execution` |
-| 1256 | function | `list_workflow_runs` |
-| 1270 | function | `list_recent_workflow_runs` |
-| 1288 | function | `save_workflow_run_step` |
-| 1326 | function | `get_workflow_run` |
-| 1366 | function | `start_execution` |
-| 1379 | function | `append_execution_event` |
-| 1422 | function | `resolve_execution_approval` |
-| 1467 | function | `get_execution` |
-| 1491 | function | `get_latest_execution` |
-
 ### `task_approval.py`
 
 | Line | Kind | Symbol |
@@ -1040,11 +990,13 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 |---:|---|---|
 | 5 | constant | `ROOT` |
 | 8 | class | `ProjectMemoryComposerTests` |
-| 9 | function | `ProjectMemoryComposerTests.test_one_turn_flag_is_consumed_before_unsupported_image_early_return` |
-| 21 | function | `ProjectMemoryComposerTests.test_one_turn_flag_is_consumed_before_image_conversion_failure_early_return` |
-| 34 | function | `ProjectMemoryComposerTests.test_project_key_is_captured_before_the_checkbox_is_cleared` |
-| 46 | class | `CodingMemoryOptInTests` |
-| 47 | function | `CodingMemoryOptInTests.test_coding_mode_memory_is_default_off_forwarded_and_consumed_once` |
+| 9 | function | `ProjectMemoryComposerTests.test_project_memory_toggle_is_unchecked_by_default` |
+| 20 | function | `ProjectMemoryComposerTests.test_chat_request_scope_defaults_off_and_rejects_legacy_key` |
+| 37 | function | `ProjectMemoryComposerTests.test_one_turn_flag_is_consumed_before_unsupported_image_early_return` |
+| 49 | function | `ProjectMemoryComposerTests.test_one_turn_flag_is_consumed_before_image_conversion_failure_early_return` |
+| 62 | function | `ProjectMemoryComposerTests.test_project_key_is_captured_before_the_checkbox_is_cleared` |
+| 74 | class | `CodingMemoryOptInTests` |
+| 75 | function | `CodingMemoryOptInTests.test_coding_mode_memory_is_default_off_forwarded_and_consumed_once` |
 
 ### `tests/test_provider_compatibility.py`
 
@@ -1191,7 +1143,9 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 137 | function | `StorageProjectMemoryTests.test_project_memory_projection_returns_only_scoped_text_columns` |
 | 168 | function | `StorageProjectMemoryTests.test_memory_search_uses_the_filtered_sql_projection` |
 | 193 | function | `StorageProjectMemoryTests.test_latest_user_message_returns_only_latest_user_snapshot` |
-| 213 | function | `StorageProjectMemoryTests.test_unknown_project_association_is_rejected` |
+| 213 | function | `StorageProjectMemoryTests.test_legacy_project_key_migrates_to_frisbee_without_losing_message_data` |
+| 267 | function | `StorageProjectMemoryTests.test_legacy_project_key_is_rejected_for_new_scope_operations` |
+| 277 | function | `StorageProjectMemoryTests.test_unknown_project_association_is_rejected` |
 
 ### `tests/test_terminal_runner.py`
 
