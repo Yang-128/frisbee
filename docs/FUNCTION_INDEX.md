@@ -1220,25 +1220,26 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 643 | function | `StorageProjectMemoryTests.test_utf8_decoder_handles_multibyte_codepoints_across_consecutive_chunks` |
 | 711 | function | `StorageProjectMemoryTests.test_aggregate_budget_accepts_249999_plus_one_and_rejects_two` |
 | 763 | function | `StorageProjectMemoryTests.test_empty_messages_and_multibyte_character_budget_accounting` |
-| 818 | function | `StorageProjectMemoryTests.test_utf16_database_encoding_fails_closed_before_body_fetch` |
-| 848 | class | `_TrackingCursor` |
-| 849 | function | `_TrackingCursor.__init__` |
-| 855 | function | `_TrackingCursor.execute` |
-| 861 | function | `_TrackingCursor.executemany` |
-| 867 | function | `_TrackingCursor.fetchone` |
-| 875 | function | `_TrackingCursor.fetchall` |
-| 878 | function | `_TrackingCursor.__iter__` |
-| 881 | function | `_TrackingCursor.__next__` |
-| 884 | function | `_TrackingCursor.__getattr__` |
-| 888 | class | `_TrackingConnection` |
-| 889 | function | `_TrackingConnection.__init__` |
-| 895 | function | `_TrackingConnection._record` |
-| 900 | function | `_TrackingConnection.__enter__` |
-| 904 | function | `_TrackingConnection.__exit__` |
-| 907 | function | `_TrackingConnection.execute` |
-| 914 | function | `_TrackingConnection.executemany` |
-| 918 | function | `_TrackingConnection.cursor` |
-| 925 | function | `_TrackingConnection.__getattr__` |
+| 818 | function | `StorageProjectMemoryTests.test_valid_text_with_multiple_embedded_nuls_is_counted_and_admitted` |
+| 861 | function | `StorageProjectMemoryTests.test_utf16_database_encoding_fails_closed_before_body_fetch` |
+| 900 | class | `_TrackingCursor` |
+| 901 | function | `_TrackingCursor.__init__` |
+| 907 | function | `_TrackingCursor.execute` |
+| 913 | function | `_TrackingCursor.executemany` |
+| 919 | function | `_TrackingCursor.fetchone` |
+| 927 | function | `_TrackingCursor.fetchall` |
+| 930 | function | `_TrackingCursor.__iter__` |
+| 933 | function | `_TrackingCursor.__next__` |
+| 936 | function | `_TrackingCursor.__getattr__` |
+| 940 | class | `_TrackingConnection` |
+| 941 | function | `_TrackingConnection.__init__` |
+| 947 | function | `_TrackingConnection._record` |
+| 952 | function | `_TrackingConnection.__enter__` |
+| 956 | function | `_TrackingConnection.__exit__` |
+| 959 | function | `_TrackingConnection.execute` |
+| 966 | function | `_TrackingConnection.executemany` |
+| 970 | function | `_TrackingConnection.cursor` |
+| 977 | function | `_TrackingConnection.__getattr__` |
 
 ### `tests/test_terminal_runner.py`
 
