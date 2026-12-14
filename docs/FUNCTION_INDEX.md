@@ -124,30 +124,30 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 76 | constant | `PROJECT_SCOPED_HISTORY_TOOLS` |
-| 82 | function | `_build_execution_messages` |
-| 104 | function | `claims_task_proposal` |
-| 114 | function | `execute_chat_tool` |
-| 168 | function | `format_provider_error` |
-| 180 | class | `ChatRequest` |
-| 193 | function | `validate_images` |
-| 240 | function | `_int_header` |
-| 248 | function | `save_provider_headers` |
-| 260 | function | `ai_decide_extensions` |
-| 530 | class | `ExtensionDecisionRequest` |
-| 538 | function | `decide_extensions` |
-| 570 | function | `chat` |
-| 933 | function | `chat.generate` |
-| 944 | function | `chat.generate.progress` |
-| 2400 | function | `execution_status` |
-| 2408 | function | `latest_conversation_execution` |
+| 78 | constant | `PROJECT_SCOPED_HISTORY_TOOLS` |
+| 84 | function | `_build_execution_messages` |
+| 106 | function | `claims_task_proposal` |
+| 116 | function | `execute_chat_tool` |
+| 170 | function | `format_provider_error` |
+| 182 | class | `ChatRequest` |
+| 195 | function | `validate_images` |
+| 242 | function | `_int_header` |
+| 250 | function | `save_provider_headers` |
+| 262 | function | `ai_decide_extensions` |
+| 532 | class | `ExtensionDecisionRequest` |
+| 540 | function | `decide_extensions` |
+| 572 | function | `chat` |
+| 941 | function | `chat.generate` |
+| 952 | function | `chat.generate.progress` |
+| 2408 | function | `execution_status` |
+| 2416 | function | `latest_conversation_execution` |
 
 ### `chat_streaming.py`
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 7 | function | `stream_chat_completion` |
-| 102 | function | `stream_chat_completion.model_dump` |
+| 8 | function | `stream_chat_completion` |
+| 104 | function | `stream_chat_completion.model_dump` |
 
 ### `coding_agent.py`
 
@@ -274,7 +274,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 6 | constant | `_MUTATING_TOOL_HINT` |
 | 14 | function | `is_potentially_mutating_tool` |
 | 23 | function | `recovery_write_boundary` |
-| 56 | function | `recovery_system_instruction` |
+| 56 | function | `recovery_matches_latest_turn` |
+| 67 | function | `recovery_system_instruction` |
 
 ### `external_development.py`
 
@@ -711,7 +712,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1451 | function | `resolve_execution_approval` |
 | 1496 | function | `get_execution` |
 | 1521 | function | `get_latest_recoverable_execution` |
-| 1587 | function | `get_latest_execution` |
+| 1616 | function | `get_latest_execution` |
 
 ### `task_approval.py`
 
@@ -987,10 +988,11 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 10 | class | `ExecutionRecoveryTests` |
-| 12 | function | `ExecutionRecoveryTests.test_mutating_tools_are_classified_conservatively` |
-| 21 | function | `ExecutionRecoveryTests.test_completed_and_uncertain_writes_are_separated` |
-| 49 | function | `ExecutionRecoveryTests.test_recovery_instruction_contains_only_bounded_outcome_metadata` |
+| 11 | class | `ExecutionRecoveryTests` |
+| 13 | function | `ExecutionRecoveryTests.test_mutating_tools_are_classified_conservatively` |
+| 22 | function | `ExecutionRecoveryTests.test_recovery_requires_latest_user_turn_to_match_failed_run` |
+| 41 | function | `ExecutionRecoveryTests.test_completed_and_uncertain_writes_are_separated` |
+| 69 | function | `ExecutionRecoveryTests.test_recovery_instruction_contains_only_bounded_outcome_metadata` |
 
 ### `tests/test_execution_status.py`
 
@@ -1004,17 +1006,17 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 60 | function | `ExecutionStatusTests.test_tool_step_failure_does_not_end_the_parent_run` |
 | 74 | function | `ExecutionStatusTests.test_approval_pause_and_terminal_failure_are_distinct` |
 | 89 | function | `ExecutionStatusTests.test_execution_links_to_originating_message_and_recovers_attachments` |
-| 126 | function | `ExecutionStatusTests.test_resumed_execution_records_previous_run` |
-| 145 | function | `ExecutionStatusTests.test_latest_completed_run_prevents_stale_failure_recovery` |
-| 165 | function | `ExecutionStatusTests.test_declined_approval_is_not_automatically_recovered` |
-| 184 | function | `ExecutionStatusTests.test_latest_execution_is_scoped_to_conversation` |
-| 190 | function | `ExecutionStatusTests.test_event_details_are_bounded` |
-| 198 | function | `ExecutionStatusTests.test_unknown_run_is_not_found` |
-| 202 | function | `ExecutionStatusTests.test_multiple_approvals_keep_run_paused_until_all_are_resolved` |
-| 233 | function | `ExecutionStatusTests.test_concurrent_approval_resolutions_cannot_leave_run_stuck` |
-| 244 | function | `ExecutionStatusTests.test_concurrent_approval_resolutions_cannot_leave_run_stuck.resolve` |
-| 264 | function | `ExecutionStatusTests.test_restart_marks_in_flight_runs_interrupted` |
-| 271 | function | `ExecutionStatusTests.test_approval_resolution_is_recorded_as_a_terminal_event` |
+| 126 | function | `ExecutionStatusTests.test_resumed_execution_preserves_root_request_and_prior_events` |
+| 176 | function | `ExecutionStatusTests.test_latest_completed_run_prevents_stale_failure_recovery` |
+| 196 | function | `ExecutionStatusTests.test_declined_approval_is_not_automatically_recovered` |
+| 215 | function | `ExecutionStatusTests.test_latest_execution_is_scoped_to_conversation` |
+| 221 | function | `ExecutionStatusTests.test_event_details_are_bounded` |
+| 229 | function | `ExecutionStatusTests.test_unknown_run_is_not_found` |
+| 233 | function | `ExecutionStatusTests.test_multiple_approvals_keep_run_paused_until_all_are_resolved` |
+| 264 | function | `ExecutionStatusTests.test_concurrent_approval_resolutions_cannot_leave_run_stuck` |
+| 275 | function | `ExecutionStatusTests.test_concurrent_approval_resolutions_cannot_leave_run_stuck.resolve` |
+| 295 | function | `ExecutionStatusTests.test_restart_marks_in_flight_runs_interrupted` |
+| 302 | function | `ExecutionStatusTests.test_approval_resolution_is_recorded_as_a_terminal_event` |
 
 ### `tests/test_gmail_digest.py`
 
@@ -1155,7 +1157,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 116 | function | `ProviderConfigurationTests.test_default_configuration` |
 | 123 | function | `ProviderConfigurationTests.test_configuration_persists` |
 | 132 | function | `ProviderConfigurationTests.test_configuration_file_permissions` |
-| 140 | function | `ProviderConfigurationTests.test_meta_environment_key_accepts_official_and_app_specific_names` |
+| 139 | function | `ProviderConfigurationTests.test_meta_environment_key_accepts_official_and_app_specific_names` |
 | 160 | function | `ProviderConfigurationTests.test_disabled_provider_blocks_client` |
 | 168 | function | `ProviderConfigurationTests.test_disabled_provider_blocks_model` |
 | 175 | function | `ProviderConfigurationTests.test_disabled_provider_blocks_model_discovery` |
