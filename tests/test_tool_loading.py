@@ -76,6 +76,10 @@ class ToolLoadingTests(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertFalse(should_skip_tool_registry(message))
 
+    def test_numeric_calculations_do_not_take_the_no_tool_fast_path(self):
+        self.assertFalse(should_skip_tool_registry("Calculate 15% of 80."))
+        self.assertFalse(should_skip_tool_registry("Convert 12 km to miles."))
+
     def test_continuation_is_recognized_for_contextual_recovery(self):
         self.assertTrue(is_contextual_continuation("Complete it"))
         self.assertTrue(is_contextual_continuation("Go ahead."))
