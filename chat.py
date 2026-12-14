@@ -2186,6 +2186,11 @@ def chat(request: ChatRequest):
                         suffix = "\n\n" + suffix
                     for index in range(0, len(suffix), 80):
                         yield suffix[index:index + 80]
+            elif not streamed_model_text and full_reply:
+                # Provider-side streaming can end without visible content when
+                # the local fallback supplies the final answer.
+                for index in range(0, len(full_reply), 80):
+                    yield full_reply[index:index + 80]
 
             print(
                 f"[CHAT STREAM] Final reply ready ({len(full_reply)} characters).",
