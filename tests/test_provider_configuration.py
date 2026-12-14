@@ -17,6 +17,7 @@ import app
 from providers import (
     PROVIDERS,
     provider_enabled,
+    provider_key,
     get_provider_client,
     get_provider_model,
     get_available_models,
@@ -136,6 +137,26 @@ class ProviderConfigurationTests(unittest.TestCase):
         )
 
     @patch("providers.provider_key")
+    def test_meta_environment_key_accepts_official_and_app_specific_names(self):
+        with (
+            patch.dict(os.environ, {"MODEL_API_KEY": "official-model-key"}, clear=True),
+            patch("providers.read_saved_credential", return_value=None),
+        ):
+            self.assertEqual(provider_key("meta"), "official-model-key")
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "MODEL_API_KEY": "official-model-key",
+                    "META_API_KEY": "app-meta-key",
+                },
+                clear=True,
+            ),
+            patch("providers.read_saved_credential", return_value=None),
+        ):
+            self.assertEqual(provider_key("meta"), "app-meta-key")
+
     def test_disabled_provider_blocks_client(self, key):
         self.save("disabled")
 
