@@ -100,6 +100,9 @@ let currentConversationId = null;
 let busy = false;
 let selectedModel = "";
 let automaticModel = true;
+let modelReasoningPreferences = {};
+let reasoningPreferencesRevision = "";
+let reasoningPreferencesLoaded = false;
 const freeCatalogs = new Map();
 let catalogRequest = 0;
 let selectedProvider = "gemini";
@@ -232,6 +235,103 @@ function getSelectedModelInfo() {
     freeCatalogs.get(selectedProvider)?.models.find(model => model.id === selectedModel);
 }
 
+function currentReasoningPreferenceKey() {
+  return selectedModel ? selectedProvider + ":" + selectedModel : "";
+}
+
+function updateReasoningSelector() {
+  const capability = getSelectedModelInfo()?.reasoning;
+  if (
+    !capability ||
+    capability.mode !== "manual_or_auto" ||
+    !Array.isArray(capability.efforts) ||
+    !capability.efforts.length
+  ) {
+    reasoningControl.hidden = true;
+    reasoningStatus.textContent = "";
+    reasoningSelector.replaceChildren();
+    return;
+  }
+
+  reasoningSelector.replaceChildren(
+    new Option("Auto · task-aware", "auto")
+  );
+  for (const effort of capability.efforts) {
+    reasoningSelector.add(new Option(
+      effort.charAt(0).toUpperCase() + effort.slice(1),
+      effort
+    ));
+  }
+  const stored = modelReasoningPreferences[currentReasoningPreferenceKey()] || "auto";
+  reasoningSelector.value = capability.efforts.includes(stored) ? stored : "auto";
+  reasoningControl.hidden = false;
+  reasoningControl.title =
+    "Auto selects effort from task complexity. A manual choice overrides Auto for this model.";
+}
+
+async function loadModelReasoningPreferences(force = false) {
+  if (reasoningPreferencesLoaded && !force) return;
+  const response = await fetch("/api/preferences", {cache: "no-store"});
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || "Could not load reasoning preferences.");
+  modelReasoningPreferences =
+    data.preferences.reasoning_effort_by_model || {};
+  reasoningPreferencesRevision = data.revision;
+  reasoningPreferencesLoaded = true;
+  updateReasoningSelector();
+}
+
+async function saveModelReasoningPreference(choice) {
+  await loadModelReasoningPreferences();
+  const key = currentReasoningPreferenceKey();
+  if (!key) return;
+  const next = {...modelReasoningPreferences};
+  if (choice === "auto") delete next[key];
+  else next[key] = choice;
+
+  const currentPreferences = await fetch("/api/preferences", {cache: "no-store"});
+  const currentData = await currentPreferences.json();
+  if (!currentPreferences.ok) {
+    throw new Error(currentData.detail || "Could not reload preferences.");
+  }
+  const payload = {
+    version: 2,
+    preferences: {
+      response_verbosity: currentData.preferences.response_verbosity,
+      reasoning_effort_by_model: next,
+    },
+  };
+  const response = await fetch("/api/preferences", {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      "If-Match": currentData.revision,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || "Could not save reasoning preference.");
+  modelReasoningPreferences = data.preferences.reasoning_effort_by_model || {};
+  reasoningPreferencesRevision = data.revision;
+  reasoningPreferencesLoaded = true;
+}
+
+reasoningSelector.addEventListener("change", async () => {
+  const choice = reasoningSelector.value;
+  reasoningSelector.disabled = true;
+  reasoningStatus.textContent = "Saving…";
+  try {
+    await saveModelReasoningPreference(choice);
+    reasoningStatus.textContent = "Reasoning preference saved.";
+    updateReasoningSelector();
+  } catch (error) {
+    reasoningStatus.textContent = error.message;
+    await loadModelReasoningPreferences(true).catch(() => {});
+  } finally {
+    reasoningSelector.disabled = false;
+  }
+});
+
 const checkModels = document.getElementById("check-models");
 const catalogStatus = document.getElementById("catalog-status");
 const catalogResults = document.getElementById("catalog-results");
@@ -363,9 +463,25 @@ function populateModelSelector() {
   modelSelector.add(new Option("Check free models…", discoverOption));
   modelSelector.value = automaticModel ? "__default__" : selectedModel;
   updateModelDisplay();
+  updateReasoningSelector();
 }
 
 form.parentElement.insertBefore(modelSelector, form);
+
+const reasoningControl = document.createElement("label");
+reasoningControl.className = "reasoning-effort-control";
+reasoningControl.textContent = "Reasoning ";
+const reasoningSelector = document.createElement("select");
+reasoningSelector.id = "reasoning-effort-selector";
+reasoningSelector.setAttribute("aria-label", "Reasoning effort");
+reasoningControl.append(reasoningSelector);
+reasoningControl.hidden = true;
+form.parentElement.insertBefore(reasoningControl, form);
+
+const reasoningStatus = document.createElement("span");
+reasoningStatus.id = "reasoning-effort-status";
+reasoningStatus.setAttribute("role", "status");
+form.parentElement.insertBefore(reasoningStatus, form);
 
 const providerStatus = document.createElement("span");
 providerStatus.id = "composer-provider-status";
@@ -2667,6 +2783,11 @@ document.getElementById("settings-button").addEventListener("click", async () =>
     document.getElementById("response-verbosity").value =
       data.preferences.response_verbosity;
     preferencesRevision = data.revision;
+    modelReasoningPreferences =
+      data.preferences.reasoning_effort_by_model || {};
+    reasoningPreferencesRevision = data.revision;
+    reasoningPreferencesLoaded = true;
+    updateReasoningSelector();
     status.textContent = "";
   } catch (error) {
     status.textContent = error.message;
@@ -2687,10 +2808,11 @@ async function savePreferences(reset = false) {
         },
         ...(!reset ? {
           body: JSON.stringify({
-            version: 1,
+            version: 2,
             preferences: {
               response_verbosity:
-                document.getElementById("response-verbosity").value
+                document.getElementById("response-verbosity").value,
+              reasoning_effort_by_model: modelReasoningPreferences
             }
           })
         } : {})
@@ -2701,6 +2823,11 @@ async function savePreferences(reset = false) {
     preferencesRevision = data.revision;
     document.getElementById("response-verbosity").value =
       data.preferences.response_verbosity;
+    modelReasoningPreferences =
+      data.preferences.reasoning_effort_by_model || {};
+    reasoningPreferencesRevision = data.revision;
+    reasoningPreferencesLoaded = true;
+    updateReasoningSelector();
     status.textContent = "Settings saved.";
   } catch (error) {
     status.textContent = error.message;
