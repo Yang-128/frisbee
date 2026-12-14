@@ -44,6 +44,19 @@ class ExecutionStatusTests(unittest.TestCase):
         self.assertEqual(result["run"]["latest_seq"], 3)
         self.assertEqual(result["run"]["status"], "running")
 
+    def test_response_ready_is_not_reported_as_task_completion(self):
+        storage.start_execution("run-response-ready", "conversation-1")
+        storage.append_execution_event(
+            "run-response-ready",
+            "response_ready",
+            "response_ready",
+            detail="Response generated; task completion was not independently confirmed.",
+        )
+        result = storage.get_execution("run-response-ready")
+        self.assertEqual(result["run"]["status"], "response_ready")
+        self.assertEqual(result["events"][-1]["kind"], "response_ready")
+        self.assertNotEqual(result["run"]["status"], "completed")
+
     def test_tool_step_failure_does_not_end_the_parent_run(self):
         storage.start_execution("run-step-failure", "conversation-1")
         storage.append_execution_event(
