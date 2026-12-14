@@ -1494,6 +1494,10 @@ def chat(request: ChatRequest):
                             completion = stream_value
                     if completion is None:
                         raise ValueError("The provider ended the stream without a completion.")
+                    if completion.headers:
+                        save_provider_headers(
+                            request.provider, selected_model, completion.headers
+                        )
                     print(
                         f"[MODEL LATENCY] provider={request.provider} "
                         f"model={selected_model} "
@@ -2133,6 +2137,10 @@ def chat(request: ChatRequest):
                             completion = stream_value
                     if completion is None:
                         raise ValueError("The provider ended the final stream without a completion.")
+                    if completion.headers:
+                        save_provider_headers(
+                            request.provider, selected_model, completion.headers
+                        )
                     print(
                         f"[MODEL LATENCY] provider={request.provider} "
                         f"model={selected_model} "
