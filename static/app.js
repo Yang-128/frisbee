@@ -313,6 +313,7 @@ async function saveModelReasoningPreference(choice) {
   if (!response.ok) throw new Error(data.detail || "Could not save reasoning preference.");
   modelReasoningPreferences = data.preferences.reasoning_effort_by_model || {};
   reasoningPreferencesRevision = data.revision;
+  preferencesRevision = data.revision;
   reasoningPreferencesLoaded = true;
 }
 
