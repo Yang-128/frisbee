@@ -11,6 +11,10 @@ GROQ_REFILL_INTERVAL_SECONDS = 90
 PROJECT_MEMORY_KEY = "frisbee"
 LEGACY_PROJECT_MEMORY_KEYS = ("my-ai-agent",)
 
+# Hard ceilings for project-memory retrieval; enforced before excerpt ranking.
+PROJECT_MEMORY_MAX_MESSAGES_SCANNED = 500
+PROJECT_MEMORY_MAX_CONTENT_CHARS = 250_000
+
 # Official Groq Free Tier daily token limits.
 GROQ_TPD_LIMITS = {
     "openai/gpt-oss-120b": 200000,
@@ -411,7 +415,7 @@ def get_latest_user_message(conversation_id):
     """Fetch only the latest persisted user turn, including its private attachments."""
     with connect() as db:
         row = db.execute(
-            """SELECT role, content, images, document, project_key
+            """SELECT id, role, content, images, document, project_key
                FROM messages
                WHERE conversation_id = ? AND role = 'user'
                ORDER BY id DESC LIMIT 1""",
@@ -431,6 +435,62 @@ def get_latest_user_message(conversation_id):
     except (TypeError, ValueError):
         item["document"] = None
     return item
+
+
+def get_conversation_for_retry(conversation_id, target_message_id, *, project_key=None):
+    """Load a retry transcript and verify its target in one SQLite snapshot."""
+    if project_key not in (None, PROJECT_MEMORY_KEY):
+        raise ValueError("Unsupported project scope.")
+    if type(target_message_id) is not int or target_message_id <= 0:
+        return None
+
+    with connect() as db:
+        # Establish one read snapshot before checking and loading the transcript.
+        db.execute("BEGIN")
+        conversation = db.execute(
+            "SELECT id FROM conversations WHERE id = ?",
+            (conversation_id,),
+        ).fetchone()
+        if not conversation:
+            return None
+
+        if project_key is None:
+            rows = db.execute(
+                """SELECT id, role, content, images, document, project_key
+                   FROM messages
+                   WHERE conversation_id = ?
+                   ORDER BY id""",
+                (conversation_id,),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT id, role, content, images, document, project_key
+                   FROM messages
+                   WHERE conversation_id = ? AND project_key = ?
+                   ORDER BY id""",
+                (conversation_id, project_key),
+            ).fetchall()
+
+        latest_user = next(
+            (row for row in reversed(rows) if row["role"] == "user"),
+            None,
+        )
+        if latest_user is None or latest_user["id"] != target_message_id:
+            return None
+
+    result = {"id": conversation["id"], "messages": []}
+    for row in rows:
+        item = dict(row)
+        try:
+            item["images"] = json.loads(item.get("images") or "[]")
+        except (TypeError, ValueError):
+            item["images"] = []
+        try:
+            item["document"] = json.loads(item.get("document") or "null")
+        except (TypeError, ValueError):
+            item["document"] = None
+        result["messages"].append(item)
+    return result
 
 
 def get_project_conversation(conversation_id, project_key, *, include_documents=False):
@@ -472,21 +532,65 @@ def get_project_conversation(conversation_id, project_key, *, include_documents=
     return result
 
 
-def list_project_memory_messages(project_key):
-    """Return only project-associated text metadata required for memory search."""
+def list_project_memory_messages(project_key, *, with_metadata=False):
+    """Iterate a finite project-only text projection without materializing full history."""
     if project_key != PROJECT_MEMORY_KEY:
         raise ValueError("Unsupported project scope.")
 
+    messages = []
+    messages_scanned = 0
+    content_chars_processed = 0
+    budget_exhausted = False
+
     with connect() as db:
-        rows = db.execute(
+        cursor = db.execute(
             """SELECT conversation_id, role, content, created_at
                FROM messages
                WHERE project_key = ?
                  AND role IN ('user', 'assistant')
-               ORDER BY conversation_id, id""",
-            (project_key,),
-        ).fetchall()
-    return [dict(row) for row in rows]
+               ORDER BY conversation_id, id
+               LIMIT ?""",
+            (project_key, PROJECT_MEMORY_MAX_MESSAGES_SCANNED),
+        )
+        for row in cursor:
+            messages_scanned += 1
+            content = str(row["content"] or "")
+            next_content_total = content_chars_processed + len(content)
+            if next_content_total > PROJECT_MEMORY_MAX_CONTENT_CHARS:
+                # Do not pass this row to the sanitizer or candidate processor.
+                budget_exhausted = True
+                break
+            messages.append({
+                "conversation_id": row["conversation_id"],
+                "role": row["role"],
+                "content": content,
+                "created_at": row["created_at"],
+            })
+            content_chars_processed = next_content_total
+
+        # Check for an additional matching row without materializing its content.
+        if (
+            not budget_exhausted
+            and messages_scanned == PROJECT_MEMORY_MAX_MESSAGES_SCANNED
+        ):
+            has_more = db.execute(
+                """SELECT 1 FROM messages
+                   WHERE project_key = ?
+                     AND role IN ('user', 'assistant')
+                   ORDER BY conversation_id, id
+                   LIMIT 1 OFFSET ?""",
+                (project_key, PROJECT_MEMORY_MAX_MESSAGES_SCANNED),
+            ).fetchone()
+            budget_exhausted = has_more is not None
+
+    if not with_metadata:
+        return messages
+    return {
+        "messages": messages,
+        "messages_scanned": messages_scanned,
+        "content_chars_processed": content_chars_processed,
+        "budget_exhausted": budget_exhausted,
+    }
 
 
 def save_message(

@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from storage import (
     get_conversation,
     get_latest_user_message,
+    get_conversation_for_retry,
     get_project_conversation,
     save_message,
     record_usage,
@@ -583,34 +584,72 @@ def chat(request: ChatRequest):
     project_key_for_turn = request.project_key
     retry_user_message = None
     retry_matches_persisted_turn = False
+    retry_target_id = None
     if request.retry_without_saving:
-        retry_user_message = get_latest_user_message(request.conversation_id)
-        if not retry_user_message:
+        selected_retry_message = get_latest_user_message(request.conversation_id)
+        if not selected_retry_message:
             raise HTTPException(
                 status_code=409,
                 detail="There is no persisted user message to retry.",
             )
+        retry_target_id = selected_retry_message.get("id")
+        if type(retry_target_id) is not int or retry_target_id <= 0:
+            raise HTTPException(
+                status_code=409,
+                detail="The retry target could not be identified. Reload the conversation and retry.",
+            )
         retry_matches_persisted_turn = (
-            str(retry_user_message.get("content") or "").strip() == message
+            str(selected_retry_message.get("content") or "").strip() == message
         )
         # Edited, unsaved text is a replacement for this execution only; it
         # never inherits the persisted turn's project association.
         project_key_for_turn = (
-            retry_user_message.get("project_key")
+            selected_retry_message.get("project_key")
             if retry_matches_persisted_turn else None
         )
+        conversation = get_conversation_for_retry(
+            request.conversation_id,
+            retry_target_id,
+            project_key=project_key_for_turn,
+        )
+        if not conversation:
+            raise HTTPException(
+                status_code=409,
+                detail="The retry target changed before its transcript was loaded. Reload and retry.",
+            )
 
-    if project_key_for_turn:
+        source_messages = conversation.get("messages", [])
+        latest_user_index = next(
+            (
+                index for index in range(len(source_messages) - 1, -1, -1)
+                if source_messages[index].get("role") == "user"
+            ),
+            None,
+        )
+        if latest_user_index is None:
+            raise HTTPException(
+                status_code=409,
+                detail="There is no persisted user message to retry.",
+            )
+        retry_user_message = source_messages[latest_user_index]
+        if retry_user_message.get("id") != retry_target_id:
+            raise HTTPException(
+                status_code=409,
+                detail="The retry target changed before execution. Reload and retry.",
+            )
+        for field in ("content", "project_key", "images", "document"):
+            if retry_user_message.get(field) != selected_retry_message.get(field):
+                raise HTTPException(
+                    status_code=409,
+                    detail="The retry target changed before execution. Reload and retry.",
+                )
+    elif project_key_for_turn:
         conversation = get_project_conversation(
             request.conversation_id,
             project_key_for_turn,
-            include_documents=request.retry_without_saving,
         )
     else:
-        conversation = get_conversation(
-            request.conversation_id,
-            include_documents=request.retry_without_saving,
-        )
+        conversation = get_conversation(request.conversation_id)
 
     if not conversation:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -824,10 +863,13 @@ def chat(request: ChatRequest):
             ),
             None,
         )
-        if last_user_index is None:
+        if (
+            last_user_index is None
+            or source_messages[last_user_index].get("id") != retry_target_id
+        ):
             raise HTTPException(
                 status_code=409,
-                detail="There is no persisted user message to retry.",
+                detail="The retry target changed before execution. Reload and retry.",
             )
         updated = {
             **conversation,
@@ -835,7 +877,7 @@ def chat(request: ChatRequest):
                 dict(item) for item in source_messages[:last_user_index + 1]
             ],
         }
-        retry_turn = updated["messages"][-1]
+        retry_turn = updated["messages"][last_user_index]
         retry_turn["content"] = message
         retry_turn["images"] = images
         retry_turn["document"] = document
