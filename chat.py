@@ -1129,9 +1129,13 @@ def chat(request: ChatRequest):
                     "Selecting an app never authorizes an external change. "
                     "Use available tools when useful. "
                     "AUTHORITATIVE CURRENT LOCAL DATE/TIME: "
-                    + calendar_reference_time
-                    + ". This value is injected by the application for this request. "
-                    "Use it as the source of truth for all relative dates. "
+                    + (
+                        calendar_reference_time
+                        if calendar_reference_time is not None
+                        else "Not retrieved; this request does not require current-time-dependent app data"
+                    )
+                    + ". When an authoritative time value is provided, use it "
+                    "as the source of truth for relative dates. "
                     "You can use MCP tools to interact with connected "
                     "services and files. "
                     "CALENDAR DATE INTERPRETATION RULES: The authoritative "
