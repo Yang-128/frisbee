@@ -1,3 +1,10 @@
+## 2026-12-13 — Simplify Frisbee's README tagline
+
+- Consolidated the three introductory brand lines into two: retained "Your AI. Your way. Your freedom." and combined the frisbee/tool metaphor with the human-creativity message as "AI is the frisbee. The game is yours to create."
+- Removed repeated references to deciding or owning the game while keeping the idea that AI is a tool and people define what they create.
+- Documentation-only change. No application code or generated indexes changed; tests were not run for this README-only copy update.
+- README change commit: `030c8f71bb788ccfa79e5ecbaeee6ea483a7a221`.
+
 ## 2026-12-13 — Add Frisbee's core philosophy line to README
 
 - Added the statement "AI is the frisbee. Humanity decides what game to play." as a prominent pull quote directly below the primary tagline, making the product philosophy immediately visible.
