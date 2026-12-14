@@ -205,6 +205,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
                     images=images, document=document, project_key="frisbee",
                 )
                 latest = storage.get_latest_user_message(conversation_id)
+        self.assertEqual(latest["id"], 3)
         self.assertEqual(latest["content"], "Latest user message")
         self.assertEqual(latest["images"], images)
         self.assertEqual(latest["document"], document)
@@ -263,6 +264,65 @@ class StorageProjectMemoryTests(unittest.TestCase):
             set(memory_rows[0]),
             {"conversation_id", "role", "content", "created_at"},
         )
+
+
+    def test_retry_transcript_rejects_a_newer_project_user_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "retry.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", "Target A", project_key="frisbee")
+                target = storage.get_latest_user_message(conversation_id)
+                storage.save_message(conversation_id, "user", "Newer target B", project_key="frisbee")
+                transcript = storage.get_conversation_for_retry(
+                    conversation_id, target["id"], project_key="frisbee",
+                )
+        self.assertIsNone(transcript)
+
+    def test_project_memory_retrieval_enforces_row_and_content_budgets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "bounded-memory.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                with storage.connect() as db:
+                    db.executemany(
+                        """INSERT INTO messages
+                           (conversation_id, role, content, created_at, project_key)
+                           VALUES (?, 'user', ?, ?, ?)""",
+                        [
+                            (conversation_id, "x" * 40, f"2026-12-{index + 1:02d}", "frisbee")
+                            for index in range(12)
+                        ],
+                    )
+                    db.execute(
+                        """INSERT INTO messages
+                           (conversation_id, role, content, created_at, project_key)
+                           VALUES (?, 'user', ?, ?, NULL)""",
+                        (conversation_id, "UNASSOCIATED_SENTINEL", "2026-12-20"),
+                    )
+                with (
+                    patch.object(storage, "PROJECT_MEMORY_MAX_MESSAGES_SCANNED", 5),
+                    patch.object(storage, "PROJECT_MEMORY_MAX_CONTENT_CHARS", 125),
+                ):
+                    content_limited = storage.list_project_memory_messages("frisbee", with_metadata=True)
+                self.assertEqual(len(content_limited["messages"]), 3)
+                self.assertEqual(content_limited["messages_scanned"], 4)
+                self.assertEqual(content_limited["content_chars_processed"], 120)
+                self.assertTrue(content_limited["budget_exhausted"])
+                with (
+                    patch.object(storage, "PROJECT_MEMORY_MAX_MESSAGES_SCANNED", 5),
+                    patch.object(storage, "PROJECT_MEMORY_MAX_CONTENT_CHARS", 1_000),
+                ):
+                    row_limited = storage.list_project_memory_messages("frisbee", with_metadata=True)
+                self.assertEqual(len(row_limited["messages"]), 5)
+                self.assertEqual(row_limited["messages_scanned"], 5)
+                self.assertEqual(row_limited["content_chars_processed"], 200)
+                self.assertTrue(row_limited["budget_exhausted"])
+                for row in row_limited["messages"]:
+                    self.assertEqual(set(row), {"conversation_id", "role", "content", "created_at"})
+                    self.assertNotIn("UNASSOCIATED_SENTINEL", row["content"])
 
     def test_legacy_project_key_is_rejected_for_new_scope_operations(self):
         with self.assertRaisesRegex(ValueError, "Unsupported message project association"):

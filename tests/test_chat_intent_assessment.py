@@ -78,6 +78,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 conversation = {
                     "id": "conversation-1",
                     "messages": [{
+                        "id": 1,
                         "role": "user",
                         "content": "Please review this document.",
                         "project_key": "frisbee",
@@ -98,7 +99,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                         chat, "get_latest_user_message",
                         return_value=conversation["messages"][0],
                     ) as get_latest,
-                    patch.object(chat, "get_project_conversation", return_value=conversation) as get,
+                    patch.object(chat, "get_conversation_for_retry", return_value=conversation) as get,
                     patch.object(chat, "validate_images", return_value=[]),
                     patch("app.read_document_content", return_value=loaded_document),
                     patch.object(chat, "get_provider_client") as get_client,
@@ -110,7 +111,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 self.assertIn("document attachment must match", raised.exception.detail)
                 get_latest.assert_called_once_with("conversation-1")
                 get.assert_called_once_with(
-                    "conversation-1", "frisbee", include_documents=True
+                    "conversation-1", 1, project_key="frisbee"
                 )
                 get_client.assert_not_called()
 
@@ -118,6 +119,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         conversation = {
             "id": "conversation-1",
             "messages": [{
+                "id": 1,
                 "role": "user",
                 "content": "Describe this image.",
                 "project_key": "frisbee",
@@ -138,7 +140,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 chat, "get_latest_user_message",
                 return_value=conversation["messages"][0],
             ),
-            patch.object(chat, "get_project_conversation", return_value=conversation),
+            patch.object(chat, "get_conversation_for_retry", return_value=conversation),
             patch.object(chat, "validate_images", return_value=["different-image-data"]),
             patch.object(chat, "get_provider_client") as get_client,
         ):
@@ -322,6 +324,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         }
         images = ["data:image/png;base64,AA=="]
         original_message = {
+            "id": 1,
             "role": "user",
             "content": "Review these project materials.",
             "project_key": "frisbee",
@@ -349,7 +352,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 chat, "get_latest_user_message", return_value=original_message
             ) as get_latest,
             patch.object(
-                chat, "get_project_conversation", return_value=initial_conversation
+                chat, "get_conversation_for_retry", return_value=initial_conversation
             ) as get_project,
             patch.object(chat, "get_conversation") as get_conversation,
             patch.object(chat, "validate_images", return_value=[]),
@@ -374,7 +377,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertEqual(response.media_type, "text/plain")
         get_latest.assert_called_once_with("conversation-1")
         get_project.assert_called_once_with(
-            "conversation-1", "frisbee", include_documents=True
+            "conversation-1", 1, project_key="frisbee"
         )
         get_conversation.assert_not_called()
         execution_user_message = build_messages.call_args.args[0]["messages"][0]
@@ -554,6 +557,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         old_image = "data:image/png;base64,OLD_IMAGE_PRIVATE_SENTINEL"
         new_image = "data:image/png;base64,NEW_IMAGE_SENTINEL"
         latest_user = {
+            "id": 3,
             "role": "user",
             "content": "Original persisted request",
             "project_key": "frisbee",
@@ -563,10 +567,10 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         transcript = {
             "id": "conversation-1",
             "messages": [
-                {"role": "user", "content": "Earlier context", "images": [], "document": None},
-                {"role": "assistant", "content": "Earlier answer", "images": [], "document": None},
+                {"id": 1, "role": "user", "content": "Earlier context", "images": [], "document": None},
+                {"id": 2, "role": "assistant", "content": "Earlier answer", "images": [], "document": None},
                 dict(latest_user),
-                {"role": "assistant", "content": "OLD_ASSISTANT_RESPONSE_SENTINEL",
+                {"id": 4, "role": "assistant", "content": "OLD_ASSISTANT_RESPONSE_SENTINEL",
                  "images": [], "document": None},
             ],
         }
@@ -585,7 +589,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 chat, "get_latest_user_message", return_value=latest_user
             ))
             get_conversation = stack.enter_context(patch.object(
-                chat, "get_conversation", return_value=transcript
+                chat, "get_conversation_for_retry", return_value=transcript
             ))
             get_project = stack.enter_context(patch.object(chat, "get_project_conversation"))
             stack.enter_context(patch.object(chat, "validate_images", return_value=[new_image]))
@@ -608,7 +612,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertNotIn("OLD_IMAGE_PRIVATE_SENTINEL", rendered)
         self.assertNotIn("OLD_ASSISTANT_RESPONSE_SENTINEL", rendered)
         get_latest.assert_called_once_with("conversation-1")
-        get_conversation.assert_called_once_with("conversation-1", include_documents=True)
+        get_conversation.assert_called_once_with("conversation-1", 3, project_key=None)
         get_project.assert_not_called()
         self.assertEqual(save.call_count, 1)
         self.assertIsNone(save.call_args.kwargs["project_key"])
@@ -617,6 +621,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         captured = {}
         fake_client = self._fake_streaming_client(captured)
         latest_user = {
+            "id": 1,
             "role": "user", "content": "Original persisted request",
             "project_key": "frisbee",
             "images": ["OLD_IMAGE_PRIVATE_SENTINEL"],
@@ -626,7 +631,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             "id": "conversation-1",
             "messages": [
                 dict(latest_user),
-                {"role": "assistant", "content": "Old assistant answer", "images": [], "document": None},
+                {"id": 2, "role": "assistant", "content": "Old assistant answer", "images": [], "document": None},
             ],
         }
         request = chat.ChatRequest(
@@ -639,7 +644,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         patches = self._streaming_chat_patches(fake_client)
         with ExitStack() as stack:
             stack.enter_context(patch.object(chat, "get_latest_user_message", return_value=latest_user))
-            stack.enter_context(patch.object(chat, "get_conversation", return_value=transcript))
+            stack.enter_context(patch.object(chat, "get_conversation_for_retry", return_value=transcript))
             stack.enter_context(patch.object(chat, "validate_images", return_value=[]))
             save = stack.enter_context(patch.object(chat, "save_message"))
             for context in patches:
@@ -653,6 +658,68 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertNotIn("OLD_DOCUMENT_PRIVATE_SENTINEL", rendered)
         self.assertNotIn("Old assistant answer", rendered)
         self.assertIsNone(save.call_args.kwargs["project_key"])
+
+
+    def test_retry_rejects_concurrent_newer_project_message_before_provider_call(self):
+        message_a = {
+            "content": "Retry this earlier project request.",
+            "images": ["A_IMAGE_SENTINEL"],
+            "document": {"path": "a.txt", "content": "A_DOCUMENT_SENTINEL"},
+        }
+        message_b = {
+            "content": "Newer concurrent project request.",
+            "images": ["B_IMAGE_SENTINEL"],
+            "document": {"path": "b.txt", "content": "B_DOCUMENT_SENTINEL"},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "retry-race.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", message_a["content"],
+                    images=message_a["images"], document=message_a["document"],
+                    project_key="frisbee",
+                )
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message=message_a["content"],
+                    provider="groq",
+                    model="selected-model",
+                    retry_without_saving=True,
+                )
+
+                def insert_b_before_snapshot(conversation_id_arg, target_id, *, project_key=None):
+                    storage.save_message(
+                        conversation_id_arg, "user", message_b["content"],
+                        images=message_b["images"], document=message_b["document"],
+                        project_key="frisbee",
+                    )
+                    return storage.get_conversation_for_retry(
+                        conversation_id_arg, target_id, project_key=project_key,
+                    )
+
+                with (
+                    patch.object(chat, "get_latest_user_message",
+                                 wraps=storage.get_latest_user_message) as get_latest,
+                    patch.object(chat, "get_conversation_for_retry",
+                                 side_effect=insert_b_before_snapshot),
+                    patch.object(chat, "get_provider_client") as get_provider,
+                ):
+                    with self.assertRaises(HTTPException) as raised:
+                        chat.chat(request)
+
+                self.assertEqual(raised.exception.status_code, 409)
+                get_latest.assert_called_once_with(conversation_id)
+                get_provider.assert_not_called()
+                stored = storage.get_conversation(
+                    conversation_id, include_documents=True,
+                    include_project_metadata=True,
+                )
+                newer = stored["messages"][-1]
+                self.assertEqual(newer["content"], message_b["content"])
+                self.assertEqual(newer["images"], message_b["images"])
+                self.assertEqual(newer["document"], message_b["document"])
+                self.assertEqual(newer["project_key"], "frisbee")
 
 if __name__ == "__main__":
     unittest.main()

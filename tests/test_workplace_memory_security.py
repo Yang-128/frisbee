@@ -30,7 +30,7 @@ def with_project_memory_row_adapter(test_method):
     @wraps(test_method)
     def wrapped(self, get_conversation, list_conversations):
         with patch("workplace_memory.list_project_memory_messages") as rows:
-            def fetch_rows(project_key):
+            def fetch_rows(project_key, *, with_metadata=False):
                 result = []
                 for conversation in list_conversations(include_metadata=False):
                     data = get_conversation(
@@ -47,6 +47,13 @@ def with_project_memory_row_adapter(test_method):
                                 "content": message.get("content") or "",
                                 "created_at": message.get("created_at") or "",
                             })
+                if with_metadata:
+                    return {
+                        "messages": result,
+                        "messages_scanned": len(result),
+                        "content_chars_processed": sum(len(row["content"]) for row in result),
+                        "budget_exhausted": False,
+                    }
                 return result
 
             rows.side_effect = fetch_rows
@@ -55,6 +62,119 @@ def with_project_memory_row_adapter(test_method):
 
 
 class WorkplaceMemorySecurityTests(unittest.TestCase):
+
+    def test_large_project_scan_keeps_conversation_and_excerpt_candidates_bounded(self):
+        import tempfile
+        from pathlib import Path
+        import storage
+        from workplace_memory import (
+            MAX_CONVERSATIONS_RETAINED, MAX_EXCERPTS_PER_CONVERSATION,
+            _retain_best_excerpt, _retain_top_conversation,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "large-memory.sqlite3"):
+                storage.init_db()
+                with storage.connect() as db:
+                    db.executemany(
+                        """INSERT INTO conversations (id, title, created_at, updated_at)
+                           VALUES (?, 'Project notes', 'created', 'updated')""",
+                        [(f"conversation-{index:02d}",) for index in range(8)],
+                    )
+                    rows = []
+                    for conversation_index in range(8):
+                        count = 100 if conversation_index == 0 else 60
+                        for message_index in range(count):
+                            rows.append((
+                                f"conversation-{conversation_index:02d}",
+                                "user" if message_index % 2 == 0 else "assistant",
+                                f"bounded project memory context item {message_index} " + "safe " * 8,
+                                f"2026-12-{(message_index % 28) + 1:02d}",
+                                "frisbee",
+                            ))
+                    db.executemany(
+                        """INSERT INTO messages
+                           (conversation_id, role, content, created_at, project_key)
+                           VALUES (?, ?, ?, ?, ?)""", rows,
+                    )
+                max_excerpt_candidates = 0
+                max_conversation_candidates = 0
+                def observe_excerpts(candidates, candidate):
+                    nonlocal max_excerpt_candidates
+                    _retain_best_excerpt(candidates, candidate)
+                    max_excerpt_candidates = max(max_excerpt_candidates, len(candidates))
+                def observe_conversations(matches, candidate):
+                    nonlocal max_conversation_candidates
+                    _retain_top_conversation(matches, candidate)
+                    max_conversation_candidates = max(max_conversation_candidates, len(matches))
+                with (
+                    patch("workplace_memory._retain_best_excerpt", side_effect=observe_excerpts),
+                    patch("workplace_memory._retain_top_conversation", side_effect=observe_conversations),
+                ):
+                    result = search_project_memory("bounded project memory")
+        self.assertEqual(result["retrieval"]["messages_scanned"], 500)
+        self.assertLessEqual(result["retrieval"]["content_chars_processed"], 250_000)
+        self.assertTrue(result["retrieval"]["budget_exhausted"])
+        self.assertIn("do not represent complete historical coverage", result["note"])
+        self.assertLessEqual(max_excerpt_candidates, MAX_EXCERPTS_PER_CONVERSATION)
+        self.assertLessEqual(max_conversation_candidates, MAX_CONVERSATIONS_RETAINED)
+        self.assertLessEqual(len(result["results"]), MAX_CONVERSATIONS_RETAINED)
+        for conversation in result["results"]:
+            self.assertLessEqual(len(conversation["excerpts"]), MAX_EXCERPTS_PER_CONVERSATION)
+            for excerpt in conversation["excerpts"]:
+                self.assertLessEqual(len(excerpt), 760)
+
+    def test_memory_scope_metadata_uses_frisbee_identity_only(self):
+        with patch(
+            "workplace_memory.list_project_memory_messages",
+            return_value={
+                "messages": [{
+                    "conversation_id": "frisbee-conversation", "role": "user",
+                    "content": "Frisbee project deployment memory", "created_at": "2026-12-14",
+                }],
+                "messages_scanned": 1, "content_chars_processed": 36,
+                "budget_exhausted": False,
+            },
+        ):
+            result = search_project_memory("deployment")
+        self.assertIn("Frisbee", result["scope"])
+        self.assertNotIn("My AI Agent", result["scope"])
+        self.assertNotIn("my-ai-agent", result["scope"].casefold())
+
+    def test_pgp_yaml_pem_and_tokens_are_redacted_before_excerpt_clipping(self):
+        prefix = "safe historical context " * 11 + "deployment architecture\n"
+        sentinels = (
+            "PGP_CLIPPING_SENTINEL_987654321",
+            "YAML_CLIPPING_SENTINEL_987654321",
+            "PEM_CLIPPING_SENTINEL_987654321",
+            "ghp_" + ("A" * 36),
+        )
+        contents = [
+            prefix + "-----BEGIN PGP PRIVATE KEY BLOCK-----\n" + sentinels[0] + "\n"
+            + ("private-material-line-0123456789\n" * 100)
+            + "-----END PGP PRIVATE KEY BLOCK-----\n",
+            prefix + "api_key: |\n  " + sentinels[1] + "\n"
+            + ("  yaml-private-material-0123456789\n" * 100)
+            + "following safe content\n",
+            prefix + "-----BEGIN RSA PRIVATE KEY-----\n" + sentinels[2] + "\n"
+            + ("pem-private-material-0123456789\n" * 100)
+            + "-----END RSA PRIVATE KEY-----\n",
+            prefix + sentinels[3] + "\n",
+        ]
+        metadata = {
+            "messages": [{
+                "conversation_id": f"secret-{index}", "role": "user",
+                "content": content, "created_at": f"2026-12-{index+1:02d}",
+            } for index, content in enumerate(contents)],
+            "messages_scanned": len(contents),
+            "content_chars_processed": sum(map(len, contents)),
+            "budget_exhausted": False,
+        }
+        with patch("workplace_memory.list_project_memory_messages", return_value=metadata):
+            rendered = str(search_project_memory("deployment architecture"))
+        for secret in sentinels:
+            self.assertNotIn(secret, rendered)
+
+
     def test_redacts_authorization_headers_and_jwts(self):
         jwt = "eyJhbGciOiJIUzI1NiJ9.payloadsegment123.signaturesegment123"
         basic = "dXNlcjpwYXNzd29yZDEyMzQ1Njc4OTA="
