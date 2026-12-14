@@ -1490,6 +1490,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 2404 | function | `GitHubBrokerTests.test_valid_object_and_array_endpoint_shapes_remain_supported` |
 | 2423 | function | `GitHubBrokerTests.test_valid_object_and_array_endpoint_shapes_remain_supported.handler` |
 | 2442 | function | `GitHubBrokerTests.test_draft_pr_lookup_rejects_malformed_branch_references_before_pagination` |
+| 2533 | function | `GitHubBrokerTests.test_draft_pr_lookup_accepts_unicode_whitespace_in_head_and_base_refs` |
 
 ### `tests/test_github_credential_validation.py`
 

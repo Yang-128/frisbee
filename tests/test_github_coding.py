@@ -2450,9 +2450,12 @@ class GitHubBrokerTests(unittest.TestCase):
             ("boolean value", True),
             ("empty", ""),
             ("whitespace-only", " \t"),
+            ("ASCII space", marker + " branch"),
+            ("tab", marker + "\tbranch"),
+            ("newline", marker + "\nbranch"),
+            ("carriage return", marker + "\rbranch"),
             ("leading whitespace", " " + marker),
             ("trailing whitespace", marker + " "),
-            ("unicode whitespace", marker + "\u00a0branch"),
             ("leading slash", "/" + marker + "/branch"),
             ("trailing slash", marker + "/"),
             ("repeated slash", marker + "//branch"),
@@ -2472,6 +2475,11 @@ class GitHubBrokerTests(unittest.TestCase):
             ("lock suffix", marker + ".lock"),
             ("single at", "@"),
         ]
+        malformed_refs.extend(
+            (f"C0 control U+{codepoint:04X}", marker + chr(codepoint) + "branch")
+            for codepoint in range(0x20)
+        )
+        malformed_refs.append(("DEL U+007F", marker + "\x7fbranch"))
 
         for field in ("head", "base"):
             for case, invalid_ref in malformed_refs:
@@ -2519,6 +2527,67 @@ class GitHubBrokerTests(unittest.TestCase):
                     self.assertIn("&page=1", path)
                     self.assertNotIn("&page=2", path)
                     self.assertFalse(any(method == "POST" for method, _, _ in api.requests))
+                    self.assertIsNone(api.pr_payload)
+
+
+    def test_draft_pr_lookup_accepts_unicode_whitespace_in_head_and_base_refs(self):
+        unicode_whitespace = (
+            "\u00a0",  # NO-BREAK SPACE
+            "\u2003",  # EM SPACE
+            "\u202f",  # NARROW NO-BREAK SPACE
+            "\u3000",  # IDEOGRAPHIC SPACE
+        )
+
+        for field in ("head", "base"):
+            for whitespace in unicode_whitespace:
+                codepoint = f"U+{ord(whitespace):04X}"
+                with self.subTest(field=field, codepoint=codepoint):
+                    publication, base, commit, parent = self.publication(
+                        {"status": "passed", "exit_code": 0}
+                    )
+                    page_one = [
+                        self.matching_pr(
+                            publication,
+                            number=index + 1,
+                            head={
+                                "ref": "release/valid-head",
+                                "sha": publication["commit_sha"],
+                                "repo": {"full_name": github_coding.REPOSITORY},
+                            },
+                            base={
+                                "ref": "release/valid-base",
+                                "sha": publication["base_branch_sha"],
+                                "repo": {"full_name": github_coding.REPOSITORY},
+                            },
+                        )
+                        for index in range(100)
+                    ]
+                    differing_ref = f"release/hello{whitespace}world"
+                    expected_ref = (
+                        publication["branch"] if field == "head"
+                        else publication["base_branch"]
+                    )
+                    self.assertNotEqual(differing_ref, expected_ref)
+                    page_one[98][field]["ref"] = differing_ref
+
+                    api = self.FakeAPI(base, commit, parent)
+                    api.existing_pr_pages = {
+                        1: page_one,
+                        2: [self.matching_pr(publication, number=200)],
+                    }
+                    with (
+                        patch("github_coding._saved_token", return_value="fixture-token"),
+                        patch("github_coding.GitHubAPI", return_value=api),
+                    ):
+                        result = github_coding.open_pull_request(123, publication)
+
+                    # The Unicode reference is valid but remains a raw, ordinary
+                    # nonmatch; the exact draft on page 2 is the one reused.
+                    self.assertEqual(result["number"], 200)
+                    self.assertEqual(
+                        [method for method, _, _ in api.requests],
+                        ["GET", "GET", "GET"],
+                    )
                     self.assertIsNone(api.pr_payload)
 
 if __name__ == "__main__":

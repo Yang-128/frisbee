@@ -1139,7 +1139,7 @@ def _valid_git_branch_ref(value):
         return False
 
     if any(
-        character.isspace()
+        character == " "
         or ord(character) < 0x20
         or ord(character) == 0x7f
         or character in "~^:?*["
