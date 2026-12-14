@@ -15,6 +15,8 @@ from terminal_runner import CodingError, verified_snapshot
 REPOSITORY = "Yang-128/my-ai-agent"
 API_BASE = "https://api.github.com"
 MAX_TREE_ENTRIES = 8000
+MAX_GITHUB_RESPONSE_BYTES = 8_000_000
+MAX_RESPONSE_CHUNK_BYTES = 64 * 1024
 TOKEN_ACCOUNT = "github"
 _BLOB_SHA_PATTERN = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 _BLOB_WHITESPACE = str.maketrans("", "", " \t\r\n")
@@ -32,6 +34,20 @@ def _blob_failure(path, expected_sha, category):
     )
 
 
+def _append_bounded_chunk(buffer, chunk, limit):
+    """Append a response chunk without copying more than the remaining limit.
+
+    A transport may yield a single chunk much larger than the application's
+    response budget. Inspect its length before extending the accumulator, then
+    copy accepted data in bounded slices rather than duplicating the whole chunk.
+    """
+    view = memoryview(chunk)
+    if view.nbytes > limit - len(buffer):
+        raise CodingError("GitHub response exceeded the size limit.")
+    for offset in range(0, view.nbytes, MAX_RESPONSE_CHUNK_BYTES):
+        buffer.extend(view[offset:offset + MAX_RESPONSE_CHUNK_BYTES])
+
+
 class GitHubAPI:
     """Fixed-host REST client. Never follows redirects and bounds response size."""
     def __init__(self, token, *, transport=None):
@@ -44,6 +60,7 @@ class GitHubAPI:
             transport=transport,
             headers={
                 "Accept": "application/vnd.github+json",
+                "Accept-Encoding": "identity",
                 "Authorization": "Bearer " + token,
                 "X-GitHub-Api-Version": "2022-11-28",
                 "User-Agent": "My-AI-Agent-Coding",
@@ -64,7 +81,10 @@ class GitHubAPI:
         if (not isinstance(path, str) or not (path == prefix or path.startswith(prefix + "/"))
                 or path.startswith("//") or "://" in path or "\r" in path or "\n" in path):
             raise CodingError("GitHub request path is not allowed.")
+        if type(limit) is not int or not 0 <= limit <= MAX_GITHUB_RESPONSE_BYTES:
+            raise CodingError("GitHub response limit is invalid.")
         raw = bytearray()
+        expected_content_length = None
         try:
             with self.client.stream(method, API_BASE + path, json=payload) as response:
                 status = response.status_code
@@ -87,10 +107,42 @@ class GitHubAPI:
                     raise CodingError("GitHub rejected the requested change. Check for a branch collision.")
                 if status < 200 or status >= 300:
                     raise CodingError("GitHub request failed with HTTP " + str(status) + ".")
-                for chunk in response.iter_bytes():
-                    raw.extend(chunk)
-                    if len(raw) > limit:
+
+                # Never let httpx transparently decompress a response before
+                # applying our byte budget. We request identity explicitly and
+                # reject a server that nevertheless sends compressed content.
+                content_encoding = response.headers.get("Content-Encoding", "identity")
+                if content_encoding.strip().lower() not in {"", "identity"}:
+                    raise CodingError("GitHub response used unsupported content encoding.")
+
+                content_length = response.headers.get("Content-Length")
+                if content_length is not None:
+                    declared_length = content_length.strip()
+                    if not re.fullmatch(r"[0-9]+", declared_length):
+                        raise CodingError("GitHub returned an invalid response length.")
+                    # Compare normalized decimal strings instead of converting
+                    # attacker-controlled, potentially huge integers.
+                    normalized_length = declared_length.lstrip("0") or "0"
+                    limit_text = str(limit)
+                    if (len(normalized_length) > len(limit_text)
+                            or (len(normalized_length) == len(limit_text)
+                                and normalized_length > limit_text)):
                         raise CodingError("GitHub response exceeded the size limit.")
+                    expected_content_length = int(normalized_length)
+
+                # iter_raw() bypasses automatic content decoding. Mock/custom
+                # transports may return an already-materialized response; in
+                # that case its identity-encoded body is already bounded by the
+                # checks above and is still checked before a second copy.
+                if response.is_stream_consumed:
+                    _append_bounded_chunk(raw, response.content, limit)
+                else:
+                    # Each source chunk is checked against the remaining
+                    # allowance before any of it is copied into our accumulator.
+                    for chunk in response.iter_raw():
+                        _append_bounded_chunk(raw, chunk, limit)
+                if expected_content_length is not None and len(raw) != expected_content_length:
+                    raise CodingError("GitHub returned an incomplete response.")
         except CodingError:
             raise
         except (httpx.RemoteProtocolError, httpx.DecodingError):
@@ -98,7 +150,9 @@ class GitHubAPI:
         except httpx.RequestError:
             raise CodingError("Could not contact api.github.com. Previous state was preserved.") from None
         try:
-            return httpx.Response(200, content=bytes(raw)).json()
+            # json.loads accepts bytearray directly, avoiding another full-size
+            # copy of the already bounded response body.
+            return json.loads(raw)
         except (ValueError, UnicodeError):
             raise CodingError("GitHub returned invalid JSON.") from None
 

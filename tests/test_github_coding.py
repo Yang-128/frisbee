@@ -148,6 +148,126 @@ class GitHubBrokerTests(unittest.TestCase):
             with self.assertRaises(CodingError):
                 api.request("GET", "/repos/Yang-128/my-ai-agent")
 
+    def test_response_chunk_helper_checks_limit_before_copying_and_bounds_each_extend(self):
+        class TrackingBuffer:
+            def __init__(self):
+                self.data = bytearray()
+                self.extend_sizes = []
+
+            def __len__(self):
+                return len(self.data)
+
+            def extend(self, value):
+                self.extend_sizes.append(len(value))
+                self.data.extend(value)
+
+        rejected = TrackingBuffer()
+        with self.assertRaisesRegex(CodingError, "response exceeded the size limit"):
+            github_coding._append_bounded_chunk(rejected, b"x" * 1025, 1024)
+        self.assertEqual(rejected.extend_sizes, [])
+        self.assertEqual(len(rejected), 0)
+
+        accepted = TrackingBuffer()
+        payload = b"y" * 200_000
+        github_coding._append_bounded_chunk(accepted, payload, len(payload))
+        self.assertEqual(bytes(accepted.data), payload)
+        self.assertTrue(accepted.extend_sizes)
+        self.assertLessEqual(max(accepted.extend_sizes), github_coding.MAX_RESPONSE_CHUNK_BYTES)
+
+    def test_request_rejects_oversized_unknown_length_chunk_before_buffering(self):
+        class OneLargeChunk(httpx.SyncByteStream):
+            def __iter__(self):
+                yield b"x" * 2048
+
+            def close(self):
+                pass
+
+        def handler(request):
+            return httpx.Response(200, stream=OneLargeChunk())
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaisesRegex(CodingError, "response exceeded the size limit"):
+                api.request("GET", "/repos/Yang-128/my-ai-agent", limit=1024)
+
+    def test_request_rejects_content_length_before_consuming_response_stream(self):
+        class UnreadableStream(httpx.SyncByteStream):
+            consumed = False
+
+            def __iter__(self):
+                self.consumed = True
+                yield b"x"
+
+            def close(self):
+                pass
+
+        stream = UnreadableStream()
+
+        def handler(request):
+            return httpx.Response(200, headers={"Content-Length": "1025"}, stream=stream)
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaisesRegex(CodingError, "response exceeded the size limit"):
+                api.request("GET", "/repos/Yang-128/my-ai-agent", limit=1024)
+        self.assertFalse(stream.consumed)
+
+    def test_request_rejects_compressed_response_without_decompressing_it(self):
+        import gzip
+
+        class UnreadableStream(httpx.SyncByteStream):
+            consumed = False
+
+            def __iter__(self):
+                self.consumed = True
+                yield gzip.compress(b"x" * 2_000_000)
+
+            def close(self):
+                pass
+
+        stream = UnreadableStream()
+        observed_headers = {}
+
+        def handler(request):
+            observed_headers.update(request.headers)
+            return httpx.Response(
+                200, headers={"Content-Encoding": "gzip"}, stream=stream,
+            )
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaisesRegex(CodingError, "unsupported content encoding"):
+                api.request("GET", "/repos/Yang-128/my-ai-agent", limit=1024)
+        self.assertEqual(observed_headers.get("accept-encoding"), "identity")
+        self.assertFalse(stream.consumed)
+
+    def test_request_rejects_invalid_content_length_metadata(self):
+        def handler(request):
+            return httpx.Response(
+                200, headers={"Content-Length": "12, 12"}, content=b"{}",
+            )
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaisesRegex(CodingError, "invalid response length"):
+                api.request("GET", "/repos/Yang-128/my-ai-agent", limit=1024)
+
+    def test_request_handles_extremely_long_content_length_without_integer_conversion(self):
+        def handler(request):
+            return httpx.Response(
+                200, headers={"Content-Length": "9" * 5000}, content=b"{}",
+            )
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaisesRegex(CodingError, "response exceeded the size limit"):
+                api.request("GET", "/repos/Yang-128/my-ai-agent", limit=1024)
+
+    def test_request_rejects_body_shorter_than_declared_content_length(self):
+        def handler(request):
+            return httpx.Response(
+                200, headers={"Content-Length": "100"}, content=b"{}",
+            )
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaisesRegex(CodingError, "incomplete response"):
+                api.request("GET", "/repos/Yang-128/my-ai-agent", limit=1024)
+
     @staticmethod
     def git_blob_sha(raw, algorithm="sha1"):
         return _git_blob_sha(raw, algorithm)
@@ -369,6 +489,41 @@ class GitHubBrokerTests(unittest.TestCase):
         payload, sha = self.blob_payload(raw)
         self.assertEqual(self.call_blob(payload, sha, 0), "")
 
+    def test_blob_rejects_noncanonical_base64_pad_bits(self):
+        raw = b"a"
+        payload, sha = self.blob_payload(raw, content="YR==")
+        # YR== decodes to the same byte with permissive decoders, but its unused
+        # pad bits are non-zero and the canonical representation is YQ==.
+        with self.assertRaisesRegex(CodingError, "non-canonical encoding"):
+            self.call_blob(payload, sha, len(raw))
+
+    def test_blob_rejects_missing_extra_and_misplaced_base64_padding(self):
+        raw = b"a"
+        for content in ("YQ=", "YQ===", "Y=Q="):
+            with self.subTest(content=content):
+                payload, sha = self.blob_payload(raw, content=content)
+                with self.assertRaises(CodingError):
+                    self.call_blob(payload, sha, len(raw))
+
+    def test_blob_accepts_exact_individual_file_size_limit(self):
+        raw = b"x" * github_coding.MAX_FILE_BYTES
+        payload, sha = self.blob_payload(raw)
+        self.assertEqual(self.call_blob(payload, sha, len(raw)), raw.decode("ascii"))
+
+    def test_blob_rejects_individual_file_size_one_byte_over_limit_before_request(self):
+        expected_sha = "a" * 40
+        called = False
+
+        def handler(request):
+            nonlocal called
+            called = True
+            return httpx.Response(200, json={})
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaisesRegex(CodingError, "invalid size in the pinned Git tree"):
+                api.blob(expected_sha, github_coding.MAX_FILE_BYTES + 1, path="app.py")
+        self.assertFalse(called)
+
     def test_blob_supports_sha256_git_object_format(self):
         raw = b"sha256 repositories use the 64-character object ID"
         sha = self.git_blob_sha(raw, "sha256")
@@ -421,6 +576,113 @@ class GitHubBrokerTests(unittest.TestCase):
         self.assertNotIn(".env", files)
         for path in ("app.py", "chat.py", "scripts/check.py"):
             self.assertEqual(files[path], contents[path])
+
+    def test_remote_source_accepts_exact_aggregate_source_size_limit(self):
+        maximum = github_coding.MAX_FILE_BYTES
+        contents = {
+            "app.py": "a" * maximum,
+            "chat.py": "b" * maximum,
+            "scripts/check.py": "c" * maximum,
+        }
+        for index in range(12):
+            contents[f"module_{index:02d}.py"] = chr(100 + index) * maximum
+        contents["last_module.py"] = "z" * (github_coding.MAX_SOURCE_BYTES - 15 * maximum)
+        self.assertEqual(sum(len(value.encode("utf-8")) for value in contents.values()),
+                         github_coding.MAX_SOURCE_BYTES)
+        transport, _ = self.remote_source_transport(contents)
+        with github_coding.GitHubAPI("x" * 40, transport=transport) as api:
+            revision, files = github_coding.remote_source(api=api)
+        self.assertEqual(revision, "a" * 40)
+        self.assertEqual(set(files), set(contents))
+        self.assertEqual(sum(len(value.encode("utf-8")) for value in files.values()),
+                         github_coding.MAX_SOURCE_BYTES)
+
+    def test_remote_source_rejects_aggregate_size_one_byte_over_limit(self):
+        maximum = github_coding.MAX_FILE_BYTES
+        contents = {
+            "app.py": "a" * maximum,
+            "chat.py": "b" * maximum,
+            "scripts/check.py": "c" * maximum,
+        }
+        for index in range(12):
+            contents[f"module_{index:02d}.py"] = chr(100 + index) * maximum
+        contents["last_module.py"] = "z" * (github_coding.MAX_SOURCE_BYTES - 15 * maximum + 1)
+        self.assertEqual(sum(len(value.encode("utf-8")) for value in contents.values()),
+                         github_coding.MAX_SOURCE_BYTES + 1)
+        transport, blob_paths = self.remote_source_transport(contents)
+        with github_coding.GitHubAPI("x" * 40, transport=transport) as api:
+            with self.assertRaisesRegex(CodingError, "exceeds the coding workspace size limit"):
+                github_coding.remote_source(api=api)
+        self.assertNotIn("last_module.py", blob_paths)
+        self.assertEqual(len(blob_paths), 15)
+
+    def test_publish_rejects_corrupted_base_blob_using_real_github_api_transport(self):
+        base_sha = "a" * 40
+        tree_sha = "b" * 40
+        original = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'base'\n",
+            "scripts/check.py": "pass\n",
+        }
+        entries = []
+        blob_payloads = {}
+        for path, content in original.items():
+            raw = content.encode("utf-8")
+            sha = _git_blob_sha(raw)
+            entries.append({
+                "path": path, "type": "blob", "mode": "100644",
+                "sha": sha, "size": len(raw),
+            })
+            blob_payloads[sha] = {
+                "encoding": "base64",
+                "content": base64.b64encode(raw).decode("ascii"),
+                "sha": sha,
+                "size": len(raw),
+            }
+        # Keep GitHub's metadata pinned to the original object but substitute
+        # bytes that are valid UTF-8 and Base64. Only a real Git blob hash check
+        # detects this corruption.
+        chat_entry = next(entry for entry in entries if entry["path"] == "chat.py")
+        corrupted = b"def respond(): return 'evil'\n"
+        blob_payloads[chat_entry["sha"]]["content"] = base64.b64encode(corrupted).decode("ascii")
+
+        observed = []
+
+        def handler(request):
+            observed.append((request.method, request.url.path))
+            path = request.url.path
+            if path == f"/repos/{github_coding.REPOSITORY}":
+                return httpx.Response(200, json={
+                    "full_name": github_coding.REPOSITORY, "default_branch": "main",
+                })
+            if path.endswith("/git/ref/heads/main"):
+                return httpx.Response(200, json={"object": {"sha": base_sha}})
+            if path.endswith("/git/commits/" + base_sha):
+                return httpx.Response(200, json={
+                    "sha": base_sha, "tree": {"sha": tree_sha}, "parents": [],
+                })
+            if path.endswith("/git/trees/" + tree_sha):
+                return httpx.Response(200, json={"truncated": False, "tree": entries})
+            if "/git/blobs/" in path:
+                sha = path.rsplit("/", 1)[-1]
+                if sha in blob_payloads:
+                    return httpx.Response(200, json=blob_payloads[sha])
+            return httpx.Response(404, json={"message": "not found"})
+
+        real_api = github_coding.GitHubAPI
+        transport = httpx.MockTransport(handler)
+        with patch("github_coding._saved_token", return_value="fixture-token"), \
+             patch("github_coding.GitHubAPI", side_effect=lambda token: real_api(token, transport=transport)):
+            changed = {**original, "chat.py": "def respond(): return 'updated'\n"}
+            with self.assertRaisesRegex(CodingError, r"chat\.py.*SHA mismatch"):
+                github_coding.publish_snapshot(
+                    123, base_sha, changed,
+                    approved_base_branch="main", approved_base_sha=base_sha,
+                )
+
+        self.assertTrue(any(path.endswith("/git/blobs/" + chat_entry["sha"])
+                            for method, path in observed if method == "GET"))
+        self.assertFalse(any(method == "POST" for method, _ in observed))
 
     def test_remote_source_fails_atomically_when_a_later_blob_is_corrupted(self):
         contents = {
