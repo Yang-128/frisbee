@@ -36,7 +36,7 @@ from tool_loading import (
     select_initial_tools,
     expand_apps,
     should_skip_tool_registry,
-    is_contextual_continuation,
+    required_apps_for_continuation,
 )
 from apps import app_id_for_tool
 from preferences import load_preferences
@@ -1016,12 +1016,7 @@ def chat(request: ChatRequest):
             }
 
             required_apps = workflow_app_ids
-            if (
-                required_apps is None
-                and is_contextual_continuation(message)
-                and prior_history
-                and all_tool_definitions
-            ):
+            if required_apps is None and prior_history and all_tool_definitions:
                 previous_user_request = next(
                     (
                         item.get("content", "")
@@ -1032,18 +1027,11 @@ def chat(request: ChatRequest):
                     ),
                     "",
                 )
-                if previous_user_request:
-                    previous_tools, _ = select_initial_tools(
-                        previous_user_request,
-                        all_tool_definitions,
-                    )
-                    recovered_apps = sorted({
-                        app_id_for_tool(tool["function"]["name"])
-                        for tool in previous_tools
-                        if tool["function"]["name"] != EXPAND_TOOL_NAME
-                    })
-                    if recovered_apps:
-                        required_apps = recovered_apps
+                required_apps = required_apps_for_continuation(
+                    message,
+                    previous_user_request,
+                    all_tool_definitions,
+                )
 
             if skip_registry:
                 available_tools, tool_scope = [], "general"
