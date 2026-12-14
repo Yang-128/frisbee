@@ -2,6 +2,8 @@ import os
 import re
 from datetime import date, datetime, timezone
 
+from reasoning import reasoning_capabilities
+
 
 def model_display_name(model_id, official_name=None):
     """Return a readable model name without changing its API identifier."""
@@ -120,6 +122,19 @@ PROVIDERS = {
             "nvidia/nemotron-3.5-lightning:free",
             "google/gemma-4-31b-it:free",
             "inclusionai/ling-3.2-flash:free",
+        ],
+    },
+    "meta": {
+        "name": "Meta Model API",
+        "api_key": "META_API_KEY",
+        "base_url": "https://api.meta.ai/v1",
+        "default_model": "muse-ember-1.1",
+        "display_model": "Muse Ember 1.1",
+        "recommended": [
+            "muse-ember-1.1",
+            "muse-wonder-1.0",
+            "muse-spark-1.3",
+            "muse-ember-1.0",
         ],
     },
     "gemini": {
@@ -277,6 +292,14 @@ def get_provider_client(provider_name):
     if not api_key:
         raise ValueError(f"{config['name']} API key is not configured")
 
+    if provider_name == "meta":
+        return OpenAI(
+            api_key=api_key,
+            base_url=config["base_url"],
+            timeout=120.0,
+            max_retries=0,
+        )
+
     if provider_name == "gemini":
         return OpenAI(
             api_key=api_key,
@@ -432,6 +455,11 @@ def is_supported_chat_model(provider, model_id):
             return False
         # Gemma 4 has documented native function calling through the Gemini API.
         return normalized.startswith("gemini-") or normalized.startswith("gemma-4-")
+    if provider == "meta":
+        return model_id in {
+            "muse-ember-1.1", "muse-ember-1.0",
+            "muse-wonder-1.0", "muse-spark-1.3",
+        }
     if provider == "groq":
         # Groq's hosted chat models support tool use. The live models endpoint
         # supplies the current account's active IDs; task-specific models above
@@ -523,6 +551,26 @@ def get_available_models(provider_name, *, strict=False):
             response.raise_for_status()
 
             models.extend(openrouter_chat_models(response.json()["data"]))
+
+        elif provider_name == "meta":
+            client = get_provider_client(provider_name)
+            available = client.models.list()
+            for model in available.data:
+                model_id = getattr(model, "id", None)
+                if not is_supported_chat_model("meta", model_id):
+                    continue
+                models.append({
+                    "id": model_id,
+                    "name": model_display_name(model_id),
+                    "context_length": 1_048_576 if model_id.startswith("muse-ember") else 0,
+                    "capabilities": {
+                        "text": True,
+                        "image": True,
+                        "document": False,
+                        "tools": True,
+                    },
+                    "reasoning": reasoning_capabilities("meta", model_id),
+                })
 
         elif provider_name == "gemini":
             # This application sends Chat Completions requests through Google's
