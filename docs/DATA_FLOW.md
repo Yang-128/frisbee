@@ -82,7 +82,7 @@ Configured scopes include Calendar events, Google Tasks access (including approv
 ## GitHub coding integration
 
 1. The local coding UI can connect an optional fine-grained token scoped to
-   `Yang-128/my-ai-agent`.
+   `Yang-128/frisbee`.
 2. `coding_routes.py` validates the local request and delegates connection to
    the trusted host-side GitHub broker.
 3. The broker verifies repository access and stores the token in macOS Keychain.
@@ -140,7 +140,7 @@ Configured scopes include Calendar events, Google Tasks access (including approv
    Automatic merging is not enabled.
 10. The browser consumes one-time approval controls on every attempt and
     invalidates pending grants when the associated issue, checkpoint, model,
-    source, memory, paid-use/budget, token, GitHub connection or publication
+    source, memory, token, GitHub connection or publication
     context changes. Publish and draft-PR handlers lock the full approval
     context while authorization/action requests are in flight, so a late
     response cannot restore a grant after a context-change invalidation.
@@ -150,6 +150,15 @@ Configured scopes include Calendar events, Google Tasks access (including approv
     an already-issued remote-action grant stale. Transport retries retain the
     same pending request identity; stale/non-transient rejections clear it.
     These UI resets and locks are defense in depth.
+
+## Gemini 4 Hydrogen Free Tier developer route
+
+1. \`coding_app.py\` sets \`hydrogen_free_surface=True\`; the normal Frisbee app leaves it false. The coding router returns Hydrogen only on that dedicated application. General \`/api/free-models\`, \`/api/chat\` and \`/api/ai-decide-extensions\` remain Hydrogen-free.
+2. The host maps the Gemini API key to its Cloud project, checks active Resource Manager project identity and requires Cloud Billing to affirmatively report no billing account. Two exact-project operator confirmations cover AI Studio Free Tier and absence of AI Studio prepayment because no public authoritative API exposes those states.
+3. Hydrogen runs require a connected public GitHub source snapshot, one selected model and no fallbacks. Private/local source and workplace-memory retrieval are blocked.
+4. The host screens the issue, complete source, checkpoint/history, function arguments and full tool outputs for sensitive paths, credentials/private key material and likely personal identifiers before any model serialization. This is bounded detection, not comprehensive DLP. Free Tier content may be used to improve Google products and be reviewed by humans; sensitive, confidential and personal content must not be submitted.
+5. The official Google GenAI Interactions adapter exposes host function declarations only. Every call is validated and executed by the existing Docker workspace. Provider interaction IDs are cursors; Frisbee's task/checkpoint identity remains authoritative.
+6. Quota RPM/TPM/RPD are only configured from the AI Studio project dashboard; otherwise they remain unknown and the client uses conservative pacing. Provider-reported usage remains distinct from unknown usage. On 429, 503 or network interruption the current checkpoint is retained without blind retry or provider fallback. Resume requires fresh quota and eligibility checks.
 
 ## Persistence
 
