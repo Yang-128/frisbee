@@ -118,8 +118,8 @@ CONTEXTUAL_CONTINUATION = re.compile(
 
 
 CALCULATION_HINT = re.compile(
-    r"\\b(?:calculate|percentage|unit conversion|sum of|average of|"
-    r"group(?:ed)? totals|group by|convert [+-]?\\d)\\b",
+    r"\b(?:calculate|percentage|unit conversion|sum of|average of|"
+    r"group(?:ed)? totals|group by|convert [+-]?\d)\b",
     re.I,
 )
 
