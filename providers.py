@@ -185,6 +185,15 @@ SESSION_PROVIDER_VALIDATION = {}
 
 
 
+def _environment_provider_key(provider):
+    if provider == "meta":
+        return (
+            os.getenv("META_API_KEY", "").strip()
+            or os.getenv("MODEL_API_KEY", "").strip()
+        )
+    return os.getenv(PROVIDERS[provider]["api_key"], "").strip()
+
+
 def credential_status(provider):
     status = {
         "keychain_supported": keychain_supported(),
@@ -221,9 +230,7 @@ def credential_status(provider):
             "can_remove_key": True,
         }
 
-    configured = bool(
-        os.getenv(PROVIDERS[provider]["api_key"], "").strip()
-    )
+    configured = bool(_environment_provider_key(provider))
 
     return {
         **status,
@@ -247,9 +254,7 @@ def provider_key(provider):
     if saved:
         return saved["key"]
 
-    return os.getenv(
-        PROVIDERS[provider]["api_key"], ""
-    ).strip()
+    return _environment_provider_key(provider)
 
 
 def is_listed_free_chat(model):
