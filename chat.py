@@ -25,6 +25,7 @@ from storage import (
     append_execution_event,
     get_execution,
     get_latest_execution,
+    get_latest_recoverable_execution,
     activate_workflow_run,
     get_workflow_run,
     update_workflow_run,
@@ -52,6 +53,10 @@ from intent_assessment import (
     assess_intent,
     assess_intent_with_model,
     should_skip_model_intent_assessment,
+)
+from execution_recovery import (
+    recovery_system_instruction,
+    recovery_write_boundary,
 )
 from reasoning import reasoning_request_kwargs
 from school_timetable import weekly_school_actions
@@ -588,7 +593,10 @@ def decide_extensions(request: ExtensionDecisionRequest):
 @router.post("/api/chat")
 def chat(request: ChatRequest):
     message = request.message.strip()
+    submitted_message = message
     project_key_for_turn = request.project_key
+    recovery_context = None
+    saved_user_message_id = None
     retry_user_message = None
     retry_matches_persisted_turn = False
     if request.retry_without_saving:
@@ -685,6 +693,28 @@ def chat(request: ChatRequest):
         if document is None:
             document = persisted_document
 
+    submitted_images = list(images)
+    submitted_document = document
+
+    if (
+        not request.retry_without_saving
+        and not workflow_run
+        and is_contextual_continuation(message)
+    ):
+        candidate = get_latest_recoverable_execution(
+            request.conversation_id
+        )
+        if candidate:
+            origin = candidate["originating_message"]
+            # Never resume across personal/project scope boundaries.
+            if origin.get("project_key") == project_key_for_turn:
+                recovery_context = candidate
+                if not images:
+                    images = origin.get("images") or []
+                if document is None:
+                    document = origin.get("document")
+                message = str(origin.get("content") or "").strip()
+
     if images:
         from providers import get_available_models
         available = get_available_models(request.provider)
@@ -742,7 +772,11 @@ def chat(request: ChatRequest):
     # previous assistant question as the latest message.
     prior_history = conversation.get("messages", [])
     intent_result = {"needs_clarification": False, "intent_type": "direct"}
-    if not request.retry_without_saving and not workflow_run:
+    if (
+        not request.retry_without_saving
+        and not workflow_run
+        and recovery_context is None
+    ):
         try:
             intent_result = assess_intent(message, prior_history)
             if (
@@ -802,15 +836,17 @@ def chat(request: ChatRequest):
             print(f"[INTENT ASSESSMENT] Request tracking failed: {type(error).__name__}", flush=True)
 
     if not request.retry_without_saving:
-        save_message(
+        saved_user_message_id = save_message(
             request.conversation_id,
             "user",
-            message,
-            images=images,
-            document=document,
+            submitted_message,
+            images=submitted_images,
+            document=submitted_document,
             title=intent_result.get("title"),
             project_key=request.project_key,
         )
+    elif retry_matches_persisted_turn:
+        saved_user_message_id = retry_user_message.get("id")
 
     if intent_result.get("needs_clarification"):
         clarification_reply = intent_result["question"].strip()
@@ -892,7 +928,21 @@ def chat(request: ChatRequest):
         raise HTTPException(status_code=404, detail="Conversation not found")
     messages = _build_execution_messages(updated)
 
-    start_execution(run_id, request.conversation_id)
+    origin_message_id = (
+        recovery_context["originating_message"]["id"]
+        if recovery_context
+        else saved_user_message_id
+    )
+    if not isinstance(origin_message_id, int):
+        origin_message_id = None
+    start_execution(
+        run_id,
+        request.conversation_id,
+        origin_message_id=origin_message_id,
+        resume_of_run_id=(
+            recovery_context["run"]["run_id"] if recovery_context else None
+        ),
+    )
 
     def generate():
         full_reply = ""
@@ -911,7 +961,14 @@ def chat(request: ChatRequest):
             return event_seq
 
         try:
-            progress("run_start", "running", detail="Request accepted")
+            progress(
+                "run_start",
+                "running",
+                detail=(
+                    "Resuming a previous execution"
+                    if recovery_context else "Request accepted"
+                ),
+            )
             progress(
                 "tool_start", "running",
                 step_id="app-selection", detail="Select relevant apps",
@@ -930,6 +987,21 @@ def chat(request: ChatRequest):
                     tool for tool in all_tool_definitions
                     if tool.get("function", {}).get("name")
                     not in PROJECT_SCOPED_HISTORY_TOOLS
+                ]
+            recovery_boundary = (
+                recovery_write_boundary(recovery_context["events"])
+                if recovery_context else {
+                    "completed": [], "uncertain": [], "blocked_tools": [],
+                }
+            )
+            blocked_recovery_tools = set(
+                recovery_boundary["blocked_tools"]
+            )
+            if blocked_recovery_tools:
+                all_tool_definitions = [
+                    tool for tool in all_tool_definitions
+                    if tool.get("function", {}).get("name")
+                    not in blocked_recovery_tools
                 ]
             registered_names = {
                 tool["function"]["name"]
@@ -1311,6 +1383,16 @@ def chat(request: ChatRequest):
                     system_message["content"] += (
                         "\n\nPrevious conversation retrieval failed."
                     )
+
+            if recovery_context:
+                system_message["content"] += (
+                    "\n\n"
+                    + recovery_system_instruction(
+                        recovery_context["originating_message"]["content"],
+                        recovery_context["run"],
+                        recovery_context["events"],
+                    )
+                )
 
             result = None
             calendar_proposal = None
