@@ -1503,8 +1503,9 @@ def chat(request: ChatRequest):
                         raise ValueError("The provider ended the stream without a completion.")
                     print(
                         f"[MODEL LATENCY] provider={request.provider} "
-                        f"model={selected_model} elapsed_ms={completion.elapsed_ms} "
-                        f"streaming=true",
+                        f"model={selected_model} "
+                        f"first_token_ms={completion.first_token_ms} "
+                        f"elapsed_ms={completion.elapsed_ms} streaming=true",
                         flush=True,
                     )
                 except Exception as error:
@@ -2141,7 +2142,9 @@ def chat(request: ChatRequest):
                         raise ValueError("The provider ended the final stream without a completion.")
                     print(
                         f"[MODEL LATENCY] provider={request.provider} "
-                        f"model={selected_model} elapsed_ms={completion.elapsed_ms} "
+                        f"model={selected_model} "
+                        f"first_token_ms={completion.first_token_ms} "
+                        f"elapsed_ms={completion.elapsed_ms} "
                         f"streaming=true final=true",
                         flush=True,
                     )
