@@ -12,7 +12,7 @@ from coding_sandbox.policy import allowed_source, MAX_FILE_BYTES, MAX_SOURCE_BYT
 from provider_keychain import KeychainError, delete_saved_credential, keychain_supported, read_saved_credential, save_saved_credential
 from terminal_runner import CodingError, verified_snapshot
 
-REPOSITORY = "Yang-128/my-ai-agent"
+REPOSITORY = "Yang-128/frisbee"
 API_BASE = "https://api.github.com"
 MAX_TREE_ENTRIES = 8000
 TOKEN_ACCOUNT = "github"
@@ -255,6 +255,19 @@ def fetch_issue(number):
         raise CodingError("Connect GitHub to retrieve authenticated issue data.")
     with GitHubAPI(token) as api:
         return api.issue(number)
+
+
+def repository_is_public():
+    """Verify public visibility through the fixed GitHub API host."""
+    import httpx
+    response = httpx.get(
+        "https://api.github.com/repos/" + REPOSITORY,
+        headers={"Accept": "application/vnd.github+json"},
+        timeout=15, follow_redirects=False, trust_env=False,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    return isinstance(payload, dict) and payload.get("full_name") == REPOSITORY and payload.get("private") is False
 
 
 def remote_source(revision=None, *, api=None):
