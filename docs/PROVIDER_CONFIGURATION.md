@@ -20,19 +20,62 @@ Supported settings:
 
 Removing a provider does not delete its stored credentials.
 
+### Meta Model API
+
+Meta is available as a direct OpenAI-compatible provider using
+`https://api.meta.ai/v1`. Configure `META_API_KEY` in the
+environment, or add a session/Keychain credential through Provider
+Manager. The model catalog is queried from the authenticated provider;
+the default model is `muse-ember-1.1`.
+
+Muse Ember 1.1 and 1.0 expose the documented reasoning-effort controls.
+The application offers those controls only when the selected provider
+and model have a verified capability declaration. Other Muse-family
+models are not assumed to accept the same parameters.
+
+## Reasoning effort
+
+The composer shows a **Reasoning** selector only when the active
+provider/model advertises or has an explicitly verified manual
+reasoning capability.
+
+- **Auto** (default): choose an effort from the task's complexity.
+- **Manual**: retain the selected supported effort for that exact
+  provider/model and use it for generation, overriding Auto.
+- Changing providers or models does not transfer a manual setting to
+  a different model. Preferences are stored per provider/model.
+- Unsupported models receive no reasoning-specific request parameter.
+  Model names and display labels alone are never treated as proof of
+  provider compatibility.
+
+For Muse Ember 1.1/1.0, the documented manual levels are
+`minimal`, `low`, `medium`, `high`, `xhigh`, and `max`.
+The API does not accept `none` for these models. Auto uses minimal
+for greetings, low for simple requests, medium for ordinary work,
+and higher effort only when the request warrants it. Auto does not
+select max.
+
+OpenRouter models may expose their own supported effort values through
+the live model catalog. Only those advertised values are displayed;
+mandatory-reasoning models do not offer a reasoning-off option.
+
 ## Import and export
 
 Use **Export settings** in Provider Manager to download a versioned
-app configuration bundle as JSON. Version 3 uses named sections for
+app configuration bundle as JSON. Version 4 uses named sections for
 `providers`, `preferences`, and `workflows`. Provider-only bundle
-versions 1 and 2 remain accepted by the import API.
+versions 1 and 2, and full version 3 bundles, remain accepted by the
+import API.
 
 The import preview lists provider and preference changes and saved
 workflows that will be added, updated, or removed. Import replaces
 each included section; omitted providers return to their defaults.
-Version 3 carries the response-detail preference and validated saved
-workflow definitions, but not workflow runs or conversation history.
-Provider-only v1/v2 imports leave preferences and workflows unchanged.
+Version 4 carries response-detail preferences, per-provider/model
+reasoning-effort preferences, and validated saved workflow definitions,
+but not workflow runs or conversation history. Version 3 preferences
+are migrated with an empty reasoning preference map. Provider-only
+v1/v2 imports leave preferences and workflows unchanged.
+
 The bundle rejects unknown sections and fields so unsupported or
 secret-bearing data cannot be silently imported. An import is rejected
 if any included configuration changes after preview.
@@ -43,10 +86,14 @@ Do not enter sensitive information in display labels.
 
 Response detail is a versioned preference with concise, balanced, and
 detailed options. It changes answer length, not accuracy or approval
-requirements. Saved workflows reference currently discovered,
-workflow-supported app capabilities; missing or unsupported capability
-references are rejected rather than imported as inert actions. Workflow
-runs use the normal chat approval flow and are not portable.
+requirements. Reasoning effort is an independent model-specific
+preference; it changes inference effort, not the response-detail setting
+or external-action approval requirements.
+
+Saved workflows reference currently discovered, workflow-supported app
+capabilities; missing or unsupported capability references are rejected
+rather than imported as inert actions. Workflow runs use the normal chat
+approval flow and are not portable.
 
 Imports validate every included section before writing. Preferences
 and workflow definitions are committed together in SQLite; provider
@@ -96,6 +143,8 @@ credential source. Environment credentials remain unchanged.
 - No existing API credentials were modified during testing.
 - Arbitrary provider endpoints are not accepted.
 - Keychain persistence is currently macOS-only.
+- Reasoning parameters are sent only for explicitly supported models.
+- Provider error logs omit prompt content, response bodies, and secrets.
 
 ## Recovery
 
