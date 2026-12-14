@@ -5,7 +5,8 @@ import re
 
 _MUTATING_TOOL_HINT = re.compile(
     r"(?:^|_)(?:create|update|delete|send|write|modify|move|rename|"
-    r"upload|download|propose|draft|append|remove|complete|cancel)(?:_|$)",
+    r"upload|download|propose|draft|append|remove|complete|cancel|approve|"
+    r"apply|archive|insert|publish|post|set|mark|restore|share|import)(?:_|$)",
     re.IGNORECASE,
 )
 
