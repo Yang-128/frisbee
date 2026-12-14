@@ -952,9 +952,17 @@ def chat(request: ChatRequest):
         has_turn_usage = isinstance(assessment_usage, dict)
         assistant_saved = False
         event_seq = 0
+        execution_had_tool_calls = False
+        execution_had_tool_failures = False
 
         def progress(kind, status, step_id=None, detail=None):
-            nonlocal event_seq
+            nonlocal event_seq, execution_had_tool_calls, execution_had_tool_failures
+            if kind == "tool_start" and isinstance(detail, str) and detail.startswith(
+                ("mcp_", "app_")
+            ):
+                execution_had_tool_calls = True
+            if kind == "tool_failed":
+                execution_had_tool_failures = True
             event_seq = append_execution_event(
                 run_id, kind, status, step_id=step_id, detail=detail
             )
@@ -2308,7 +2316,21 @@ def chat(request: ChatRequest):
                     error=None,
                 )
             if not pending_approval:
-                progress("run_completed", "completed", detail="Response ready")
+                if execution_had_tool_calls and not execution_had_tool_failures:
+                    progress(
+                        "run_completed",
+                        "completed",
+                        detail="Task execution steps completed successfully",
+                    )
+                else:
+                    progress(
+                        "response_ready",
+                        "response_ready",
+                        detail=(
+                            "Response generated; task completion was not "
+                            "independently confirmed."
+                        ),
+                    )
 
         except Exception as error:
             if workflow_run:
