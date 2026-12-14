@@ -36,6 +36,7 @@ from tool_loading import (
     select_initial_tools,
     expand_apps,
     should_skip_tool_registry,
+    is_contextual_continuation,
     required_apps_for_continuation,
 )
 from apps import app_id_for_tool
