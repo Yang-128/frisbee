@@ -4803,7 +4803,7 @@ class WorkplaceMemorySecurityTests(unittest.TestCase):
                     )
                     with patch(
                         "markdown_it.MarkdownIt.parse",
-                        return_value=_retrieval_metadata([fake_token]),
+                        return_value=[fake_token],
                     ):
                         classifications = _pgp_markdown_code_line_sets(
                             source, spans
