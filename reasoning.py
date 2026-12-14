@@ -57,6 +57,8 @@ def register_reasoning_capability(
         return
     if mandatory:
         efforts = tuple(effort for effort in efforts if effort != "none")
+    if not efforts:
+        return
     _DYNAMIC_MODEL_CAPABILITIES[(provider, model)] = {
         "parameter": "reasoning.effort",
         "mode": "manual_or_auto",
@@ -157,6 +159,8 @@ def resolve_reasoning_effort(
         return None
 
     allowed = capabilities["efforts"]
+    if not allowed:
+        return None
     if isinstance(preference, str) and preference in allowed:
         return preference
 
