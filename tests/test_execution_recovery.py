@@ -4,6 +4,7 @@ from execution_recovery import (
     is_potentially_mutating_tool,
     recovery_system_instruction,
     recovery_write_boundary,
+    recovery_matches_latest_turn,
 )
 
 
@@ -17,6 +18,25 @@ class ExecutionRecoveryTests(unittest.TestCase):
         self.assertTrue(is_potentially_mutating_tool("mcp_mark_google_task_completed"))
         self.assertFalse(is_potentially_mutating_tool("mcp_search_calendar_events"))
         self.assertFalse(is_potentially_mutating_tool("mcp_get_gmail_message"))
+
+    def test_recovery_requires_latest_user_turn_to_match_failed_run(self):
+        candidate = {
+            "run": {"origin_message_id": 42},
+            "originating_message": {"id": 10, "content": "Original request"},
+        }
+        self.assertTrue(
+            recovery_matches_latest_turn(
+                candidate,
+                {"id": 42, "content": "Complete it"},
+            )
+        )
+        self.assertFalse(
+            recovery_matches_latest_turn(
+                candidate,
+                {"id": 43, "content": "A new unrelated request"},
+            )
+        )
+        self.assertFalse(recovery_matches_latest_turn(candidate, None))
 
     def test_completed_and_uncertain_writes_are_separated(self):
         events = [
