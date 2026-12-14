@@ -945,6 +945,9 @@ modelSelector.addEventListener("change", () => {
 });
 
 async function refreshProviderStatus() {
+  void loadModelReasoningPreferences().catch(error => {
+    reasoningStatus.textContent = error.message;
+  });
   try {
     const response = await fetch("/api/providers");
     if (!response.ok) throw new Error("Status unavailable");
