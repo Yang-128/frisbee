@@ -739,6 +739,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             "images-mutated",
             "document-mutated",
             "newer-unassociated-user-message",
+            "newer-other-project-user-message",
         )
         for scenario in scenarios:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
@@ -789,7 +790,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                                 "UPDATE messages SET document = ? WHERE id = ?",
                                 ('{"path":"mutated.txt","content":"MUTATED_DOCUMENT_SENTINEL"}', selected["id"]),
                             )
-                    else:
+                    elif scenario == "newer-unassociated-user-message":
                         storage.save_message(
                             conversation_id,
                             "user",
@@ -799,6 +800,22 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                                 "path": "b.txt", "content": "B_DOCUMENT_SENTINEL",
                             },
                         )
+                    else:
+                        # Simulate a row from another recognized/future scope.
+                        # The global latest-user identity check must not fall
+                        # back to an older Frisbee-associated target.
+                        with storage.connect() as db:
+                            db.execute(
+                                """INSERT INTO messages
+                                   (conversation_id, role, content, images,
+                                    document, project_key, created_at)
+                                   VALUES (?, 'user', ?, '[]', 'null',
+                                           'another-project', '2026-12-14T00:00:00Z')""",
+                                (
+                                    conversation_id,
+                                    "Concurrent other-project user sentinel",
+                                ),
+                            )
 
                     request = chat.ChatRequest(
                         conversation_id=conversation_id,
@@ -860,15 +877,22 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                         )
                     else:
                         newer = current_messages[-1]
-                        self.assertEqual(
-                            newer["content"],
-                            "Concurrent unassociated user sentinel",
+                        expected_content = (
+                            "Concurrent other-project user sentinel"
+                            if scenario == "newer-other-project-user-message"
+                            else "Concurrent unassociated user sentinel"
                         )
-                        self.assertEqual(newer["images"], ["B_IMAGE_SENTINEL"])
-                        self.assertEqual(
-                            newer["document"]["content"], "B_DOCUMENT_SENTINEL",
-                        )
-                        self.assertIsNone(newer["project_key"])
+                        self.assertEqual(newer["content"], expected_content)
+                        if scenario == "newer-other-project-user-message":
+                            self.assertEqual(newer["project_key"], "another-project")
+                            self.assertEqual(newer["images"], [])
+                            self.assertIsNone(newer["document"])
+                        else:
+                            self.assertEqual(newer["images"], ["B_IMAGE_SENTINEL"])
+                            self.assertEqual(
+                                newer["document"]["content"], "B_DOCUMENT_SENTINEL",
+                            )
+                            self.assertIsNone(newer["project_key"])
 
 
 
