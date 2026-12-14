@@ -57,7 +57,10 @@ from execution_recovery import (
     recovery_system_instruction,
     recovery_write_boundary,
 )
-from reasoning import reasoning_request_kwargs
+from reasoning import (
+    reasoning_request_kwargs,
+    intent_assessment_reasoning_effort,
+)
 from school_timetable import weekly_school_actions
 from calendar_approval import create_pending_calendar_actions
 from task_approval import only_list_task_title, prepare_google_task_proposal, prepare_only_list_create
@@ -750,9 +753,12 @@ def chat(request: ChatRequest):
         has_images=bool(images),
         has_document=document is not None,
     )
-    # Intent classification is a bounded internal task. Keep it low-effort
-    # regardless of the user's manual generation preference.
-    assessment_reasoning_effort = "low" if reasoning_kwargs else None
+    # Intent classification is a bounded internal task. Use the lowest
+    # verified level for this provider/model, independent of the user's
+    # manual generation preference.
+    assessment_reasoning_effort = intent_assessment_reasoning_effort(
+        request.provider, selected_model
+    )
     run_id = str(uuid.uuid4())
     if workflow_run and not activate_workflow_run(
         request.workflow_run_id,
