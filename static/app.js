@@ -2084,6 +2084,7 @@ function updateExecutionProgress(node, event) {
     approval_needed: event.detail || "Waiting for your approval",
     approval_resolved: event.detail || "Approval decision recorded",
     run_completed: "Completed",
+    response_ready: event.detail || "Response ready; task completion is unconfirmed",
     run_failed: event.detail || "The request failed"
   };
   node.textContent = labels[event.kind] || "Working…";
@@ -2107,7 +2108,7 @@ async function pollExecutionProgress(runId, node, shouldStop, initialSeq = 0) {
           updateExecutionProgress(node, event);
         }
         const state = data.run?.status;
-        if (["completed", "failed", "interrupted"].includes(state)) {
+        if (["completed", "response_ready", "failed", "interrupted"].includes(state)) {
           return { status: state, lastSeq };
         }
       }
