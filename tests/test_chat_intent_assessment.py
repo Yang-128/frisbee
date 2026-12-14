@@ -507,7 +507,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
 
                     response = chat.chat(request)
                     stream_chunks = self._consume_stream(response)
-            self.assertFalse(any('[Error:' in chunk for chunk in stream_chunks), ''.join(stream_chunks))
+                    self.assertFalse(any('[Error:' in chunk for chunk in stream_chunks), ''.join(stream_chunks))
 
                 provider_messages = captured["arguments"]["messages"]
                 rendered = str(provider_messages)
