@@ -24,8 +24,6 @@ _DYNAMIC_MODEL_CAPABILITIES = {}
 MODEL_REASONING_CAPABILITIES = {
     ("meta", "muse-ember-1.1"): REASONING_EFFORTS,
     ("meta", "muse-ember-1.0"): REASONING_EFFORTS,
-    ("meta", "muse-wonder-1.0"): REASONING_EFFORTS,
-    ("meta", "muse-spark-1.3"): REASONING_EFFORTS,
 }
 
 
