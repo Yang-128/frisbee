@@ -552,6 +552,32 @@ button {
 
 #provider-selector,
 #model-selector,
+#reasoning-effort-selector,
+.reasoning-effort-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0 8px 10px 0;
+}
+
+#reasoning-effort-selector {
+  min-height: 40px;
+  padding: 8px 10px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font: inherit;
+}
+
+#reasoning-effort-status {
+  color: var(--muted);
+  font-size: 11px;
+  margin: 0 8px 10px 0;
+}
+
 #model-search {
   background: var(--panel);
   color: var(--text);
@@ -566,7 +592,8 @@ button {
 }
 
 #provider-selector,
-#model-selector {
+#model-selector,
+#reasoning-effort-selector {
   cursor: pointer;
 }
 
