@@ -17,6 +17,8 @@ def stream_chat_completion(client, request_args, *, include_usage=False):
 
     started = perf_counter()
     stream = client.chat.completions.create(**args)
+    response = getattr(stream, "response", None)
+    response_headers = dict(getattr(response, "headers", {}) or {})
     text_parts = []
     calls_by_index = {}
     usage = None
@@ -109,6 +111,7 @@ def stream_chat_completion(client, request_args, *, include_usage=False):
     completion = SimpleNamespace(
         choices=[SimpleNamespace(message=message)],
         usage=usage,
+        headers=response_headers,
         elapsed_ms=round((perf_counter() - started) * 1000, 2),
         first_token_ms=first_token_ms,
     )
