@@ -1,6 +1,6 @@
 """Isolated local Frisbee Developer Coding Mode service.
 
-No consumer chat or general provider/model selection routes are mounted here.
+No consumer chat, general model picker, or extension assessment routes are mounted.
 This is the only FastAPI surface allowed to expose Hydrogen Free Tier selection.
 """
 from fastapi import FastAPI
