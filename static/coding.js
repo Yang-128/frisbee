@@ -28,7 +28,7 @@ function busy(value) {
   for (const id of ["external-sessions", "external-export", "external-import", "external-files", "external-focus", "external-profile", "external-scope", "external-manual", "external-provider", "external-response", "external-export-approved", "external-import-approved"]) byId(id).disabled = value;
   byId("stop").disabled = !value;
   byId("token").disabled = value;
-  for (const id of ["github-token", "github-connect", "github-disconnect", "use-github-source", "include-workplace-memory", "publish-approved", "publish-github", "pr-approved", "open-github-pr", "paid-approved", "paid-budget-usd"]) byId(id).disabled = value;
+  for (const id of ["github-token", "github-connect", "github-disconnect", "use-github-source", "include-workplace-memory", "publish-approved", "publish-github", "pr-approved", "open-github-pr"]) byId(id).disabled = value;
   byId("issue").disabled = value;
   byId("approved").disabled = value;
   for (const id of ["discover", "checkpoint", "model-1", "model-2", "model-3"]) byId(id).disabled = value;
@@ -64,8 +64,7 @@ function resetOnRejectedAuthorization(error) {
 function invalidateStartConsent({clearMemory = true} = {}) {
   pendingStartAuthorization = null;
   byId("approved").checked = false;
-  byId("paid-approved").checked = false;
-  if (clearMemory) byId("include-workplace-memory").checked = false;
+    if (clearMemory) byId("include-workplace-memory").checked = false;
 }
 function invalidatePullRequestConsent() {
   pendingPrAuthorization = null;
@@ -155,15 +154,26 @@ byId("discover").addEventListener("click", async () => {
     await refreshCheckpoints();
     const result = await api("/api/coding/catalog");
     invalidateStartConsent();
-    catalogModels = [...(result.models || []), ...(result.paid_models || [])];
+    catalogModels = [...(result.models || [])];
     for (const id of ["model-1", "model-2", "model-3"]) {
       const select = byId(id);
       select.replaceChildren(new Option(id === "model-1" ? "Default (Gemini Flash-Lite)" : "None", ""));
-      catalogModels.forEach((m, i) => select.add(new Option(m.provider + " / " + m.name + (m.paid ? " — PAID" : " — free-listed") + " (" + m.model + ")", String(i))));
+      catalogModels.forEach((m, i) => {
+        const q = m.quota || {};
+        const quota = m.developer_only
+          ? " · RPM " + (q.rpm ?? "unknown") + " / input TPM " +
+            (q.input_tpm ?? "unknown") + " / RPD " + (q.rpd ?? "unknown")
+          : "";
+        select.add(new Option(
+          m.provider + " / " + m.name +
+          (m.developer_only ? " — Free Tier · Developer only" + quota : " — free-listed") +
+          " (" + m.model + ")", String(i)
+        ));
+      });
     }
     byId("models").hidden = false;
     byId("approved").checked = false;
-    byId("status").textContent = "Loaded " + (result.models || []).length + " free-listed and " + (result.paid_models || []).length + " explicitly paid coding models. " +
+    byId("status").textContent = "Loaded " + (result.models || []).length + " verified free-listed developer models. " +
       ((result.unavailable || []).length ? "Discovery unavailable: " + result.unavailable.join(", ") + "." : "");
   } catch (error) { byId("status").textContent = error.message; }
   finally { byId("discover").disabled = false; }
@@ -181,12 +191,6 @@ for (const id of ["model-1", "model-2", "model-3"]) byId(id).addEventListener("c
 });
 byId("use-github-source").addEventListener("change", () => invalidateStartConsent());
 byId("include-workplace-memory").addEventListener("change", () => invalidateStartConsent({clearMemory: false}));
-byId("paid-approved").addEventListener("change", () => {
-  pendingStartAuthorization = null;
-  byId("approved").checked = false;
-  byId("include-workplace-memory").checked = false;
-});
-byId("paid-budget-usd").addEventListener("change", () => invalidateStartConsent());
 async function refreshGitHubStatus() {
   try {
     const result = await api("/api/coding/github/status");
@@ -232,8 +236,7 @@ async function poll() {
     busy(false);
     const result = run.result || {};
     byId("approved").checked = false;
-    byId("paid-approved").checked = false;
-    byId("include-workplace-memory").checked = false;
+        byId("include-workplace-memory").checked = false;
     byId("status").textContent = result.message || ("Run ended: " + run.status + (result.reason ? " — " + result.reason : ""));
     if (result.checkpoint_id) {
       try { await refreshCheckpoints(result.checkpoint_id); } catch (_) { /* Saved checkpoint remains on disk. */ }
@@ -261,8 +264,7 @@ byId("start").addEventListener("click", async () => {
   const paidApproved = byId("paid-approved").checked;
   // Capture and consume every one-run consent before any validation/early exit.
   byId("approved").checked = false;
-  byId("paid-approved").checked = false;
-  byId("include-workplace-memory").checked = false;
+    byId("include-workplace-memory").checked = false;
   try {
     if (!Number.isInteger(issue) || issue < 1 || issue > 1000000 || !approved) {
       pendingStartAuthorization = null;
@@ -279,6 +281,8 @@ byId("start").addEventListener("click", async () => {
       if (!primary) throw new Error("Select an explicit first model before adding fallbacks.");
       models = [primary, ...models];
     }
+    const hydrogenSelected = models.some(m => m.model === "gemini-4-hydrogen");
+    if (hydrogenSelected && models.length !== 1) throw new Error("Gemini 4 Hydrogen Free Tier must run alone; remove all fallback models.");
     const keys = models.map(m => m.provider + "/" + m.model);
     if (new Set(keys).size !== keys.length) throw new Error("Choose distinct models.");
     const parameters = {
@@ -286,8 +290,6 @@ byId("start").addEventListener("click", async () => {
       checkpoint_id: byId("checkpoint").value || null,
       use_github_source: byId("use-github-source").checked,
       include_workplace_memory: includeWorkplaceMemory,
-      paid_approved: paidApproved,
-      paid_budget_usd: Number(byId("paid-budget-usd").value || 0)
     };
     pendingStartAuthorization = await prepareAuthorization(
       "/api/coding/start/authorize", parameters, pendingStartAuthorization,
@@ -308,8 +310,7 @@ byId("start").addEventListener("click", async () => {
     busy(false);
   } finally {
     byId("approved").checked = false;
-    byId("paid-approved").checked = false;
-    byId("include-workplace-memory").checked = false;
+        byId("include-workplace-memory").checked = false;
   }
 });
 byId("stop").addEventListener("click", async () => {
