@@ -215,16 +215,14 @@
             <summary><span class="step-label">OPTIONAL / ADVANCED</span><h2>Autonomous API development</h2><p class="muted-note">Experimental. External web development remains the recommended workflow. Review account billing before enabling an API run.</p></summary>
             <div class="advanced-content">
               <p>Default: Gemini 3.5 Flash-Lite.</p>
+              <p class="muted-note">Gemini 4 Hydrogen is restricted to this isolated developer Coding Mode. Free Tier data may be used to improve Google products and may be reviewed by humans. Do not submit personal, sensitive, confidential, or secret-bearing content. Only reviewed public, explicitly cleared source is eligible.</p>
               <button id="discover" type="button">Load API models and saved sessions</button>
               <div id="models" hidden><p>Fallback order:</p>
                 <label class="field">First model<select id="model-1"></select></label><label class="field">Fallback model<select id="model-2"></select></label><label class="field">Final fallback model<select id="model-3"></select></label>
-                <label class="check-line"><input type="checkbox" id="paid-approved"><span>I explicitly authorize paid Gemini 4 Hydrogen usage for this run.</span></label>
-                <label class="field">Maximum spend for this run (USD)<input id="paid-budget-usd" type="number" min="0.01" max="25" step="0.01" placeholder="Required when Hydrogen is selected"></label>
-                <p class="muted-note">Hydrogen is paid separately from free-listed models. Input is pre-counted before each request and the request is blocked if input plus maximum output cost would exceed this budget. Failed preflight blocks paid inference.</p>
               </div>
               <label class="check-line"><input type="checkbox" id="use-github-source" checked><span>Use an authenticated GitHub source snapshot when connected.</span></label>
               <label class="check-line"><input type="checkbox" id="include-workplace-memory"><span>Include relevant, explicitly project-associated workplace memory in this run.</span></label>
-              <label class="check-line"><input id="approved" type="checkbox"><span>I approve sending the selected issue and committed source to these providers, running isolated tests, and saving local checkpoints. Nothing is applied or pushed. I have checked provider billing.</span></label>
+              <label class="check-line"><input id="approved" type="checkbox"><span>I reviewed the issue and source and confirm they contain no sensitive, personal, confidential, or secret-bearing data. I approve this developer task being sent to the selected API; I understand Google may use Free Tier data to improve products and human reviewers may inspect it. Nothing is applied or published without separate approval.</span></label>
               <p>Only selected committed text is sent. Local edits, credentials, and runtime files are excluded. Check source for secrets before starting.</p>
               <div class="advanced-actions"><button id="start" type="button">Fix or resume issue</button><button id="stop" type="button" disabled>Stop</button></div>
               <p id="status" role="status">Ready. Start the dedicated local coding server and build the worker image first.</p>
