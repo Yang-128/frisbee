@@ -2,7 +2,11 @@ import os
 import re
 from datetime import date, datetime, timezone
 
-from reasoning import reasoning_capabilities
+from reasoning import (
+    ALL_REASONING_EFFORTS,
+    reasoning_capabilities,
+    register_reasoning_capability,
+)
 
 
 def model_display_name(model_id, official_name=None):
@@ -372,11 +376,23 @@ def openrouter_chat_models(catalog, *, free_only=False):
             and (not is_free or str(pricing.get("file", "0")) in zero_prices)
         )
 
+        reasoning_data = model.get("reasoning")
+        if isinstance(reasoning_data, dict) and "supported_efforts" in reasoning_data:
+            efforts = reasoning_data.get("supported_efforts")
+            register_reasoning_capability(
+                "openrouter",
+                model["id"],
+                ALL_REASONING_EFFORTS if efforts is None else efforts,
+                default_effort=reasoning_data.get("default_effort"),
+                mandatory=reasoning_data.get("mandatory") is True,
+            )
+
         models.append({
             "id": model["id"],
             "name": model_display_name(model["id"], model.get("name")),
             "context_length": model.get("context_length") or 0,
             "created": model.get("created") or 0,
+            "reasoning": reasoning_capabilities("openrouter", model["id"]),
             "capabilities": {
                 "text": True,
                 "image": supports_image,
