@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -364,6 +365,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
         cases = (
             ("at-start", "\0" + "X" * 250_001),
             ("in-middle", "prefix\0" + "X" * 250_001),
+            ("large-on-both-sides", "X" * 125_001 + "\0" + "Y" * 125_001),
             ("at-end", "X" * 250_000 + "\0"),
         )
         for label, content in cases:
@@ -505,10 +507,378 @@ class StorageProjectMemoryTests(unittest.TestCase):
                 self.assertEqual(retrieval["budget_exhausted"], has_additional_row)
 
 
+
+    def test_save_message_rejects_non_string_content(self):
+        invalid_values = (b"message bytes", bytearray(b"mutable bytes"), {"text": "value"})
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "writer-contract.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                for value in invalid_values:
+                    with self.subTest(value_type=type(value).__name__):
+                        with self.assertRaisesRegex(TypeError, "Message content must be a string"):
+                            storage.save_message(conversation_id, "user", value)
+                with storage.connect() as db:
+                    count = db.execute(
+                        "SELECT COUNT(*) FROM messages WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_sqlite_triggers_enforce_text_storage_class_for_insert_and_update(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "text-triggers.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", "existing text")
+                with storage.connect() as db:
+                    message_id = db.execute(
+                        "SELECT id FROM messages WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()["id"]
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        db.execute(
+                            """INSERT INTO messages
+                               (conversation_id, role, content, created_at, project_key)
+                               VALUES (?, 'user', ?, 'created', 'frisbee')""",
+                            (conversation_id, sqlite3.Binary(b"blob insert")),
+                        )
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        db.execute(
+                            "UPDATE messages SET content = ? WHERE id = ?",
+                            (sqlite3.Binary(b"blob update"), message_id),
+                        )
+                    stored = db.execute(
+                        "SELECT typeof(content) FROM messages WHERE id = ?",
+                        (message_id,),
+                    ).fetchone()[0]
+        self.assertEqual(stored, "text")
+
+    def test_blob_and_malformed_utf8_legacy_values_are_rejected_before_body_fetch(self):
+        cases = (
+            ("large-continuation-only-blob", b"\x80" * 300_000, "blob"),
+            ("large-ascii-looking-blob", b"A" * 300_001, "blob"),
+            ("valid-utf8-blob", "valid UTF-8 ✓".encode("utf-8"), "blob"),
+            ("invalid-continuation-text", b"\x80", "text"),
+            ("malformed-leading-byte-text", b"\xF5", "text"),
+            ("malformed-continuation-text", b"\xE2\x28\xA1", "text"),
+            ("truncated-multibyte-text", b"\xE2\x82", "text"),
+            ("overlong-sequence-text", b"\xC0\xAF", "text"),
+        )
+        for label, raw_content, expected_storage_class in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                database = Path(directory) / "legacy-content.sqlite3"
+                with patch.object(storage, "DB_PATH", database):
+                    storage.init_db()
+                    conversation_id = storage.create_conversation()
+                    with storage.connect() as db:
+                        if expected_storage_class == "blob":
+                            # Model a historical row written before the storage
+                            # contract triggers existed.
+                            db.execute(
+                                "DROP TRIGGER IF EXISTS messages_content_text_insert"
+                            )
+                            expression = "?"
+                            bound_content = sqlite3.Binary(raw_content)
+                        else:
+                            # SQLite can store invalid UTF-8 bytes with TEXT
+                            # storage class through an explicit CAST.
+                            expression = "CAST(? AS TEXT)"
+                            bound_content = sqlite3.Binary(raw_content)
+                        db.execute(
+                            f"""INSERT INTO messages
+                                (conversation_id, role, content, created_at, project_key)
+                                VALUES (?, 'user', {expression}, 'created', 'frisbee')""",
+                            (conversation_id, bound_content),
+                        )
+
+                    # Reinstall the writer triggers after inserting a legacy row.
+                    storage.init_db()
+                    with storage.connect() as db:
+                        storage_class = db.execute(
+                            "SELECT typeof(content) FROM messages WHERE conversation_id = ?",
+                            (conversation_id,),
+                        ).fetchone()[0]
+                    self.assertEqual(storage_class, expected_storage_class)
+
+                    statements = []
+                    calls = []
+                    chunk_lengths = []
+                    original_connect = storage.connect
+                    with patch.object(
+                        storage,
+                        "connect",
+                        side_effect=lambda: _TrackingConnection(
+                            original_connect(), statements, calls, chunk_lengths
+                        ),
+                    ):
+                        retrieval = storage.list_project_memory_messages(
+                            "frisbee", with_metadata=True,
+                        )
+
+                complete_body_queries = [
+                    sql for sql in statements
+                    if sql.startswith(
+                        "SELECT conversation_id, role, content, created_at FROM messages"
+                    )
+                ]
+                chunk_queries = [
+                    (sql, params) for sql, params in calls
+                    if sql.startswith("SELECT substr(CAST(content AS BLOB)")
+                ]
+                self.assertEqual(complete_body_queries, [])
+                if expected_storage_class == "blob":
+                    self.assertEqual(chunk_queries, [])
+                    self.assertEqual(chunk_lengths, [])
+                else:
+                    self.assertGreater(len(chunk_queries), 0)
+                    self.assertTrue(all(0 < size <= 8192 for size in chunk_lengths))
+                self.assertEqual(retrieval["messages"], [])
+                self.assertEqual(retrieval["messages_scanned"], 1)
+                self.assertEqual(retrieval["content_chars_processed"], 0)
+                self.assertTrue(retrieval["budget_exhausted"])
+
+    def test_utf8_decoder_handles_multibyte_codepoints_across_consecutive_chunks(self):
+        content = (
+            ("a" * 8191) + "¢"
+            + ("b" * 8190) + "€"
+            + ("c" * 8189) + "🙂"
+        )
+        self.assertEqual(len(content), 24_573)
+        self.assertEqual(len(content.encode("utf-8")), 24_579)
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "chunk-boundaries.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", content, project_key="frisbee")
+
+                statements = []
+                calls = []
+                chunk_lengths = []
+                original_connect = storage.connect
+                with patch.object(
+                    storage,
+                    "connect",
+                    side_effect=lambda: _TrackingConnection(
+                        original_connect(), statements, calls, chunk_lengths
+                    ),
+                ):
+                    retrieval = storage.list_project_memory_messages(
+                        "frisbee", with_metadata=True,
+                    )
+
+        chunk_calls = [
+            params for sql, params in calls
+            if sql.startswith("SELECT substr(CAST(content AS BLOB)")
+        ]
+        complete_body_queries = [
+            sql for sql in statements
+            if sql.startswith(
+                "SELECT conversation_id, role, content, created_at FROM messages"
+            )
+        ]
+        self.assertEqual([params[0] for params in chunk_calls], [1, 8193, 16385, 24577])
+        self.assertEqual([params[1] for params in chunk_calls], [8192, 8192, 8192, 8192])
+        self.assertEqual(chunk_lengths, [8192, 8192, 8192, 3])
+        self.assertEqual(len(complete_body_queries), 1)
+        self.assertIn("AND typeof(content) = 'text'", complete_body_queries[0])
+        self.assertEqual(retrieval["messages"][0]["content"], content)
+        self.assertEqual(retrieval["messages_scanned"], 1)
+        self.assertEqual(retrieval["content_chars_processed"], len(content))
+        self.assertFalse(retrieval["budget_exhausted"])
+
+    def test_aggregate_budget_accepts_249999_plus_one_and_rejects_two(self):
+        cases = (
+            ("one-character-fills-budget", "X", 2, 3, 250_000, 2),
+            ("two-characters-exceed-budget", "YZ", 1, 2, 249_999, 1),
+        )
+        for label, second_content, expected_messages, expected_scanned, expected_chars, expected_body_queries in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                database = Path(directory) / "aggregate-exact.sqlite3"
+                with patch.object(storage, "DB_PATH", database):
+                    storage.init_db()
+                    conversation_id = storage.create_conversation()
+                    with storage.connect() as db:
+                        db.executemany(
+                            """INSERT INTO messages
+                               (conversation_id, role, content, created_at, project_key)
+                               VALUES (?, 'user', ?, ?, 'frisbee')""",
+                            [
+                                (conversation_id, "A" * 249_999, "2026-12-14T00:00:01Z"),
+                                (conversation_id, second_content, "2026-12-14T00:00:02Z"),
+                            ] + (
+                                [(conversation_id, "Q", "2026-12-14T00:00:03Z")]
+                                if second_content == "X" else []
+                            ),
+                        )
+
+                    statements = []
+                    calls = []
+                    chunk_lengths = []
+                    original_connect = storage.connect
+                    with patch.object(
+                        storage,
+                        "connect",
+                        side_effect=lambda: _TrackingConnection(
+                            original_connect(), statements, calls, chunk_lengths
+                        ),
+                    ):
+                        retrieval = storage.list_project_memory_messages(
+                            "frisbee", with_metadata=True,
+                        )
+
+                complete_body_queries = [
+                    sql for sql in statements
+                    if sql.startswith(
+                        "SELECT conversation_id, role, content, created_at FROM messages"
+                    )
+                ]
+                self.assertEqual(len(retrieval["messages"]), expected_messages)
+                self.assertEqual(retrieval["messages_scanned"], expected_scanned)
+                self.assertEqual(retrieval["content_chars_processed"], expected_chars)
+                self.assertTrue(retrieval["budget_exhausted"])
+                self.assertEqual(len(complete_body_queries), expected_body_queries)
+
+    def test_empty_messages_and_multibyte_character_budget_accounting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "empty-and-multibyte.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                with storage.connect() as db:
+                    db.executemany(
+                        """INSERT INTO messages
+                           (conversation_id, role, content, created_at, project_key)
+                           VALUES (?, 'user', ?, ?, 'frisbee')""",
+                        [
+                            (conversation_id, "", "2026-12-14T00:00:01Z"),
+                            (conversation_id, "🙂", "2026-12-14T00:00:02Z"),
+                            (conversation_id, "🙂🙂", "2026-12-14T00:00:03Z"),
+                        ],
+                    )
+
+                statements = []
+                calls = []
+                chunk_lengths = []
+                original_connect = storage.connect
+                with (
+                    patch.object(storage, "PROJECT_MEMORY_MAX_CONTENT_CHARS", 1),
+                    patch.object(
+                        storage,
+                        "connect",
+                        side_effect=lambda: _TrackingConnection(
+                            original_connect(), statements, calls, chunk_lengths
+                        ),
+                    ),
+                ):
+                    retrieval = storage.list_project_memory_messages(
+                        "frisbee", with_metadata=True,
+                    )
+
+        complete_body_queries = [
+            sql for sql in statements
+            if sql.startswith(
+                "SELECT conversation_id, role, content, created_at FROM messages"
+            )
+        ]
+        chunk_calls = [
+            params for sql, params in calls
+            if sql.startswith("SELECT substr(CAST(content AS BLOB)")
+        ]
+        self.assertEqual([item["content"] for item in retrieval["messages"]], ["", "🙂"])
+        self.assertEqual(retrieval["messages_scanned"], 3)
+        self.assertEqual(retrieval["content_chars_processed"], 1)
+        self.assertTrue(retrieval["budget_exhausted"])
+        self.assertEqual(len(complete_body_queries), 2)
+        # The first emoji is four bytes but one Python code point. The final
+        # two-emoji candidate is rejected by the byte lower bound at 0 remaining.
+        self.assertEqual(len(chunk_calls), 1)
+
+    def test_utf16_database_encoding_fails_closed_before_body_fetch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "utf16.sqlite3"
+            connection = sqlite3.connect(database)
+            connection.execute("PRAGMA encoding = 'UTF-16le'")
+            connection.close()
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", "ordinary text", project_key="frisbee")
+                statements = []
+                calls = []
+                original_connect = storage.connect
+                with patch.object(
+                    storage,
+                    "connect",
+                    side_effect=lambda: _TrackingConnection(original_connect(), statements, calls),
+                ):
+                    retrieval = storage.list_project_memory_messages(
+                        "frisbee", with_metadata=True,
+                    )
+        self.assertEqual(retrieval["messages"], [])
+        self.assertEqual(retrieval["messages_scanned"], 0)
+        self.assertEqual(retrieval["content_chars_processed"], 0)
+        self.assertTrue(retrieval["budget_exhausted"])
+        self.assertFalse(any(
+            sql.startswith("SELECT conversation_id, role, content, created_at FROM messages")
+            for sql in statements
+        ))
+
+class _TrackingCursor:
+    def __init__(self, cursor, record, chunk_lengths):
+        self.cursor = cursor
+        self.record = record
+        self.chunk_lengths = chunk_lengths
+        self.is_chunk_query = False
+
+    def execute(self, sql, parameters=()):
+        self.record(sql, parameters)
+        self.is_chunk_query = "SELECT substr(CAST(content AS BLOB)" in " ".join(sql.split())
+        self.cursor.execute(sql, parameters)
+        return self
+
+    def executemany(self, sql, parameters):
+        self.record(sql, ())
+        self.is_chunk_query = False
+        self.cursor.executemany(sql, parameters)
+        return self
+
+    def fetchone(self):
+        row = self.cursor.fetchone()
+        if self.is_chunk_query and row is not None:
+            chunk = row["chunk"]
+            if isinstance(chunk, bytes):
+                self.chunk_lengths.append(len(chunk))
+        return row
+
+    def fetchall(self):
+        return self.cursor.fetchall()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self.cursor)
+
+    def __getattr__(self, name):
+        return getattr(self.cursor, name)
+
+
 class _TrackingConnection:
-    def __init__(self, connection, statements):
+    def __init__(self, connection, statements, calls=None, chunk_lengths=None):
         self.connection = connection
         self.statements = statements
+        self.calls = calls if calls is not None else []
+        self.chunk_lengths = chunk_lengths if chunk_lengths is not None else []
+
+    def _record(self, sql, parameters=()):
+        normalized = " ".join(sql.split())
+        self.statements.append(normalized)
+        self.calls.append((normalized, tuple(parameters)))
 
     def __enter__(self):
         self.connection.__enter__()
@@ -518,8 +888,22 @@ class _TrackingConnection:
         return self.connection.__exit__(*args)
 
     def execute(self, sql, parameters=()):
-        self.statements.append(" ".join(sql.split()))
-        return self.connection.execute(sql, parameters)
+        self._record(sql, parameters)
+        cursor = self.connection.execute(sql, parameters)
+        wrapper = _TrackingCursor(cursor, self._record, self.chunk_lengths)
+        wrapper.is_chunk_query = "SELECT substr(CAST(content AS BLOB)" in " ".join(sql.split())
+        return wrapper
+
+    def executemany(self, sql, parameters):
+        self._record(sql, ())
+        return self.connection.executemany(sql, parameters)
+
+    def cursor(self, *args, **kwargs):
+        return _TrackingCursor(
+            self.connection.cursor(*args, **kwargs),
+            self._record,
+            self.chunk_lengths,
+        )
 
     def __getattr__(self, name):
         return getattr(self.connection, name)
