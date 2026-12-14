@@ -18,7 +18,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.preferences_patcher = patch.object(
             chat,
             "load_preferences",
-            return_value={"preferences": {"response_verbosity": "normal"}},
+            return_value={"preferences": {"response_verbosity": "balanced"}},
         )
         self.preferences_patcher.start()
         self.addCleanup(self.preferences_patcher.stop)
