@@ -6,6 +6,8 @@ from tool_loading import (
     select_initial_apps,
     expand_apps,
     tool_name,
+    should_skip_tool_registry,
+    is_contextual_continuation,
 )
 
 
@@ -51,6 +53,33 @@ class ToolLoadingTests(unittest.TestCase):
         )
         self.assertEqual(tools, [])
         self.assertEqual(mode, "general")
+
+    def test_greetings_skip_registry_and_tool_loading(self):
+        for message in ("Hi", "Hello!", "Good morning"):
+            with self.subTest(message=message):
+                self.assertTrue(should_skip_tool_registry(message))
+                self.assertEqual(
+                    select_initial_tools(message, self.registry),
+                    ([], "general"),
+                )
+
+    def test_clear_general_knowledge_question_skips_registry(self):
+        message = "What is a prime number?"
+        self.assertTrue(should_skip_tool_registry(message))
+        self.assertEqual(
+            select_initial_tools(message, self.registry),
+            ([], "general"),
+        )
+
+    def test_personal_or_current_data_question_does_not_skip_registry(self):
+        for message in ("What is my schedule today?", "What are the latest AI updates?"):
+            with self.subTest(message=message):
+                self.assertFalse(should_skip_tool_registry(message))
+
+    def test_continuation_is_recognized_for_contextual_recovery(self):
+        self.assertTrue(is_contextual_continuation("Complete it"))
+        self.assertTrue(is_contextual_continuation("Go ahead."))
+        self.assertFalse(is_contextual_continuation("What is a prime number?"))
 
     def test_initial_selection_returns_app_ids(self):
         apps, mode = select_initial_apps(
