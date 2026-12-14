@@ -506,7 +506,8 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                         stack.enter_context(context)
 
                     response = chat.chat(request)
-                    self._consume_stream(response)
+                    stream_chunks = self._consume_stream(response)
+            self.assertFalse(any('[Error:' in chunk for chunk in stream_chunks), ''.join(stream_chunks))
 
                 provider_messages = captured["arguments"]["messages"]
                 rendered = str(provider_messages)
@@ -608,7 +609,8 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             for context in patches:
                 stack.enter_context(context)
             response = chat.chat(request)
-            self._consume_stream(response)
+            stream_chunks = self._consume_stream(response)
+            self.assertFalse(any('[Error:' in chunk for chunk in stream_chunks), ''.join(stream_chunks))
 
         provider_messages = captured["arguments"]["messages"]
         rendered = str(provider_messages)
@@ -657,7 +659,8 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             for context in patches:
                 stack.enter_context(context)
             response = chat.chat(request)
-            self._consume_stream(response)
+            stream_chunks = self._consume_stream(response)
+            self.assertFalse(any('[Error:' in chunk for chunk in stream_chunks), ''.join(stream_chunks))
 
         rendered = str(captured["arguments"]["messages"])
         self.assertIn("Edited without attachments", rendered)
