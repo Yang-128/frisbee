@@ -5,6 +5,7 @@ from reasoning import (
     reasoning_capabilities,
     reasoning_request_kwargs,
     resolve_reasoning_effort,
+    intent_assessment_reasoning_effort,
 )
 
 
@@ -89,6 +90,35 @@ class ReasoningTests(unittest.TestCase):
                 "muse-ember-1.1",
                 "none",
                 "Hi",
+            ),
+            "minimal",
+        )
+
+    def test_intent_assessment_uses_lowest_advertised_level(self):
+        self.assertEqual(
+            intent_assessment_reasoning_effort("meta", "muse-ember-1.1"),
+            "low",
+        )
+        from reasoning import register_reasoning_capability
+        register_reasoning_capability(
+            "openrouter",
+            "provider/low-only",
+            ["low", "high"],
+        )
+        self.assertEqual(
+            intent_assessment_reasoning_effort(
+                "openrouter", "provider/low-only"
+            ),
+            "low",
+        )
+        register_reasoning_capability(
+            "openrouter",
+            "provider/minimal-only",
+            ["minimal", "high"],
+        )
+        self.assertEqual(
+            intent_assessment_reasoning_effort(
+                "openrouter", "provider/minimal-only"
             ),
             "minimal",
         )
