@@ -302,14 +302,22 @@ def init_db():
             }
             if candidates:
                 for row in db.execute(
-                    """SELECT m.conversation_id, m.content FROM messages AS m
+                    """SELECT m.conversation_id,
+                              substr(CAST(m.content AS BLOB), 1, 512) AS content_prefix
+                       FROM messages AS m
                        JOIN conversations AS c ON c.id = m.conversation_id
-                       WHERE m.role = 'user' AND length(c.title) = 45 ORDER BY m.id"""
+                       WHERE m.role = 'user' AND typeof(m.content) = 'text'
+                         AND length(c.title) = 45 ORDER BY m.id"""
                 ):
                     cid = row["conversation_id"]
                     if cid not in candidates:
                         continue
-                    title = " ".join(row["content"].split())
+                    content_prefix = _decode_project_memory_title_prefix(
+                        row["content_prefix"]
+                    )
+                    if content_prefix is None:
+                        continue
+                    title = " ".join(content_prefix.split())
                     if not title or title == "New conversation":
                         continue
                     old_title = candidates.pop(cid)
@@ -322,12 +330,19 @@ def init_db():
         if db.execute("PRAGMA user_version").fetchone()[0] < 2:
             for row in db.execute(
                 """SELECT c.id, c.title,
-                          (SELECT m.content FROM messages AS m
+                          (SELECT substr(CAST(m.content AS BLOB), 1, 512)
+                           FROM messages AS m
                            WHERE m.conversation_id = c.id AND m.role = 'user'
-                           ORDER BY m.id LIMIT 1) AS opening
+                             AND typeof(m.content) = 'text'
+                           ORDER BY m.id LIMIT 1) AS opening_prefix
                    FROM conversations AS c"""
             ):
-                opening = " ".join((row["opening"] or "").split())
+                opening_prefix = _decode_project_memory_title_prefix(
+                    row["opening_prefix"] or b""
+                )
+                if opening_prefix is None:
+                    continue
+                opening = " ".join(opening_prefix.split())
                 current = " ".join((row["title"] or "").split())
                 if not opening or current not in {
                     "New conversation", opening, opening[:45]
@@ -1734,3 +1749,18 @@ def _count_project_memory_utf8_codepoints(
     if counted > character_budget:
         return None
     return counted if byte_offset - 1 == byte_length else None
+
+def _decode_project_memory_title_prefix(value):
+    """Decode only a bounded UTF-8 prefix during legacy title migrations."""
+    if not isinstance(value, bytes):
+        return None
+    try:
+        # The query intentionally limits this BLOB prefix to 512 bytes.
+        # final=False permits a valid multibyte sequence to continue beyond
+        # the prefix without misclassifying that intentional truncation.
+        return codecs.getincrementaldecoder("utf-8")("strict").decode(
+            value, final=False,
+        )
+    except UnicodeDecodeError:
+        return None
+
