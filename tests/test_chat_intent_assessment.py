@@ -15,6 +15,13 @@ from workplace_memory import search_project_memory
 
 class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
     def setUp(self):
+        self.preferences_patcher = patch.object(
+            chat,
+            "load_preferences",
+            return_value={"preferences": {"response_verbosity": "normal"}},
+        )
+        self.preferences_patcher.start()
+        self.addCleanup(self.preferences_patcher.stop)
         self.conversation = {"id": "conversation-1", "messages": []}
         self.request = chat.ChatRequest(
             conversation_id="conversation-1",

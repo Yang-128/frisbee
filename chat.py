@@ -647,6 +647,7 @@ def chat(request: ChatRequest):
         conversation = get_project_conversation(
             request.conversation_id,
             project_key_for_turn,
+            include_documents=request.retry_without_saving,
         )
     else:
         conversation = get_conversation(request.conversation_id)
