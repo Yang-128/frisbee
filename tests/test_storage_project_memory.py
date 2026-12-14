@@ -815,16 +815,68 @@ class StorageProjectMemoryTests(unittest.TestCase):
         # two-emoji candidate is rejected by the byte lower bound at 0 remaining.
         self.assertEqual(len(chunk_calls), 1)
 
+    def test_valid_text_with_multiple_embedded_nuls_is_counted_and_admitted(self):
+        content = "\0first\0middle\0last\0"
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "multiple-nul.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", content, project_key="frisbee",
+                )
+                with storage.connect() as db:
+                    message_id = db.execute(
+                        "SELECT id FROM messages WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()["id"]
+
+                statements = []
+                calls = []
+                original_connect = storage.connect
+                with patch.object(
+                    storage,
+                    "connect",
+                    side_effect=lambda: _TrackingConnection(
+                        original_connect(), statements, calls
+                    ),
+                ):
+                    retrieval = storage.list_project_memory_messages(
+                        "frisbee", with_metadata=True,
+                    )
+
+        body_calls = [
+            (sql, params) for sql, params in calls
+            if sql.startswith(
+                "SELECT conversation_id, role, content, created_at FROM messages"
+            )
+        ]
+        self.assertEqual(len(body_calls), 1)
+        self.assertEqual(body_calls[0][1], (message_id, "frisbee"))
+        self.assertEqual(retrieval["messages"][0]["content"], content)
+        self.assertEqual(retrieval["messages_scanned"], 1)
+        self.assertEqual(retrieval["content_chars_processed"], len(content))
+        self.assertFalse(retrieval["budget_exhausted"])
+
     def test_utf16_database_encoding_fails_closed_before_body_fetch(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "utf16.sqlite3"
             connection = sqlite3.connect(database)
             connection.execute("PRAGMA encoding = 'UTF-16le'")
+            # SQLite finalizes the new database's text encoding when the first
+            # schema object is created; an empty database does not persist it.
+            connection.execute("CREATE TABLE encoding_seed (value TEXT)")
+            connection.commit()
             connection.close()
             with patch.object(storage, "DB_PATH", database):
                 storage.init_db()
                 conversation_id = storage.create_conversation()
                 storage.save_message(conversation_id, "user", "ordinary text", project_key="frisbee")
+                with storage.connect() as db:
+                    self.assertEqual(
+                        db.execute("PRAGMA encoding").fetchone()[0],
+                        "UTF-16le",
+                    )
                 statements = []
                 calls = []
                 original_connect = storage.connect
