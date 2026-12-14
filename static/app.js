@@ -2218,6 +2218,9 @@ async function sendMessage(text) {
 
   const responseMessage = addMessage("Thinking...", "agent");
   responseMessage.classList.add("loading");
+  const streamingTextNode = document.createElement("div");
+  streamingTextNode.className = "streaming-response-text";
+  responseMessage.appendChild(streamingTextNode);
   const progressNode = document.createElement("div");
   progressNode.className = "execution-progress";
   progressNode.setAttribute("role", "status");
@@ -2268,19 +2271,21 @@ async function sendMessage(text) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let responseRaw = "";
+    const followReply =
+      conversationPage.scrollHeight -
+      conversationPage.clientHeight -
+      conversationPage.scrollTop <= 8;
 
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       responseRaw += decoder.decode(value, { stream: true });
+      streamingTextNode.textContent = responseRaw;
+      if (followReply) scrollToBottom();
     }
 
     responseRaw += decoder.decode();
-
-    const followReply =
-      conversationPage.scrollHeight -
-      conversationPage.clientHeight -
-      conversationPage.scrollTop <= 8;
+    streamingTextNode.textContent = responseRaw;
 
     renderMessageContent(responseMessage, responseRaw);
     responseMessage.classList.remove("loading");
