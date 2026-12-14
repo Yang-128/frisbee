@@ -673,6 +673,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1612 | function | `get_execution` |
 | 1636 | function | `get_latest_execution` |
 | 1647 | function | `_count_project_memory_utf8_codepoints` |
+
 ### `task_approval.py`
 
 | Line | Kind | Symbol |
@@ -811,6 +812,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 629 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_without_attachments_drops_persisted_attachments` |
 | 673 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_concurrent_newer_project_message_before_provider_call` |
 | 734 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_deleted_or_mutated_targets_and_cross_scope_newer_messages` |
+
 ### `tests/test_coding_agent.py`
 
 | Line | Kind | Symbol |
@@ -1218,6 +1220,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 516 | function | `_TrackingConnection.__exit__` |
 | 519 | function | `_TrackingConnection.execute` |
 | 523 | function | `_TrackingConnection.__getattr__` |
+
 ### `tests/test_terminal_runner.py`
 
 | Line | Kind | Symbol |
