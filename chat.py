@@ -759,6 +759,17 @@ def chat(request: ChatRequest):
     assessment_reasoning_effort = intent_assessment_reasoning_effort(
         request.provider, selected_model
     )
+    assessment_reasoning_kwargs = (
+        reasoning_request_kwargs(
+            request.provider,
+            selected_model,
+            assessment_reasoning_effort,
+            message,
+            has_images=bool(images),
+            has_document=document is not None,
+        )
+        if assessment_reasoning_effort else {}
+    )
     run_id = str(uuid.uuid4())
     if workflow_run and not activate_workflow_run(
         request.workflow_run_id,
@@ -793,7 +804,7 @@ def chat(request: ChatRequest):
                     selected_model,
                     document=document,
                     has_images=bool(images),
-                    reasoning_effort=assessment_reasoning_effort,
+                    reasoning_kwargs=assessment_reasoning_kwargs,
                 )
         except Exception as error:
             # Assessment is advisory. Preserve the ordinary chat path on any
