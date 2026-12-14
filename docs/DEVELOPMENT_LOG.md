@@ -1,3 +1,11 @@
+## 2026-12-13 — Introduce Frisbee product identity and philosophy
+
+- Repositioned the README around Frisbee as a free, open-source personal AI workspace: connect supported AI providers with user-owned API keys, discover free models and free-tier options where available, and shape an assistant around personal needs.
+- Added the product philosophy behind the name: an era in which more people can reach powerful resources; the wide, open blue sky and frisbee metaphor for possibility and self-invented ways of creating; and the principle that AI is a tool while human creativity, imagination, and judgment remain central.
+- Distinguished the application's free/open-source status from third-party API pricing, quotas, account requirements, and terms. Preserved the boundary between current capabilities and longer-term product goals to avoid overstating automatic cross-provider orchestration or extensibility.
+- Retained the practical setup, provider, tools, memory, file/image, testing, developer-documentation, and contribution guidance while updating product naming and positioning.
+- Documentation-only change. No application code or generated indexes changed. Runtime tests and local macOS/browser acceptance were not run for this README and product-positioning update. README commit: `4be022d54675b914ffe611f1ea642e95d4940f75`.
+
 ## 2026-12-12 — Complete README feature and navigation review
 
 - Moved the orphaned Calculations description into the main feature inventory and the Files/tools documentation, then removed the detached paragraph after the Contributing section so Contributing is again the actual final README section.
