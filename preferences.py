@@ -14,7 +14,7 @@ DEFAULT_PREFERENCES = {
 }
 RESPONSE_VERBOSITIES = {"concise", "balanced", "detailed"}
 REASONING_PREFERENCE_VALUES = {
-    "auto", "minimal", "low", "medium", "high", "xhigh", "max",
+    "auto", "none", "minimal", "low", "medium", "high", "xhigh", "max",
 }
 MODEL_PREFERENCE_KEY = re.compile(r"^[a-z0-9_-]{1,40}:.{1,256}$", re.I)
 
