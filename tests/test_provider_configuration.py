@@ -362,7 +362,7 @@ class ProviderConfigurationTests(unittest.TestCase):
         exported = export_app_configuration_endpoint()
 
         self.assertEqual(exported["format"], "my-ai-agent-configuration")
-        self.assertEqual(exported["version"], 3)
+        self.assertEqual(exported["version"], 4)
         self.assertEqual(
             exported["sections"]["providers"], self.payload()
         )
