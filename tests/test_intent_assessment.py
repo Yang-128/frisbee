@@ -279,6 +279,45 @@ class ModelAssessmentTests(unittest.TestCase):
         self.assertNotIn("tools", call)
         self.assertNotIn("stream", call)
 
+    def test_openrouter_assessment_uses_nested_reasoning_effort_shape(self):
+        client = FakeClient(completion(
+            '{"decision":"proceed","confidence":"high"}'
+        ))
+        assess_intent_with_model(
+            "Please classify this request.", [],
+            client, "provider/reasoning-chat",
+            reasoning_kwargs={"reasoning": {"effort": "low"}},
+        )
+        self.assertEqual(
+            client.calls[0]["reasoning"],
+            {"effort": "low"},
+        )
+        self.assertNotIn("reasoning_effort", client.calls[0])
+
+    def test_meta_assessment_uses_top_level_reasoning_effort(self):
+        client = FakeClient(completion(
+            '{"decision":"proceed","confidence":"high"}'
+        ))
+        assess_intent_with_model(
+            "Please classify this request.", [],
+            client, "muse-ember-1.1",
+            reasoning_kwargs={"reasoning_effort": "low"},
+        )
+        self.assertEqual(client.calls[0]["reasoning_effort"], "low")
+        self.assertNotIn("reasoning", client.calls[0])
+
+    def test_invalid_reasoning_kwargs_are_not_forwarded(self):
+        client = FakeClient(completion(
+            '{"decision":"proceed","confidence":"high"}'
+        ))
+        assess_intent_with_model(
+            "Please classify this request.", [],
+            client, "selected-model",
+            reasoning_kwargs={"reasoning_effort": "unsupported"},
+        )
+        self.assertNotIn("reasoning_effort", client.calls[0])
+        self.assertNotIn("reasoning", client.calls[0])
+
     def test_clarification_has_one_question_and_bounded_options(self):
         client = FakeClient(completion(
             json.dumps({
