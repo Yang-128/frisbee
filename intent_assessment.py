@@ -454,6 +454,7 @@ def assess_intent_with_model(
     document: dict[str, Any] | None = None,
     has_images: bool = False,
     reasoning_effort: str | None = None,
+    reasoning_kwargs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Make one bounded, non-streaming, tool-free request using the selected client.
 
@@ -482,9 +483,27 @@ def assess_intent_with_model(
 
     configured_client = client.with_options(timeout=4.0, max_retries=0)
     request_args = {}
-    if reasoning_effort in {
+    allowed_efforts = {
         "none", "minimal", "low", "medium", "high", "xhigh", "max"
-    }:
+    }
+    if isinstance(reasoning_kwargs, dict):
+        if (
+            set(reasoning_kwargs) == {"reasoning_effort"}
+            and reasoning_kwargs["reasoning_effort"] in allowed_efforts
+        ):
+            request_args["reasoning_effort"] = reasoning_kwargs["reasoning_effort"]
+        elif (
+            set(reasoning_kwargs) == {"reasoning"}
+            and isinstance(reasoning_kwargs["reasoning"], dict)
+            and set(reasoning_kwargs["reasoning"]) == {"effort"}
+            and reasoning_kwargs["reasoning"]["effort"] in allowed_efforts
+        ):
+            request_args["reasoning"] = {
+                "effort": reasoning_kwargs["reasoning"]["effort"]
+            }
+    elif reasoning_effort in allowed_efforts:
+        # Backward-compatible Meta-only input; callers should prefer the
+        # capability-derived request shape.
         request_args["reasoning_effort"] = reasoning_effort
 
     completion = configured_client.chat.completions.create(
