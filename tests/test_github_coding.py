@@ -1,6 +1,9 @@
 """Offline tests for the trusted GitHub coding broker."""
 import base64
 import hashlib
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
 from unittest.mock import MagicMock, patch
 import httpx
@@ -174,6 +177,87 @@ class GitHubBrokerTests(unittest.TestCase):
         self.assertTrue(accepted.extend_sizes)
         self.assertLessEqual(max(accepted.extend_sizes), github_coding.MAX_RESPONSE_CHUNK_BYTES)
 
+    def test_response_accumulator_rejects_cumulative_chunk_overflow_before_second_copy(self):
+        class TrackingBuffer:
+            def __init__(self):
+                self.data = bytearray()
+                self.extend_sizes = []
+
+            def __len__(self):
+                return len(self.data)
+
+            def extend(self, value):
+                self.extend_sizes.append(len(value))
+                self.data.extend(value)
+
+        buffer = TrackingBuffer()
+        github_coding._append_bounded_chunk(buffer, b"a" * 700, 1024)
+        with self.assertRaisesRegex(CodingError, "response exceeded the size limit"):
+            github_coding._append_bounded_chunk(buffer, b"b" * 325, 1024)
+        self.assertEqual(len(buffer), 700)
+        self.assertEqual(buffer.extend_sizes, [700])
+        self.assertEqual(bytes(buffer.data), b"a" * 700)
+
+    def test_request_rejects_cumulative_stream_overflow_before_copying_second_chunk(self):
+        class TwoChunks(httpx.SyncByteStream):
+            def __iter__(self):
+                yield b" " * 700
+                yield b" " * 325
+
+            def close(self):
+                pass
+
+        def handler(request):
+            return httpx.Response(200, stream=TwoChunks())
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaisesRegex(CodingError, "response exceeded the size limit"):
+                api.request("GET", "/repos/Yang-128/my-ai-agent", limit=1024)
+
+    def test_default_httpx_transport_currently_delivers_bounded_http11_read_chunks(self):
+        # This records the current default HTTPX/httpcore HTTP/1.1 behavior. It
+        # is deliberately not treated as a configurable/public guarantee: the
+        # application still rejects oversized chunks from custom transports.
+        payload = b'{"data":"' + b"x" * 200_000 + b'"}'
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                for offset in range(0, len(payload), 128 * 1024):
+                    self.wfile.write(payload[offset:offset + 128 * 1024])
+                    self.wfile.flush()
+
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        observed_chunks = []
+        append = github_coding._append_bounded_chunk
+
+        def record_chunk(buffer, chunk, limit):
+            observed_chunks.append(memoryview(chunk).nbytes)
+            append(buffer, chunk, limit)
+
+        try:
+            with patch.object(github_coding, "API_BASE", f"http://127.0.0.1:{server.server_port}"), \
+                    patch.object(github_coding, "_append_bounded_chunk", side_effect=record_chunk):
+                with github_coding.GitHubAPI("x" * 40) as api:
+                    result = api.request("GET", "/repos/Yang-128/my-ai-agent", limit=len(payload))
+            self.assertEqual(len(result["data"]), 200_000)
+            self.assertTrue(observed_chunks)
+            self.assertLessEqual(max(observed_chunks), github_coding.MAX_RESPONSE_CHUNK_BYTES)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_request_rejects_oversized_unknown_length_chunk_before_buffering(self):
         class OneLargeChunk(httpx.SyncByteStream):
             def __iter__(self):
@@ -268,6 +352,57 @@ class GitHubBrokerTests(unittest.TestCase):
             with self.assertRaisesRegex(CodingError, "incomplete response"):
                 api.request("GET", "/repos/Yang-128/my-ai-agent", limit=1024)
 
+    def test_request_rejects_excessive_json_nesting_before_parsing(self):
+        depth = github_coding.MAX_JSON_NESTING + 1
+        payload = b"[" * depth + b"0" + b"]" * depth
+
+        def handler(request):
+            return httpx.Response(200, content=payload)
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaisesRegex(CodingError, "JSON nesting exceeded the limit"):
+                api.request("GET", "/repos/Yang-128/my-ai-agent")
+
+    def test_request_rejects_excessive_json_structure_before_object_construction(self):
+        count = github_coding.MAX_JSON_STRUCTURE_UNITS + 1
+        payload = b"[" + b",".join([b"0"] * count) + b"]"
+
+        def handler(request):
+            return httpx.Response(200, content=payload)
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
+            with self.assertRaisesRegex(CodingError, "JSON structure exceeded the limit"):
+                api.request("GET", "/repos/Yang-128/my-ai-agent")
+
+    def test_json_structure_budget_accepts_full_allowed_tree_entry_count(self):
+        entries = [{
+            "path": f"src/module_{index}.py",
+            "mode": "100644",
+            "type": "blob",
+            "sha": "a" * 40,
+            "size": 123,
+            "url": "https://api.github.com/repos/example/repo/git/blobs/" + "a" * 40,
+        } for index in range(github_coding.MAX_TREE_ENTRIES)]
+        payload = bytearray(json.dumps({"truncated": False, "tree": entries}).encode("utf-8"))
+        self.assertLess(len(payload), github_coding.MAX_GITHUB_RESPONSE_BYTES)
+        github_coding._validate_json_structure(payload)
+
+    def test_json_structure_budget_ignores_delimiters_inside_strings(self):
+        payload = bytearray(json.dumps({"text": "[]{}:,\\\"" * 10_000}).encode("utf-8"))
+        github_coding._validate_json_structure(payload)
+
+    def test_request_translates_json_parser_recursion_error(self):
+        depth = 11_000
+        payload = b"[" * depth + b"0" + b"]" * depth
+
+        def handler(request):
+            return httpx.Response(200, content=payload)
+
+        with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api, \
+                patch.object(github_coding, "_validate_json_structure"):
+            with self.assertRaisesRegex(CodingError, "JSON structure is too deeply nested"):
+                api.request("GET", "/repos/Yang-128/my-ai-agent")
+
     @staticmethod
     def git_blob_sha(raw, algorithm="sha1"):
         return _git_blob_sha(raw, algorithm)
@@ -335,6 +470,14 @@ class GitHubBrokerTests(unittest.TestCase):
         raw = b"print('ok')\n"
         payload, sha = self.blob_payload(raw)
         self.assertEqual(self.call_blob(payload, sha, len(raw)), raw.decode())
+
+    def test_blob_accepts_canonical_base64_for_one_two_and_three_byte_payloads(self):
+        for raw in (b"a", b"ab", b"abc"):
+            with self.subTest(raw=raw):
+                payload, sha = self.blob_payload(raw)
+                encoded = payload["content"]
+                self.assertEqual(base64.b64decode(encoded, validate=True), raw)
+                self.assertEqual(self.call_blob(payload, sha, len(raw)), raw.decode("ascii"))
 
     def test_blob_accepts_legitimate_base64_line_wrapping(self):
         raw = (b"line-wrapped source content " * 12)

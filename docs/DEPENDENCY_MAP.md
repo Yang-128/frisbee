@@ -261,6 +261,7 @@
 
 - `coding_agent`
 - `gemini_hydrogen`
+- `github_coding`
 - `terminal_runner`
 
 ### `tests/test_coding_chain.py`

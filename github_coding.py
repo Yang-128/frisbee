@@ -17,6 +17,8 @@ API_BASE = "https://api.github.com"
 MAX_TREE_ENTRIES = 8000
 MAX_GITHUB_RESPONSE_BYTES = 8_000_000
 MAX_RESPONSE_CHUNK_BYTES = 64 * 1024
+MAX_JSON_NESTING = 128
+MAX_JSON_STRUCTURE_UNITS = 250_000
 TOKEN_ACCOUNT = "github"
 _BLOB_SHA_PATTERN = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 _BLOB_WHITESPACE = str.maketrans("", "", " \t\r\n")
@@ -46,6 +48,46 @@ def _append_bounded_chunk(buffer, chunk, limit):
         raise CodingError("GitHub response exceeded the size limit.")
     for offset in range(0, view.nbytes, MAX_RESPONSE_CHUNK_BYTES):
         buffer.extend(view[offset:offset + MAX_RESPONSE_CHUNK_BYTES])
+
+
+def _validate_json_structure(raw):
+    """Bound JSON nesting and aggregate structure before object construction.
+
+    This is a small lexical preflight, not a replacement JSON parser. It skips
+    quoted strings (including escaped quotes), caps container nesting, and
+    counts structural separators as a conservative proxy for constructed
+    nodes. ``json.loads`` remains responsible for complete syntax validation.
+    """
+    depth = 0
+    units = 0
+    in_string = False
+    escaped = False
+    for value in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif value == 0x5C:  # backslash
+                escaped = True
+            elif value == 0x22:  # quote
+                in_string = False
+            continue
+
+        if value == 0x22:
+            in_string = True
+        elif value in (0x5B, 0x7B):  # [ {
+            depth += 1
+            units += 1
+            if depth > MAX_JSON_NESTING:
+                raise CodingError("GitHub response JSON nesting exceeded the limit.")
+        elif value in (0x5D, 0x7D):  # ] }
+            depth -= 1
+        elif value == 0x3A:  # : (object member: key and value)
+            units += 2
+        elif value == 0x2C:  # , (next array item or object member)
+            units += 1
+
+        if units > MAX_JSON_STRUCTURE_UNITS:
+            raise CodingError("GitHub response JSON structure exceeded the limit.")
 
 
 class GitHubAPI:
@@ -137,6 +179,12 @@ class GitHubAPI:
                 if response.is_stream_consumed:
                     _append_bounded_chunk(raw, response.content, limit)
                 else:
+                    # HTTPX exposes no public option to tune the lower-level
+                    # socket read size. Its default sync HTTP/1.1 transport
+                    # currently reads in <=64 KiB blocks, but custom transports
+                    # may yield larger chunks. The application checks each
+                    # yielded chunk before copying it; it cannot prevent memory
+                    # already allocated by the transport itself.
                     # Each source chunk is checked against the remaining
                     # allowance before any of it is copied into our accumulator.
                     for chunk in response.iter_raw():
@@ -150,9 +198,14 @@ class GitHubAPI:
         except httpx.RequestError:
             raise CodingError("Could not contact api.github.com. Previous state was preserved.") from None
         try:
+            # Preflight object-graph complexity while the response is still a
+            # bounded bytearray, before JSON object construction.
+            _validate_json_structure(raw)
             # json.loads accepts bytearray directly, avoiding another full-size
             # copy of the already bounded response body.
             return json.loads(raw)
+        except RecursionError:
+            raise CodingError("GitHub response JSON structure is too deeply nested.") from None
         except (ValueError, UnicodeError):
             raise CodingError("GitHub returned invalid JSON.") from None
 

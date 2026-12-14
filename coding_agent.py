@@ -22,6 +22,8 @@ MAX_RETRY_DELAY = 90
 MAX_CONTEXT_CHARS = 100_000
 MAX_TURN_HISTORY = 3
 MAX_SECONDS = 600
+MAX_PUBLIC_ISSUE_RESPONSE_BYTES = 150_000
+MAX_PUBLIC_ISSUE_COPY_BYTES = 64 * 1024
 
 SYSTEM = """You are a coding worker for My AI Agent. Fix the selected issue in the isolated copy only.
 You have actual permission to edit and execute code INSIDE the isolated workspace. You do not need a host shell or any additional permission to implement this issue. Use coding_replace or coding_create_file immediately after locating the relevant code. Do not ask the user to implement anything. Read only the relevant sections, then make a focused implementation, add tests, run focused tests, and correct failures. Prefer a small working milestone if the entire issue is too large. Never make unrelated edits just to produce a diff.
@@ -143,9 +145,34 @@ PLAN_TOOL = {"type": "function", "function": {
 }}
 
 
+def _append_bounded_issue_chunk(buffer, chunk):
+    """Copy an identity-encoded public issue response within its byte budget."""
+    view = memoryview(chunk)
+    if view.nbytes > MAX_PUBLIC_ISSUE_RESPONSE_BYTES - len(buffer):
+        raise CodingError("GitHub issue response too large.")
+    for offset in range(0, view.nbytes, MAX_PUBLIC_ISSUE_COPY_BYTES):
+        buffer.extend(view[offset:offset + MAX_PUBLIC_ISSUE_COPY_BYTES])
+
+
+def _validate_public_issue_content_length(value):
+    if value is None:
+        return None
+    declared = value.strip()
+    if not re.fullmatch(r"[0-9]+", declared):
+        raise CodingError("GitHub issue response has an invalid length.")
+    normalized = declared.lstrip("0") or "0"
+    limit = str(MAX_PUBLIC_ISSUE_RESPONSE_BYTES)
+    if (len(normalized) > len(limit)
+            or (len(normalized) == len(limit) and normalized > limit)):
+        raise CodingError("GitHub issue response too large.")
+    return int(normalized)
+
+
 def fetch_issue(number):
     """Use authenticated GitHub access when connected; retain public read fallback."""
-    from github_coding import github_connected, fetch_issue as authenticated_fetch
+    from github_coding import (
+        github_connected, fetch_issue as authenticated_fetch, _validate_json_structure,
+    )
     if github_connected():
         return authenticated_fetch(number)
     import httpx
@@ -153,16 +180,51 @@ def fetch_issue(number):
     if type(number) is not int or not 1 <= number <= 1_000_000:
         raise CodingError("Enter a valid GitHub issue number.")
     url = f"https://api.github.com/repos/{REPO}/issues/{number}"
-    with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
-        with client.stream("GET", url, headers={"Accept": "application/vnd.github+json"}) as response:
-            if response.status_code != 200:
-                raise CodingError("GitHub issue retrieval failed; check issue number and API availability.")
-            body = bytearray()
-            for chunk in response.iter_bytes():
-                body.extend(chunk)
-                if len(body) > 150_000:
-                    raise CodingError("GitHub issue response too large.")
-    issue = json.loads(body)
+    try:
+        with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
+            with client.stream("GET", url, headers={
+                "Accept": "application/vnd.github+json",
+                "Accept-Encoding": "identity",
+            }) as response:
+                if response.status_code != 200:
+                    raise CodingError("GitHub issue retrieval failed; check issue number and API availability.")
+                content_encoding = response.headers.get("Content-Encoding", "identity")
+                if content_encoding.strip().lower() not in {"", "identity"}:
+                    raise CodingError("GitHub issue response used unsupported content encoding.")
+                expected_length = _validate_public_issue_content_length(
+                    response.headers.get("Content-Length")
+                )
+                body = bytearray()
+                # iter_raw() avoids transparent decompression. A custom/mock
+                # transport can still yield a large single chunk, so reject it
+                # before extending the accumulator.
+                if response.is_stream_consumed:
+                    # Mock/custom transports may hand back an already-buffered
+                    # response. It cannot be made streaming retroactively, but
+                    # reject it before making another accumulator copy.
+                    _append_bounded_issue_chunk(body, response.content)
+                else:
+                    for chunk in response.iter_raw():
+                        _append_bounded_issue_chunk(body, chunk)
+                if expected_length is not None and len(body) != expected_length:
+                    raise CodingError("GitHub issue response was incomplete.")
+    except CodingError:
+        raise
+    except (httpx.RemoteProtocolError, httpx.DecodingError):
+        raise CodingError("GitHub issue response was incomplete.") from None
+    except httpx.RequestError:
+        raise CodingError("GitHub issue retrieval failed; check issue number and API availability.") from None
+    try:
+        _validate_json_structure(body)
+        issue = json.loads(body)
+    except CodingError:
+        raise
+    except RecursionError:
+        raise CodingError("GitHub issue response JSON is too deeply nested.") from None
+    except (ValueError, UnicodeError):
+        raise CodingError("GitHub issue response was invalid JSON.") from None
+    if not isinstance(issue, dict):
+        raise CodingError("GitHub issue response was not a JSON object.")
     if issue.get("pull_request") or issue.get("state") != "open" or issue.get("number") != number:
         raise CodingError("Select an open GitHub issue, not a pull request.")
     title, description = issue.get("title"), issue.get("body") or ""

@@ -4,8 +4,14 @@ import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+import httpx
 
-from coding_agent import execute_action, run_issue, rate_limit_delay, MODEL, issue_plan, report_plan_progress, pending_plan, TOOLS, compact_messages, provider_error_category
+from coding_agent import (
+    execute_action, run_issue, rate_limit_delay, MODEL, issue_plan,
+    report_plan_progress, pending_plan, TOOLS, compact_messages,
+    provider_error_category, fetch_issue, _append_bounded_issue_chunk,
+    MAX_PUBLIC_ISSUE_RESPONSE_BYTES, MAX_PUBLIC_ISSUE_COPY_BYTES,
+)
 from coding_sandbox.policy import allowed_source
 from gemini_hydrogen import HydrogenBudget, HydrogenBudgetError
 from terminal_runner import make_patch, verified_snapshot, CodingError
@@ -36,6 +42,205 @@ class FakeWorkspace:
 
     def snapshot(self):
         return dict(self.files)
+
+
+class PublicIssueFetchTests(unittest.TestCase):
+    """Exercise the unauthenticated public-read path through HTTPX transport."""
+
+    def fetch_with_transport(self, handler):
+        real_client = httpx.Client
+        transport = httpx.MockTransport(handler)
+
+        def client_factory(*args, **kwargs):
+            return real_client(*args, transport=transport, **kwargs)
+
+        with patch("github_coding.github_connected", return_value=False), \
+                patch("httpx.Client", side_effect=client_factory):
+            return fetch_issue(123)
+
+    @staticmethod
+    def issue_bytes(**overrides):
+        issue = {
+            "number": 123,
+            "title": "Public issue",
+            "body": "Issue description",
+            "state": "open",
+        }
+        issue.update(overrides)
+        return json.dumps(issue).encode("utf-8")
+
+    def test_public_issue_fallback_requests_identity_and_preserves_issue_validation(self):
+        observed = {}
+
+        def handler(request):
+            observed.update({"method": request.method, "url": str(request.url),
+                             "accept_encoding": request.headers.get("accept-encoding")})
+            return httpx.Response(200, json={
+                "number": 123, "title": "Public issue", "body": "Description", "state": "open",
+            })
+
+        self.assertEqual(self.fetch_with_transport(handler), {
+            "number": 123, "title": "Public issue", "body": "Description",
+        })
+        self.assertEqual(observed["method"], "GET")
+        self.assertIn("/repos/Yang-128/my-ai-agent/issues/123", observed["url"])
+        self.assertEqual(observed["accept_encoding"], "identity")
+
+    def test_public_issue_fallback_rejects_oversized_chunk_before_accumulating(self):
+        class OversizedStream(httpx.SyncByteStream):
+            consumed = False
+
+            def __iter__(self):
+                self.consumed = True
+                yield b"x" * (MAX_PUBLIC_ISSUE_RESPONSE_BYTES + 1)
+
+            def close(self):
+                pass
+
+        stream = OversizedStream()
+
+        def handler(request):
+            return httpx.Response(200, stream=stream)
+
+        with self.assertRaisesRegex(CodingError, "issue response too large"):
+            self.fetch_with_transport(handler)
+        self.assertTrue(stream.consumed)
+
+    def test_public_issue_fallback_accepts_exact_limit_across_multiple_chunks(self):
+        content = self.issue_bytes()
+        content += b" " * (MAX_PUBLIC_ISSUE_RESPONSE_BYTES - len(content))
+
+        class TwoChunks(httpx.SyncByteStream):
+            def __iter__(self):
+                yield content[:100_000]
+                yield content[100_000:]
+
+            def close(self):
+                pass
+
+        def handler(request):
+            return httpx.Response(200, stream=TwoChunks())
+
+        result = self.fetch_with_transport(handler)
+        self.assertEqual(result["number"], 123)
+        self.assertEqual(result["title"], "Public issue")
+
+    def test_public_issue_fallback_rejects_cumulative_stream_overflow(self):
+        class TwoChunks(httpx.SyncByteStream):
+            def __iter__(self):
+                yield b" " * 100_000
+                yield b" " * 50_001
+
+            def close(self):
+                pass
+
+        def handler(request):
+            return httpx.Response(200, stream=TwoChunks())
+
+        with self.assertRaisesRegex(CodingError, "issue response too large"):
+            self.fetch_with_transport(handler)
+
+    def test_public_issue_chunk_helper_checks_remaining_budget_before_copy(self):
+        class TrackingBuffer:
+            def __init__(self):
+                self.data = bytearray()
+                self.extend_sizes = []
+
+            def __len__(self):
+                return len(self.data)
+
+            def extend(self, value):
+                self.extend_sizes.append(len(value))
+                self.data.extend(value)
+
+        buffer = TrackingBuffer()
+        _append_bounded_issue_chunk(buffer, b"a" * 100_000)
+        with self.assertRaisesRegex(CodingError, "issue response too large"):
+            _append_bounded_issue_chunk(buffer, b"b" * 50_001)
+        self.assertEqual(len(buffer), 100_000)
+        self.assertEqual(sum(buffer.extend_sizes), 100_000)
+        self.assertLessEqual(max(buffer.extend_sizes), MAX_PUBLIC_ISSUE_COPY_BYTES)
+
+    def test_public_issue_fallback_rejects_compressed_content_before_consuming(self):
+        import gzip
+        issue_body = self.issue_bytes()
+
+        class UnreadableStream(httpx.SyncByteStream):
+            consumed = False
+
+            def __iter__(self):
+                self.consumed = True
+                yield gzip.compress(issue_body)
+
+            def close(self):
+                pass
+
+        stream = UnreadableStream()
+        observed = {}
+
+        def handler(request):
+            observed["accept_encoding"] = request.headers.get("accept-encoding")
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=stream)
+
+        with self.assertRaisesRegex(CodingError, "unsupported content encoding"):
+            self.fetch_with_transport(handler)
+        self.assertEqual(observed["accept_encoding"], "identity")
+        self.assertFalse(stream.consumed)
+
+    def test_public_issue_fallback_rejects_oversized_content_length_before_consuming(self):
+        class UnreadableStream(httpx.SyncByteStream):
+            consumed = False
+
+            def __iter__(self):
+                self.consumed = True
+                yield b"{}"
+
+            def close(self):
+                pass
+
+        stream = UnreadableStream()
+
+        def handler(request):
+            return httpx.Response(200, headers={
+                "Content-Length": str(MAX_PUBLIC_ISSUE_RESPONSE_BYTES + 1),
+            }, stream=stream)
+
+        with self.assertRaisesRegex(CodingError, "issue response too large"):
+            self.fetch_with_transport(handler)
+        self.assertFalse(stream.consumed)
+
+    def test_public_issue_fallback_rejects_incomplete_content_length(self):
+        def handler(request):
+            return httpx.Response(200, headers={"Content-Length": "100"}, content=b"{}")
+
+        with self.assertRaisesRegex(CodingError, "issue response was incomplete"):
+            self.fetch_with_transport(handler)
+
+    def test_public_issue_fallback_rejects_excessive_json_nesting(self):
+        from github_coding import MAX_JSON_NESTING
+
+        depth = MAX_JSON_NESTING + 1
+        payload = b"[" * depth + b"0" + b"]" * depth
+
+        def handler(request):
+            return httpx.Response(200, content=payload)
+
+        with self.assertRaisesRegex(CodingError, "JSON nesting exceeded the limit"):
+            self.fetch_with_transport(handler)
+
+    def test_public_issue_fallback_rejects_pull_requests(self):
+        def handler(request):
+            return httpx.Response(200, content=self.issue_bytes(pull_request={"url": "fixture"}))
+
+        with self.assertRaisesRegex(CodingError, "not a pull request"):
+            self.fetch_with_transport(handler)
+
+    def test_public_issue_fallback_rejects_non_object_json_without_leaking_parser_errors(self):
+        def handler(request):
+            return httpx.Response(200, json=["not", "an", "issue", "object"])
+
+        with self.assertRaisesRegex(CodingError, "not a JSON object"):
+            self.fetch_with_transport(handler)
 
 
 def completion(args=None, text=None, tool="coding_action"):
