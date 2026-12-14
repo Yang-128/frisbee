@@ -31,6 +31,10 @@ Owns health/root serving, conversations, provider and tool status, manual tool e
 
 The chat router validates input and uses `intent_assessment.py` to recover clear clarification answers or make one bounded assessment with the already-selected model. The model assessment can distinguish a direct answer to a pending clarification from a new request, or ask one material question. The router then streams provider output, coordinates tools and persists messages and usage. Clarification-only turns are saved as ordinary assistant messages and do not create execution runs. Assessment failures fail open to the existing chat path. Successful assessment requests are included in provider and turn usage records when usage metadata is available. Document attachments are persisted privately with their originating user message and restored into provider history when the user answers a clarification; public conversation reads omit the stored document content.
 
+### Project-scoped workplace memory
+
+`storage.py` exposes the Frisbee-only retry snapshot and bounded memory projection. Retry requests carry a stable message ID; target validation and transcript loading share one SQLite read snapshot, and a changed latest-user target returns HTTP 409 before provider dispatch. Workplace-memory search reads only the exact four-column project-scoped text projection, up to 500 eligible messages and 250,000 aggregate content characters. It retains at most five conversations and two sanitized 760-character excerpts per conversation. Results disclose budget exhaustion as partial historical coverage. The 18,000-character coding-model serialization cap remains in force.
+
 ## Providers
 
 `providers.py` owns provider client and model selection helpers. `chat.py` uses these helpers to construct provider requests. Keep provider capability checks and error handling consistent when adding providers.
