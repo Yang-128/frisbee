@@ -956,8 +956,11 @@ def chat(request: ChatRequest):
 
         def progress(kind, status, step_id=None, detail=None):
             nonlocal event_seq, execution_had_tool_calls, execution_had_tool_failures
-            if kind == "tool_start" and isinstance(detail, str) and detail.startswith(
-                ("mcp_", "app_")
+            if (
+                kind == "tool_start"
+                and step_id != "current-time"
+                and isinstance(detail, str)
+                and detail.startswith(("mcp_", "app_"))
             ):
                 execution_had_tool_calls = True
             if kind == "tool_failed":
