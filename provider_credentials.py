@@ -9,6 +9,11 @@ VALIDATION_ENDPOINTS = {
         "Authorization",
         "data",
     ),
+    "meta": (
+        "https://api.meta.ai/v1/models",
+        "Authorization",
+        "data",
+    ),
     "gemini": (
         "https://generativelanguage.googleapis.com/v1beta/models",
         "x-goog-api-key",
@@ -116,7 +121,7 @@ def validate_provider_key(provider, key, *, allow_unverified=False):
     valid = isinstance(payload, dict) and "error" not in payload
 
     if valid:
-        if provider in {"groq", "gemini"}:
+        if provider in {"groq", "gemini", "meta"}:
             valid = isinstance(payload.get(expected_field), list)
         elif provider == "openrouter":
             valid = isinstance(payload.get("data"), dict)
