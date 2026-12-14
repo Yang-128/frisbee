@@ -139,8 +139,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 572 | function | `chat` |
 | 941 | function | `chat.generate` |
 | 952 | function | `chat.generate.progress` |
-| 2408 | function | `execution_status` |
-| 2416 | function | `latest_conversation_execution` |
+| 2412 | function | `execution_status` |
+| 2420 | function | `latest_conversation_execution` |
 
 ### `chat_streaming.py`
 
