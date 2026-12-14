@@ -544,16 +544,27 @@ def list_project_memory_messages(project_key, *, with_metadata=False):
 
     with connect() as db:
         cursor = db.execute(
-            """SELECT conversation_id, role, content, created_at
+            """SELECT conversation_id, role,
+                      CASE WHEN length(content) <= ? THEN content ELSE NULL END AS content,
+                      created_at
                FROM messages
                WHERE project_key = ?
                  AND role IN ('user', 'assistant')
                ORDER BY conversation_id, id
                LIMIT ?""",
-            (project_key, PROJECT_MEMORY_MAX_MESSAGES_SCANNED),
+            (
+                PROJECT_MEMORY_MAX_CONTENT_CHARS,
+                project_key,
+                PROJECT_MEMORY_MAX_MESSAGES_SCANNED,
+            ),
         )
         for row in cursor:
             messages_scanned += 1
+            if row["content"] is None:
+                # An oversized source is rejected whole, not clipped before
+                # sanitization; SQL returns NULL instead of materializing it.
+                budget_exhausted = True
+                break
             content = str(row["content"] or "")
             next_content_total = content_chars_processed + len(content)
             if next_content_total > PROJECT_MEMORY_MAX_CONTENT_CHARS:

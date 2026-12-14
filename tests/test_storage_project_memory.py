@@ -324,6 +324,27 @@ class StorageProjectMemoryTests(unittest.TestCase):
                     self.assertEqual(set(row), {"conversation_id", "role", "content", "created_at"})
                     self.assertNotIn("UNASSOCIATED_SENTINEL", row["content"])
 
+
+    def test_project_memory_rejects_single_oversized_message_without_clipping(self):
+        oversized_secret = "OVERSIZED_PGP_SOURCE_SENTINEL"
+        content = oversized_secret + ("x" * 250_001)
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "oversized-message.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", content, project_key="frisbee",
+                )
+                retrieval = storage.list_project_memory_messages(
+                    "frisbee", with_metadata=True,
+                )
+        self.assertEqual(retrieval["messages"], [])
+        self.assertEqual(retrieval["messages_scanned"], 1)
+        self.assertEqual(retrieval["content_chars_processed"], 0)
+        self.assertTrue(retrieval["budget_exhausted"])
+        self.assertNotIn(oversized_secret, str(retrieval))
+
     def test_legacy_project_key_is_rejected_for_new_scope_operations(self):
         with self.assertRaisesRegex(ValueError, "Unsupported message project association"):
             storage.save_message(
