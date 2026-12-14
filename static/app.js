@@ -134,7 +134,9 @@ function openModelDiscovery() {
     openProviderManagement();
     return;
   }
-  document.getElementById("discovery-heading").textContent = (providerConfigs[selectedProvider]?.name || selectedProvider) + " free models";
+  document.getElementById("discovery-heading").textContent =
+    (providerConfigs[selectedProvider]?.name || selectedProvider) +
+    (selectedProvider === "meta" ? " models" : " free models");
   for (const link of modelDialog.querySelectorAll("[data-provider]")) {
     link.closest("li").hidden = link.dataset.provider !== selectedProvider;
   }
@@ -412,9 +414,25 @@ async function checkCatalog(showResults) {
   catalogResults.replaceChildren();
   catalogStatus.textContent = "Checking " + name + "…";
   try {
-    const response = await fetch("/api/free-models?provider=" + encodeURIComponent(provider), {cache: "no-store"});
-    if (!response.ok) throw new Error("Could not verify " + name + "’s free models. Try again.");
-    const data = await response.json();
+    let data;
+    if (provider === "meta") {
+      const response = await fetch("/api/providers", {cache: "no-store"});
+      if (!response.ok) throw new Error("Could not load Meta Model API models. Try again.");
+      const providers = await response.json();
+      const metaProvider = providers.find(item => item.id === "meta");
+      if (!metaProvider) throw new Error("Meta Model API is not available.");
+      data = {
+        provider,
+        models: metaProvider.models || [],
+        configured: Boolean(metaProvider.configured),
+        is_free_catalog: false,
+      };
+    } else {
+      const response = await fetch("/api/free-models?provider=" + encodeURIComponent(provider), {cache: "no-store"});
+      if (!response.ok) throw new Error("Could not verify " + name + "’s free models. Try again.");
+      data = await response.json();
+      data.is_free_catalog = true;
+    }
     if (request !== catalogRequest || provider !== selectedProvider) return;
     freeCatalogs.set(provider, data);
     discoveredModels = data.models;
@@ -429,7 +447,11 @@ async function checkCatalog(showResults) {
     populateModelSelector();
     providerStatus.textContent = data.configured ? (selectedModel ? "● API key configured" : "No free default available") : "API key missing";
     catalogStatus.textContent = discoveredModels.length
-      ? name + " · " + discoveredModels.length + " free-tier chat models. Account tier and rate limits apply."
+      ? (
+          data.is_free_catalog
+            ? name + " · " + discoveredModels.length + " free-tier chat models. Account tier and rate limits apply."
+            : name + " · " + discoveredModels.length + " available chat models."
+        )
       : "No qualifying chat models found for " + name + ".";
     renderDiscoveredModels();
   } catch (error) {
@@ -446,7 +468,7 @@ priority.addEventListener("change", renderDiscoveredModels);
 function populateModelSelector() {
   const provider = providerConfigs[selectedProvider];
   const catalog = freeCatalogs.get(selectedProvider);
-  const free = catalog?.models || [];
+  const free = catalog?.is_free_catalog === false ? [] : (catalog?.models || []);
   const preferred = free.find(model => model.id === provider?.default_model);
   const recommended = catalog?.configured ? (preferred || free[0]) : preferred;
   const choices = new Map();
