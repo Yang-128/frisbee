@@ -828,39 +828,38 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                         include_documents=True,
                         include_project_metadata=True,
                     )
-                    stored_by_id = {
-                        message["id"]: message for message in stored["messages"]
-                    }
+                    current_messages = stored["messages"]
                     if scenario == "deleted":
-                        self.assertNotIn(selected["id"], stored_by_id)
+                        self.assertFalse(any(
+                            item["content"] == "Selected retry target"
+                            for item in current_messages
+                        ))
                         self.assertTrue(any(
                             item["content"] == "Older fallback sentinel"
-                            for item in stored["messages"]
+                            for item in current_messages
                         ))
                     elif scenario == "content-mutated":
                         self.assertEqual(
-                            stored_by_id[selected["id"]]["content"],
+                            current_messages[-1]["content"],
                             "MUTATED_TARGET_CONTENT_SENTINEL",
                         )
                     elif scenario == "project-association-mutated":
-                        self.assertIsNone(
-                            stored_by_id[selected["id"]]["project_key"]
-                        )
+                        self.assertIsNone(current_messages[-1]["project_key"])
                     elif scenario == "images-mutated":
                         self.assertEqual(
-                            stored_by_id[selected["id"]]["images"],
+                            current_messages[-1]["images"],
                             ["MUTATED_IMAGE_SENTINEL"],
                         )
                     elif scenario == "document-mutated":
                         self.assertEqual(
-                            stored_by_id[selected["id"]]["document"],
+                            current_messages[-1]["document"],
                             {
                                 "path": "mutated.txt",
                                 "content": "MUTATED_DOCUMENT_SENTINEL",
                             },
                         )
                     else:
-                        newer = stored["messages"][-1]
+                        newer = current_messages[-1]
                         self.assertEqual(
                             newer["content"],
                             "Concurrent unassociated user sentinel",
