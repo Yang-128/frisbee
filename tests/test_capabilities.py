@@ -14,6 +14,7 @@ from providers import (
     get_available_models, is_non_chat_model, is_supported_chat_model,
     openrouter_chat_models, rank_models,
  )
+from reasoning import reasoning_capabilities, resolve_reasoning_effort
 
 
 class CapabilityTests(unittest.TestCase):
@@ -357,6 +358,66 @@ class CapabilityTests(unittest.TestCase):
         )
         self.assertFalse(
             free_by_id["provider/free-text-paid-image:free"]["capabilities"]["image"]
+        )
+
+    def test_openrouter_model_catalog_exposes_advertised_reasoning_levels(self):
+        model = {
+            "id": "provider/reasoning-chat",
+            "name": "Reasoning Chat",
+            "pricing": {"prompt": "0.1", "completion": "0.2"},
+            "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"],
+            },
+            "supported_parameters": ["tools", "reasoning"],
+            "reasoning": {
+                "supported_efforts": ["none", "minimal", "low", "medium", "high"],
+                "default_effort": "medium",
+                "mandatory": False,
+            },
+        }
+        result = openrouter_chat_models([model])
+        self.assertEqual(len(result), 1)
+        capability = result[0]["reasoning"]
+        self.assertEqual(
+            capability["efforts"],
+            ["none", "minimal", "low", "medium", "high"],
+        )
+        self.assertEqual(
+            resolve_reasoning_effort(
+                "openrouter", "provider/reasoning-chat", "auto", "Hi"
+            ),
+            "none",
+        )
+        self.assertEqual(
+            resolve_reasoning_effort(
+                "openrouter", "provider/reasoning-chat", "high", "Hi"
+            ),
+            "high",
+        )
+
+    def test_openrouter_reasoning_off_is_hidden_when_mandatory(self):
+        model = {
+            "id": "provider/mandatory-reasoning",
+            "pricing": {"prompt": "0.1", "completion": "0.2"},
+            "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"],
+            },
+            "supported_parameters": ["tools"],
+            "reasoning": {
+                "supported_efforts": ["none", "minimal", "low", "medium"],
+                "default_effort": "medium",
+                "mandatory": True,
+            },
+        }
+        result = openrouter_chat_models([model])
+        self.assertNotIn("none", result[0]["reasoning"]["efforts"])
+        self.assertNotEqual(
+            resolve_reasoning_effort(
+                "openrouter", "provider/mandatory-reasoning", "auto", "Hello"
+            ),
+            "none",
         )
 
     def test_unpriced_openrouter_image_input_does_not_hide_paid_text_chat(self):
