@@ -2,7 +2,7 @@
 
 **Your AI. Your way. Your freedom.**
 
-*AI is the frisbee. The game is yours to create.*
+*AI is the frisbee. The game is YOURS to create.*
 
 ## Why Frisbee exists
 
