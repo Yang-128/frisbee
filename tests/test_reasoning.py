@@ -1,0 +1,106 @@
+import unittest
+
+from reasoning import (
+    choose_auto_reasoning_effort,
+    reasoning_capabilities,
+    reasoning_request_kwargs,
+    resolve_reasoning_effort,
+)
+
+
+class ReasoningTests(unittest.TestCase):
+
+    def test_meta_muse_ember_exposes_verified_manual_levels(self):
+        capabilities = reasoning_capabilities("meta", "muse-ember-1.1")
+        self.assertEqual(
+            capabilities["efforts"],
+            ["minimal", "low", "medium", "high", "xhigh", "max"],
+        )
+        self.assertEqual(capabilities["parameter"], "reasoning_effort")
+
+    def test_unknown_provider_or_model_has_no_reasoning_parameter(self):
+        self.assertIsNone(reasoning_capabilities("groq", "muse-ember-1.1"))
+        self.assertIsNone(reasoning_capabilities("meta", "unknown-model"))
+        self.assertEqual(
+            reasoning_request_kwargs(
+                "openrouter", "meta/muse-ember-1.1", "max", "hello"
+            ),
+            {},
+        )
+
+    def test_auto_uses_minimal_for_greetings(self):
+        self.assertEqual(choose_auto_reasoning_effort("Hi!"), "minimal")
+        self.assertEqual(
+            reasoning_request_kwargs(
+                "meta", "muse-ember-1.1", "auto", "Hello"
+            ),
+            {"reasoning_effort": "minimal"},
+        )
+
+    def test_auto_uses_low_for_simple_queries(self):
+        self.assertEqual(
+            choose_auto_reasoning_effort("What is a prime number?"), "low"
+        )
+        self.assertEqual(
+            resolve_reasoning_effort(
+                "meta", "muse-ember-1.1", "auto", "What is a prime number?"
+            ),
+            "low",
+        )
+
+    def test_auto_uses_medium_for_ordinary_requests(self):
+        self.assertEqual(
+            choose_auto_reasoning_effort("Please help me plan my week."),
+            "medium",
+        )
+
+    def test_auto_raises_effort_for_complex_security_work(self):
+        self.assertEqual(
+            choose_auto_reasoning_effort(
+                "Perform a comprehensive security review and identify root causes."
+            ),
+            "high",
+        )
+
+    def test_manual_selection_overrides_auto_complexity(self):
+        self.assertEqual(
+            resolve_reasoning_effort(
+                "meta",
+                "muse-ember-1.1",
+                "minimal",
+                "Perform a comprehensive security review.",
+            ),
+            "minimal",
+        )
+        self.assertEqual(
+            resolve_reasoning_effort(
+                "meta",
+                "muse-ember-1.1",
+                "max",
+                "Hi",
+            ),
+            "max",
+        )
+
+    def test_invalid_manual_value_falls_back_to_auto(self):
+        self.assertEqual(
+            resolve_reasoning_effort(
+                "meta",
+                "muse-ember-1.1",
+                "none",
+                "Hi",
+            ),
+            "minimal",
+        )
+
+    def test_auto_never_silently_uses_max(self):
+        self.assertNotEqual(
+            choose_auto_reasoning_effort(
+                "Perform a comprehensive security review."
+            ),
+            "max",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
