@@ -13,6 +13,8 @@ class ExecutionRecoveryTests(unittest.TestCase):
         self.assertTrue(is_potentially_mutating_tool("mcp_create_calendar_events"))
         self.assertTrue(is_potentially_mutating_tool("mcp_send_gmail_message"))
         self.assertTrue(is_potentially_mutating_tool("mcp_mac_create_document"))
+        self.assertTrue(is_potentially_mutating_tool("mcp_approve_google_task_change"))
+        self.assertTrue(is_potentially_mutating_tool("mcp_mark_google_task_completed"))
         self.assertFalse(is_potentially_mutating_tool("mcp_search_calendar_events"))
         self.assertFalse(is_potentially_mutating_tool("mcp_get_gmail_message"))
 
