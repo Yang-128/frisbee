@@ -553,6 +553,19 @@ button {
 #provider-selector,
 #model-selector,
 #reasoning-effort-selector,
+#model-search {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  margin: 0 8px 10px 0;
+  font: inherit;
+  min-height: 40px;
+  max-width: 100%;
+  outline: none;
+}
+
 .reasoning-effort-control {
   display: inline-flex;
   align-items: center;
@@ -560,16 +573,6 @@ button {
   color: var(--muted);
   font-size: 12px;
   margin: 0 8px 10px 0;
-}
-
-#reasoning-effort-selector {
-  min-height: 40px;
-  padding: 8px 10px;
-  background: var(--panel);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  font: inherit;
 }
 
 #reasoning-effort-status {
