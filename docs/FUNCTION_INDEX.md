@@ -803,15 +803,15 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 307 | function | `ChatIntentAssessmentIntegrationTests.test_model_generated_title_is_saved_with_the_user_turn` |
 | 327 | function | `ChatIntentAssessmentIntegrationTests.test_matching_retry_without_attachments_reuses_persisted_document_and_images` |
 | 398 | function | `ChatIntentAssessmentIntegrationTests._fake_streaming_client` |
-| 406 | function | `ChatIntentAssessmentIntegrationTests.create` |
+| 406 | function | `ChatIntentAssessmentIntegrationTests._fake_streaming_client.create` |
 | 419 | function | `ChatIntentAssessmentIntegrationTests._consume_stream` |
-| 420 | async function | `ChatIntentAssessmentIntegrationTests.collect` |
+| 420 | async function | `ChatIntentAssessmentIntegrationTests._consume_stream.collect` |
 | 424 | function | `ChatIntentAssessmentIntegrationTests._streaming_chat_patches` |
 | 440 | function | `ChatIntentAssessmentIntegrationTests.test_project_opted_in_turn_excludes_personal_history_and_global_history_tools` |
 | 556 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_replaces_provider_text_and_attachments` |
 | 629 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_without_attachments_drops_persisted_attachments` |
 | 673 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_concurrent_newer_project_message_before_provider_call` |
-| 701 | function | `ChatIntentAssessmentIntegrationTests.insert_b_before_snapshot` |
+| 701 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_concurrent_newer_project_message_before_provider_call.insert_b_before_snapshot` |
 | 734 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_deleted_or_mutated_targets_and_cross_scope_newer_messages` |
 
 ### `tests/test_coding_agent.py`
