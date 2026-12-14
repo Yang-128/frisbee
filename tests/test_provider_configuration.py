@@ -438,6 +438,34 @@ class ProviderConfigurationTests(unittest.TestCase):
         )
         self.assertEqual(len(storage.list_workflows()), 1)
 
+    def test_v3_app_bundle_migrates_preferences_to_v4_shape(self):
+        payload = {
+            "format": "my-ai-agent-configuration",
+            "version": 3,
+            "sections": {
+                "providers": self.payload("enabled"),
+                "preferences": {
+                    "version": 1,
+                    "preferences": {"response_verbosity": "detailed"},
+                },
+                "workflows": [],
+            },
+        }
+        migrated = config.validate_app_configuration(
+            payload, PROVIDERS, self.tool_definitions
+        )
+        self.assertEqual(migrated["version"], 4)
+        self.assertEqual(
+            migrated["sections"]["preferences"],
+            {
+                "version": 2,
+                "preferences": {
+                    "response_verbosity": "detailed",
+                    "reasoning_effort_by_model": {},
+                },
+            },
+        )
+
     def test_app_configuration_preview_shows_changes_without_writing(self):
         self.save()
         previous = self.path.read_bytes()
