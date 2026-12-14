@@ -435,7 +435,7 @@ def get_latest_user_message(conversation_id):
 
 def get_project_conversation(conversation_id, project_key, *, include_documents=False):
     """Load only messages explicitly associated with the requested project."""
-    if project_key != PROJECT_MEMORY_KEY
+    if project_key != PROJECT_MEMORY_KEY:
         raise ValueError("Unsupported project scope.")
 
     with connect() as db:
@@ -474,7 +474,7 @@ def get_project_conversation(conversation_id, project_key, *, include_documents=
 
 def list_project_memory_messages(project_key):
     """Return only project-associated text metadata required for memory search."""
-    if project_key != PROJECT_MEMORY_KEY
+    if project_key != PROJECT_MEMORY_KEY:
         raise ValueError("Unsupported project scope.")
 
     with connect() as db:
