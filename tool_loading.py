@@ -142,6 +142,31 @@ def is_contextual_continuation(message):
     )
 
 
+def required_apps_for_continuation(
+    message,
+    previous_request,
+    registry,
+    *,
+    previous_has_images=False,
+):
+    """Recover the previous task's app scope for a short continuation."""
+    if not is_contextual_continuation(message):
+        return None
+    if not isinstance(previous_request, str) or not previous_request.strip():
+        return None
+    previous_tools, _ = select_initial_tools(
+        previous_request,
+        registry,
+        has_images=previous_has_images,
+    )
+    selected = sorted({
+        app_id_for_tool(tool_name(tool))
+        for tool in previous_tools
+        if tool_name(tool) != EXPAND_TOOL_NAME
+    })
+    return selected or None
+
+
 def should_skip_tool_registry(
     message,
     *,
