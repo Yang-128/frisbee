@@ -34,6 +34,8 @@ from tool_loading import (
     EXPAND_TOOL_NAME,
     select_initial_tools,
     expand_apps,
+    should_skip_tool_registry,
+    is_contextual_continuation,
 )
 from apps import app_id_for_tool
 from preferences import load_preferences
@@ -912,7 +914,15 @@ def chat(request: ChatRequest):
                 "tool_start", "running",
                 step_id="app-selection", detail="Select relevant apps",
             )
-            all_tool_definitions = get_all_tool_definitions()
+            skip_registry = should_skip_tool_registry(
+                message,
+                has_images=bool(images),
+                daily_digest=is_daily_digest(message),
+                required_apps=workflow_app_ids,
+            )
+            all_tool_definitions = (
+                [] if skip_registry else get_all_tool_definitions()
+            )
             if project_key_for_turn:
                 all_tool_definitions = [
                     tool for tool in all_tool_definitions
@@ -923,13 +933,47 @@ def chat(request: ChatRequest):
                 tool["function"]["name"]
                 for tool in all_tool_definitions
             }
-            available_tools, tool_scope = select_initial_tools(
-                message,
-                all_tool_definitions,
-                has_images=bool(images),
-                daily_digest=is_daily_digest(message),
-                required_apps=workflow_app_ids,
-            )
+
+            required_apps = workflow_app_ids
+            if (
+                required_apps is None
+                and is_contextual_continuation(message)
+                and prior_history
+                and all_tool_definitions
+            ):
+                previous_user_request = next(
+                    (
+                        item.get("content", "")
+                        for item in reversed(prior_history)
+                        if item.get("role") == "user"
+                        and isinstance(item.get("content"), str)
+                        and item.get("content").strip()
+                    ),
+                    "",
+                )
+                if previous_user_request:
+                    previous_tools, _ = select_initial_tools(
+                        previous_user_request,
+                        all_tool_definitions,
+                    )
+                    recovered_apps = sorted({
+                        app_id_for_tool(tool["function"]["name"])
+                        for tool in previous_tools
+                        if tool["function"]["name"] != EXPAND_TOOL_NAME
+                    })
+                    if recovered_apps:
+                        required_apps = recovered_apps
+
+            if skip_registry:
+                available_tools, tool_scope = [], "general"
+            else:
+                available_tools, tool_scope = select_initial_tools(
+                    message,
+                    all_tool_definitions,
+                    has_images=bool(images),
+                    daily_digest=is_daily_digest(message),
+                    required_apps=required_apps,
+                )
             tool_calling_supported = bool(available_tools)
             progress(
                 "tool_end", "completed",
@@ -943,22 +987,34 @@ def chat(request: ChatRequest):
                 flush=True,
             )
 
-            progress(
-                "tool_start", "running",
-                step_id="current-time", detail="Get current local time",
+            needs_authoritative_time = bool(
+                {"google_calendar", "google_tasks", "system"}
+                & {
+                    app_id_for_tool(tool["function"]["name"])
+                    for tool in available_tools
+                    if tool["function"]["name"] != EXPAND_TOOL_NAME
+                }
             )
-            try:
-                calendar_reference_time = execute_tool("mcp_get_current_time", {})
+            calendar_reference_time = None
+            if needs_authoritative_time:
                 progress(
-                    "tool_end", "completed",
+                    "tool_start", "running",
                     step_id="current-time", detail="Get current local time",
                 )
-            except Exception as error:
-                calendar_reference_time = f"UNAVAILABLE: {error}"
-                progress(
-                    "tool_failed", "failed",
-                    step_id="current-time", detail="Current local time unavailable",
-                )
+                try:
+                    calendar_reference_time = execute_tool(
+                        "mcp_get_current_time", {}
+                    )
+                    progress(
+                        "tool_end", "completed",
+                        step_id="current-time", detail="Get current local time",
+                    )
+                except Exception as error:
+                    calendar_reference_time = f"UNAVAILABLE: {error}"
+                    progress(
+                        "tool_failed", "failed",
+                        step_id="current-time", detail="Current local time unavailable",
+                    )
 
             system_message = {
                 "role": "system",
