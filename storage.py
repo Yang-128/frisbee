@@ -1,4 +1,5 @@
 import sqlite3
+import codecs
 import json
 import uuid
 import re
@@ -245,6 +246,27 @@ def init_db():
             )
         if "project_key" not in columns:
             db.execute("ALTER TABLE messages ADD COLUMN project_key TEXT")
+
+        # TEXT affinity alone does not reject BLOB storage in SQLite. These
+        # triggers enforce the message-content storage contract for every
+        # writer while leaving existing legacy rows available for fail-closed
+        # inspection at the retrieval boundary.
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS messages_content_text_insert
+               BEFORE INSERT ON messages
+               WHEN typeof(NEW.content) != 'text'
+               BEGIN
+                   SELECT RAISE(ABORT, 'messages.content must be TEXT');
+               END"""
+        )
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS messages_content_text_update
+               BEFORE UPDATE OF content ON messages
+               WHEN typeof(NEW.content) != 'text'
+               BEGIN
+                   SELECT RAISE(ABORT, 'messages.content must be TEXT');
+               END"""
+        )
 
         # Preserve existing project-memory associations across the product rename.
         # This idempotent migration leaves NULL/unassociated messages untouched.
@@ -533,7 +555,7 @@ def get_project_conversation(conversation_id, project_key, *, include_documents=
 
 
 def list_project_memory_messages(project_key, *, with_metadata=False):
-    """Return a finite project-only text projection under pre-materialization budgets."""
+    """Return a finite project-only text projection under strict pre-read budgets."""
     if project_key != PROJECT_MEMORY_KEY:
         raise ValueError("Unsupported project scope.")
 
@@ -543,26 +565,47 @@ def list_project_memory_messages(project_key, *, with_metadata=False):
     budget_exhausted = False
 
     with connect() as db:
-        # Keep metadata, chunk counting and admitted body reads in one snapshot.
-        db.execute("BEGIN")
-        metadata_cursor = db.execute(
-            """SELECT id, conversation_id, role,
-                      length(CAST(content AS BLOB)) AS content_bytes, created_at
-               FROM messages
-               WHERE project_key = ?
-                 AND role IN ('user', 'assistant')
-               ORDER BY conversation_id, id
-               LIMIT ?""",
-            (project_key, PROJECT_MEMORY_MAX_MESSAGES_SCANNED),
-        )
-        for row in metadata_cursor:
-            messages_scanned += 1
-            remaining_chars = (
-                PROJECT_MEMORY_MAX_CONTENT_CHARS - content_chars_processed
+        # The byte chunks are UTF-8 only when the SQLite database encoding is
+        # UTF-8. Fail closed for unusual legacy databases with another encoding.
+        encoding_row = db.execute("PRAGMA encoding").fetchone()
+        if not encoding_row or encoding_row[0] != "UTF-8":
+            budget_exhausted = True
+        else:
+            # Keep metadata, chunk validation and admitted body reads in one
+            # SQLite snapshot so the storage class cannot change between them.
+            db.execute("BEGIN")
+            metadata_cursor = db.execute(
+                """SELECT id, conversation_id, role,
+                          typeof(content) AS content_storage_class,
+                          length(CAST(content AS BLOB)) AS content_bytes,
+                          created_at
+                   FROM messages
+                   WHERE project_key = ?
+                     AND role IN ('user', 'assistant')
+                   ORDER BY conversation_id, id
+                   LIMIT ?""",
+                (project_key, PROJECT_MEMORY_MAX_MESSAGES_SCANNED),
             )
-            content_bytes = int(row["content_bytes"] or 0)
-            measured_chars = None
-            if content_bytes > remaining_chars:
+            for row in metadata_cursor:
+                messages_scanned += 1
+                remaining_chars = (
+                    PROJECT_MEMORY_MAX_CONTENT_CHARS - content_chars_processed
+                )
+
+                # TEXT affinity permits BLOB values. Reject every non-TEXT
+                # storage class before asking SQLite for any content bytes.
+                if row["content_storage_class"] != "text":
+                    budget_exhausted = True
+                    break
+
+                content_bytes = row["content_bytes"]
+                if not isinstance(content_bytes, int) or content_bytes < 0:
+                    budget_exhausted = True
+                    break
+
+                # Validate and count every candidate, including candidates
+                # whose byte length appears small enough. Byte length alone
+                # cannot establish valid UTF-8.
                 measured_chars = _count_project_memory_utf8_codepoints(
                     db, row["id"], project_key, content_bytes, remaining_chars
                 )
@@ -570,48 +613,51 @@ def list_project_memory_messages(project_key, *, with_metadata=False):
                     budget_exhausted = True
                     break
 
-            # The complete body is selected only after its UTF-8 character
-            # count is proven to fit the remaining aggregate budget.
-            body = db.execute(
-                """SELECT conversation_id, role, content, created_at
-                   FROM messages
-                   WHERE id = ? AND project_key = ?
-                     AND role IN ('user', 'assistant')""",
-                (row["id"], project_key),
-            ).fetchone()
-            if body is None:
-                budget_exhausted = True
-                break
-            content = str(body["content"] or "")
-            content_chars = len(content)
-            if (
-                content_chars > remaining_chars
-                or (measured_chars is not None and content_chars != measured_chars)
-            ):
-                budget_exhausted = True
-                break
-            messages.append({
-                "conversation_id": body["conversation_id"],
-                "role": body["role"],
-                "content": content,
-                "created_at": body["created_at"],
-            })
-            content_chars_processed += content_chars
+                # Recheck the storage class in SQL as part of the guarded body
+                # read. The selected projection remains exactly four columns.
+                body = db.execute(
+                    """SELECT conversation_id, role, content, created_at
+                       FROM messages
+                       WHERE id = ? AND project_key = ?
+                         AND role IN ('user', 'assistant')
+                         AND typeof(content) = 'text'""",
+                    (row["id"], project_key),
+                ).fetchone()
+                if body is None:
+                    budget_exhausted = True
+                    break
 
-        # Probe for a 501st matching row using metadata only.
-        if (
-            not budget_exhausted
-            and messages_scanned == PROJECT_MEMORY_MAX_MESSAGES_SCANNED
-        ):
-            has_more = db.execute(
-                """SELECT 1 FROM messages
-                   WHERE project_key = ?
-                     AND role IN ('user', 'assistant')
-                   ORDER BY conversation_id, id
-                   LIMIT 1 OFFSET ?""",
-                (project_key, PROJECT_MEMORY_MAX_MESSAGES_SCANNED),
-            ).fetchone()
-            budget_exhausted = has_more is not None
+                content = body["content"]
+                if not isinstance(content, str):
+                    budget_exhausted = True
+                    break
+                content_chars = len(content)
+                if content_chars != measured_chars or content_chars > remaining_chars:
+                    budget_exhausted = True
+                    break
+
+                messages.append({
+                    "conversation_id": body["conversation_id"],
+                    "role": body["role"],
+                    "content": content,
+                    "created_at": body["created_at"],
+                })
+                content_chars_processed += content_chars
+
+            # Probe for a 501st matching row using metadata only.
+            if (
+                not budget_exhausted
+                and messages_scanned == PROJECT_MEMORY_MAX_MESSAGES_SCANNED
+            ):
+                has_more = db.execute(
+                    """SELECT 1 FROM messages
+                       WHERE project_key = ?
+                         AND role IN ('user', 'assistant')
+                       ORDER BY conversation_id, id
+                       LIMIT 1 OFFSET ?""",
+                    (project_key, PROJECT_MEMORY_MAX_MESSAGES_SCANNED),
+                ).fetchone()
+                budget_exhausted = has_more is not None
 
     if not with_metadata:
         return messages
@@ -622,11 +668,12 @@ def list_project_memory_messages(project_key, *, with_metadata=False):
         "budget_exhausted": budget_exhausted,
     }
 
-
 def save_message(
     conversation_id, role, content, images=None, document=None, title=None,
     project_key=None,
 ):
+    if not isinstance(content, str):
+        raise TypeError("Message content must be a string.")
     if project_key not in (None, PROJECT_MEMORY_KEY):
         raise ValueError("Unsupported message project association.")
     timestamp = now()
@@ -655,7 +702,7 @@ def save_message(
 
             candidate = " ".join(title.split()) if isinstance(title, str) else ""
             if not candidate and conversation and conversation["title"] == "New conversation":
-                candidate = " ".join(str(content or "").split())
+                candidate = " ".join(content.split())
                 candidate = re.split(r"(?<=[.!?])\s+", candidate, maxsplit=1)[0]
                 if len(candidate) > 60:
                     candidate = candidate[:57].rstrip() + "…"
@@ -1647,11 +1694,13 @@ def get_latest_execution(conversation_id, after_seq=0):
 def _count_project_memory_utf8_codepoints(
     db, message_id, project_key, byte_length, character_budget,
 ):
-    """Count UTF-8 code points in bounded BLOB chunks, stopping at the budget."""
-    # A valid UTF-8 code point needs at most four bytes.
+    """Strictly validate and count UTF-8 code points from bounded BLOB chunks."""
+    # A valid UTF-8 code point needs at most four bytes, so this lower bound
+    # proves the row cannot fit without reading any content chunks.
     if byte_length > character_budget * 4:
         return None
 
+    decoder = codecs.getincrementaldecoder("utf-8")("strict")
     counted = 0
     byte_offset = 1
     while byte_offset <= byte_length:
@@ -1665,15 +1714,23 @@ def _count_project_memory_utf8_codepoints(
         if row is None:
             return None
         chunk = row["chunk"]
-        if not isinstance(chunk, bytes) or not chunk:
+        if not isinstance(chunk, bytes) or not chunk or len(chunk) > 8192:
             return None
-        for octet in chunk:
-            # UTF-8 continuation bytes have the high-bit pattern 10xxxxxx.
-            if (octet & 0xC0) != 0x80:
-                counted += 1
-                if counted > character_budget:
-                    return None
+        try:
+            decoded = decoder.decode(chunk, final=False)
+        except UnicodeDecodeError:
+            return None
+        counted += len(decoded)
+        if counted > character_budget:
+            return None
         byte_offset += len(chunk)
 
-    return counted if byte_offset - 1 == byte_length else None
+    # final=True rejects a truncated multi-byte sequence left in the decoder.
+    try:
+        counted += len(decoder.decode(b"", final=True))
+    except UnicodeDecodeError:
+        return None
 
+    if counted > character_budget:
+        return None
+    return counted if byte_offset - 1 == byte_length else None
