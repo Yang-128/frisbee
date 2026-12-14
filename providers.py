@@ -3,6 +3,7 @@ import re
 from datetime import date, datetime, timezone
 
 from reasoning import (
+    ALL_REASONING_EFFORTS,
     reasoning_capabilities,
     register_reasoning_capability,
     clear_reasoning_capabilities,
@@ -392,6 +393,8 @@ def openrouter_chat_models(catalog, *, free_only=False):
         reasoning_data = model.get("reasoning")
         if isinstance(reasoning_data, dict) and "supported_efforts" in reasoning_data:
             efforts = reasoning_data.get("supported_efforts")
+            if efforts is None:
+                efforts = list(ALL_REASONING_EFFORTS)
             if isinstance(efforts, list) and efforts:
                 register_reasoning_capability(
                     "openrouter",
@@ -592,7 +595,7 @@ def get_available_models(provider_name, *, strict=False):
                 models.append({
                     "id": model_id,
                     "name": model_display_name(model_id),
-                    "context_length": getattr(model, "context_length", 0) or 0,
+                    "context_length": getattr(model, "context_length", 1_048_576) or 1_048_576,
                     "capabilities": {
                         "text": True,
                         "image": True,
