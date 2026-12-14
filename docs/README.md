@@ -1,4 +1,4 @@
-# My AI Agent — Developer Documentation
+# Frisbee — Developer Documentation
 
 ## Documentation index
 - [Extension manifest specification](EXTENSION_MANIFEST.md)
