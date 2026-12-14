@@ -655,6 +655,11 @@ class StorageProjectMemoryTests(unittest.TestCase):
                 storage.init_db()
                 conversation_id = storage.create_conversation()
                 storage.save_message(conversation_id, "user", content, project_key="frisbee")
+                with storage.connect() as db:
+                    message_id = db.execute(
+                        "SELECT id FROM messages WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()["id"]
 
                 statements = []
                 calls = []
@@ -671,21 +676,33 @@ class StorageProjectMemoryTests(unittest.TestCase):
                         "frisbee", with_metadata=True,
                     )
 
+        metadata_calls = [
+            (sql, params) for sql, params in calls
+            if sql.startswith("SELECT id, conversation_id, role,")
+        ]
         chunk_calls = [
-            params for sql, params in calls
+            (sql, params) for sql, params in calls
             if sql.startswith("SELECT substr(CAST(content AS BLOB)")
         ]
-        complete_body_queries = [
-            sql for sql in statements
+        complete_body_calls = [
+            (sql, params) for sql, params in calls
             if sql.startswith(
                 "SELECT conversation_id, role, content, created_at FROM messages"
             )
         ]
-        self.assertEqual([params[0] for params in chunk_calls], [1, 8193, 16385, 24577])
-        self.assertEqual([params[1] for params in chunk_calls], [8192, 8192, 8192, 8192])
+        self.assertEqual(len(metadata_calls), 1)
+        self.assertEqual(metadata_calls[0][1], ("frisbee", 500))
+        self.assertEqual(len(complete_body_calls), 1)
+        self.assertEqual(complete_body_calls[0][1], (message_id, "frisbee"))
+        self.assertIn("typeof(content) AS content_storage_class", metadata_calls[0][0])
+        self.assertIn("length(CAST(content AS BLOB)) AS content_bytes", metadata_calls[0][0])
+        self.assertEqual([params[0] for _, params in chunk_calls], [1, 8193, 16385, 24577])
+        self.assertEqual([params[1] for _, params in chunk_calls], [8192, 8192, 8192, 8192])
+        self.assertTrue(all(
+            params[2:] == (message_id, "frisbee") for _, params in chunk_calls
+        ))
         self.assertEqual(chunk_lengths, [8192, 8192, 8192, 3])
-        self.assertEqual(len(complete_body_queries), 1)
-        self.assertIn("AND typeof(content) = 'text'", complete_body_queries[0])
+        self.assertIn("AND typeof(content) = 'text'", complete_body_calls[0][0])
         self.assertEqual(retrieval["messages"][0]["content"], content)
         self.assertEqual(retrieval["messages_scanned"], 1)
         self.assertEqual(retrieval["content_chars_processed"], len(content))
