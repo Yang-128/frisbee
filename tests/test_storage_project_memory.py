@@ -815,6 +815,84 @@ class StorageProjectMemoryTests(unittest.TestCase):
         # two-emoji candidate is rejected by the byte lower bound at 0 remaining.
         self.assertEqual(len(chunk_calls), 1)
 
+    def test_legacy_title_migrations_skip_blob_and_invalid_utf8_without_full_body_reads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "legacy-title-content.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                blob_conversation = storage.create_conversation()
+                invalid_conversation = storage.create_conversation()
+                with storage.connect() as db:
+                    db.execute(
+                        "UPDATE conversations SET title = ? WHERE id = ?",
+                        ("A" * 45, blob_conversation),
+                    )
+                    db.execute(
+                        "UPDATE conversations SET title = ? WHERE id = ?",
+                        ("B" * 45, invalid_conversation),
+                    )
+                    db.execute(
+                        "DROP TRIGGER IF EXISTS messages_content_text_insert"
+                    )
+                    db.execute(
+                        """INSERT INTO messages
+                           (conversation_id, role, content, created_at, project_key)
+                           VALUES (?, 'user', ?, 'created', 'frisbee')""",
+                        (blob_conversation, sqlite3.Binary(b"\x80" * 300_000)),
+                    )
+                    db.execute(
+                        """INSERT INTO messages
+                           (conversation_id, role, content, created_at, project_key)
+                           VALUES (?, 'user', CAST(? AS TEXT), 'created', 'frisbee')""",
+                        (invalid_conversation, sqlite3.Binary(b"\x80\xFF")),
+                    )
+                    db.execute("PRAGMA user_version = 0")
+
+                statements = []
+                original_connect = storage.connect
+                with patch.object(
+                    storage,
+                    "connect",
+                    side_effect=lambda: _TrackingConnection(
+                        original_connect(), statements
+                    ),
+                ):
+                    storage.init_db()
+
+                with storage.connect() as db:
+                    titles = {
+                        row["id"]: row["title"]
+                        for row in db.execute(
+                            "SELECT id, title FROM conversations WHERE id IN (?, ?)",
+                            (blob_conversation, invalid_conversation),
+                        )
+                    }
+                    storage_classes = [
+                        row["storage_class"]
+                        for row in db.execute(
+                            """SELECT typeof(content) AS storage_class
+                               FROM messages
+                               WHERE conversation_id IN (?, ?)
+                               ORDER BY id""",
+                            (blob_conversation, invalid_conversation),
+                        )
+                    ]
+
+        self.assertEqual(titles[blob_conversation], "A" * 45)
+        self.assertEqual(titles[invalid_conversation], "B" * 45)
+        self.assertEqual(storage_classes, ["blob", "text"])
+        migration_reads = [
+            sql for sql in statements
+            if "substr(CAST(m.content AS BLOB), 1, 512)" in sql
+        ]
+        self.assertEqual(len(migration_reads), 2)
+        self.assertFalse(any(
+            "SELECT m.content FROM messages" in sql for sql in statements
+        ))
+        self.assertTrue(all(
+            "typeof(m.content) = 'text'" in sql for sql in migration_reads
+        ))
+
     def test_valid_text_with_multiple_embedded_nuls_is_counted_and_admitted(self):
         content = "\0first\0middle\0last\0"
         with tempfile.TemporaryDirectory() as directory:
