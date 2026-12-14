@@ -117,6 +117,12 @@ CONTEXTUAL_CONTINUATION = re.compile(
 )
 
 
+CALCULATION_HINT = re.compile(
+    r"\\b(?:calculate|percentage|unit conversion|sum of|average of|"
+    r"group(?:ed)? totals|group by|convert [+-]?\\d)\\b",
+    re.I,
+)
+
 EXTERNAL_HINT = re.compile(
     r"\b(?:my|our|today|tomorrow|yesterday|"
     r"currently|current|recent|latest|"
@@ -149,6 +155,8 @@ def should_skip_tool_registry(
     text = " ".join(str(message or "").lower().split())
     if GREETING_ONLY.fullmatch(text):
         return True
+    if CALCULATION_HINT.search(text):
+        return False
     selected_apps = any(
         re.search(pattern, text, re.I)
         for pattern in PATTERNS.values()
