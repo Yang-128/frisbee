@@ -123,7 +123,7 @@ class ExecutionStatusTests(unittest.TestCase):
             {"path": "report.txt", "content": "source"},
         )
 
-    def test_resumed_execution_records_previous_run(self):
+    def test_resumed_execution_preserves_root_request_and_prior_events(self):
         message_id = storage.save_message(
             "conversation-1", "user", "Schedule my rehearsal."
         )
@@ -131,16 +131,47 @@ class ExecutionStatusTests(unittest.TestCase):
             "run-first", "conversation-1",
             origin_message_id=message_id,
         )
-        storage.append_execution_event("run-first", "run_failed", "failed")
+        storage.append_execution_event(
+            "run-first", "tool_start", "running",
+            step_id="call-1", detail="mcp_create_calendar_events",
+        )
+        storage.append_execution_event(
+            "run-first", "run_failed", "failed"
+        )
 
+        continuation_id = storage.save_message(
+            "conversation-1", "user", "Complete it."
+        )
         storage.start_execution(
             "run-second", "conversation-1",
-            origin_message_id=message_id,
+            origin_message_id=continuation_id,
             resume_of_run_id="run-first",
         )
+        storage.append_execution_event(
+            "run-second", "tool_failed", "failed",
+            step_id="call-1", detail="mcp_create_calendar_events",
+        )
+        storage.append_execution_event("run-second", "run_failed", "failed")
+
         execution = storage.get_execution("run-second")
-        self.assertEqual(execution["run"]["origin_message_id"], message_id)
+        self.assertEqual(
+            execution["run"]["origin_message_id"], continuation_id
+        )
         self.assertEqual(execution["run"]["resume_of_run_id"], "run-first")
+
+        recoverable = storage.get_latest_recoverable_execution("conversation-1")
+        self.assertEqual(
+            recoverable["originating_message"]["id"], message_id
+        )
+        self.assertEqual(
+            recoverable["originating_message"]["content"],
+            "Schedule my rehearsal.",
+        )
+        self.assertEqual(recoverable["run"]["origin_message_id"], continuation_id)
+        self.assertEqual(
+            [event["run_id"] for event in recoverable["events"]],
+            ["run-first", "run-first", "run-second", "run-second"],
+        )
 
     def test_latest_completed_run_prevents_stale_failure_recovery(self):
         message_id = storage.save_message(
