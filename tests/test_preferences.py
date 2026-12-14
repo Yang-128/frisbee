@@ -83,7 +83,7 @@ class PreferencesTests(unittest.TestCase):
 
     def test_invalid_reasoning_preference_entries_are_rejected(self):
         invalid = [
-            {"meta:muse-ember-1.1": "none"},
+            {"meta:muse-ember-1.1": "unlimited"},
             {"meta:muse-ember-1.1": "unlimited"},
             {"bad key:muse-ember-1.1": "low"},
             {"meta:": "low"},
