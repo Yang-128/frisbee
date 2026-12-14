@@ -1735,6 +1735,7 @@ class GitHubBrokerTests(unittest.TestCase):
             head={"ref": "agent/issue-123-other", "sha": publication["commit_sha"],
                   "repo": {"full_name": github_coding.REPOSITORY}},
         ) for index in range(100)]
+        page_one[1]["head"]["ref"], page_one[1]["base"]["ref"] = publication["branch"], "release/other"
         api.existing_pr_pages = {1: page_one, 2: [self.matching_pr(publication, number=200)]}
         with patch("github_coding._saved_token", return_value="fixture-token"), \
              patch("github_coding.GitHubAPI", return_value=api):
@@ -2436,6 +2437,89 @@ class GitHubBrokerTests(unittest.TestCase):
             self.assertEqual(pull["base"], "main")
             self.assertEqual(pull["head"], "feature")
             self.assertEqual(pull["changed_files"][0]["path"], "app.py")
+
+
+    def test_draft_pr_lookup_rejects_malformed_branch_references_before_pagination(self):
+        diagnostic = "GitHub returned incomplete pull-request identity metadata."
+        marker = "lookup-response-secret-marker"
+        malformed_refs = [
+            ("null value", None),
+            ("array value", [marker]),
+            ("object value", {"untrusted": marker}),
+            ("numeric value", 17),
+            ("boolean value", True),
+            ("empty", ""),
+            ("whitespace-only", " \t"),
+            ("leading whitespace", " " + marker),
+            ("trailing whitespace", marker + " "),
+            ("unicode whitespace", marker + "\u00a0branch"),
+            ("leading slash", "/" + marker + "/branch"),
+            ("trailing slash", marker + "/"),
+            ("repeated slash", marker + "//branch"),
+            ("traversal sequence", marker + "..branch"),
+            ("dot component", marker + "/./branch"),
+            ("parent component", marker + "/../branch"),
+            ("tilde", marker + "~branch"),
+            ("caret", marker + "^branch"),
+            ("colon", marker + ":branch"),
+            ("question mark", marker + "?branch"),
+            ("asterisk", marker + "*branch"),
+            ("opening bracket", marker + "[branch"),
+            ("backslash", marker + "\\branch"),
+            ("at-brace", marker + "@{branch"),
+            ("dot-leading component", marker + "/.hidden"),
+            ("trailing dot", marker + "."),
+            ("lock suffix", marker + ".lock"),
+            ("single at", "@"),
+        ]
+
+        for field in ("head", "base"):
+            for case, invalid_ref in malformed_refs:
+                with self.subTest(field=field, case=case):
+                    publication, base, commit, parent = self.publication(
+                        {"status": "passed", "exit_code": 0}
+                    )
+                    page_one = [
+                        self.matching_pr(
+                            publication,
+                            number=index + 1,
+                            head={
+                                "ref": "release/valid-head",
+                                "sha": publication["commit_sha"],
+                                "repo": {"full_name": github_coding.REPOSITORY},
+                            },
+                            base={
+                                "ref": "release/valid-base",
+                                "sha": publication["base_branch_sha"],
+                                "repo": {"full_name": github_coding.REPOSITORY},
+                            },
+                        )
+                        for index in range(100)
+                    ]
+                    page_one[98][field]["ref"] = invalid_ref
+                    api = self.FakeAPI(base, commit, parent)
+                    api.existing_pr_pages = {
+                        1: page_one,
+                        2: [self.matching_pr(publication, number=200)],
+                    }
+                    with (
+                        patch("github_coding._saved_token", return_value="fixture-token"),
+                        patch("github_coding.GitHubAPI", return_value=api),
+                        patch.object(api, "issue", wraps=api.issue) as issue_fetch,
+                    ):
+                        with self.assertRaises(CodingError) as raised:
+                            github_coding.open_pull_request(123, publication)
+                        issue_fetch.assert_not_called()
+
+                    self.assertEqual(str(raised.exception), diagnostic)
+                    self.assertNotIn(marker, str(raised.exception))
+                    self.assertEqual(len(api.requests), 1)
+                    method, path, _payload = api.requests[0]
+                    self.assertEqual(method, "GET")
+                    self.assertIn("&page=1", path)
+                    self.assertNotIn("&page=2", path)
+                    self.assertFalse(any(method == "POST" for method, _, _ in api.requests))
+                    self.assertIsNone(api.pr_payload)
 
 if __name__ == "__main__":
     unittest.main()
