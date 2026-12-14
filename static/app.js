@@ -471,8 +471,9 @@ function populateModelSelector() {
   const free = catalog?.is_free_catalog === false ? [] : (catalog?.models || []);
   const preferred = free.find(model => model.id === provider?.default_model);
   const recommended = catalog?.configured ? (preferred || free[0]) : preferred;
+  const catalogModels = catalog?.configured ? (catalog?.models || []) : [];
   const choices = new Map();
-  for (const model of [...(catalog?.configured ? free : []), ...(provider?.models || [])]) {
+  for (const model of [...catalogModels, ...(provider?.models || [])]) {
     if (!choices.has(model.id)) choices.set(model.id, model);
   }
   if (!automaticModel && !choices.has(selectedModel)) automaticModel = true;
