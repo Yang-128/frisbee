@@ -2484,8 +2484,6 @@ def search_project_memory(query, *, issue_number=None, limit=5):
         content = str(message.get("content") or "")
         lowered = content.casefold()
         overlap = sum(term in lowered for term in terms)
-        if not overlap:
-            continue
         issue_bonus = 8 if issue_number and re.search(
             rf"(?i)(?:issue\s*)?#\s*{issue_number}\b", content
         ) else 0
@@ -2503,12 +2501,13 @@ def search_project_memory(query, *, issue_number=None, limit=5):
         message_created_at = str(message.get("created_at") or "")
         if message_created_at > current_match["project_match_at"]:
             current_match["project_match_at"] = message_created_at
-        excerpt = _snippet(content, terms)
-        if excerpt:
-            _retain_best_excerpt(
-                current_match["candidates"],
-                (overlap + issue_bonus, f"{message['role']}: {excerpt}"),
-            )
+        if overlap:
+            excerpt = _snippet(content, terms)
+            if excerpt:
+                _retain_best_excerpt(
+                    current_match["candidates"],
+                    (overlap + issue_bonus, f"{message['role']}: {excerpt}"),
+                )
 
     finish_conversation(current_match)
     results = [{
