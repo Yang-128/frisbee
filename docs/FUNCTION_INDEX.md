@@ -642,36 +642,36 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 440 | function | `get_conversation_for_retry` |
 | 496 | function | `get_project_conversation` |
 | 535 | function | `list_project_memory_messages` |
-| 596 | function | `save_message` |
-| 644 | function | `parse_reset_seconds` |
-| 664 | function | `record_usage` |
-| 727 | function | `record_provider_request` |
-| 790 | function | `get_daily_usage` |
-| 1030 | function | `record_turn_usage` |
-| 1047 | function | `get_turn_usage` |
-| 1096 | function | `get_tool_settings` |
-| 1105 | function | `set_tools_enabled` |
-| 1118 | function | `set_tool_enabled` |
-| 1122 | function | `get_user_preferences` |
-| 1133 | function | `set_user_preferences` |
-| 1151 | function | `list_workflows` |
-| 1174 | function | `get_workflow` |
-| 1197 | function | `save_workflow` |
-| 1240 | function | `replace_workflows` |
-| 1269 | function | `delete_workflow` |
-| 1292 | function | `create_workflow_run` |
-| 1321 | function | `update_workflow_run` |
-| 1332 | function | `activate_workflow_run` |
-| 1351 | function | `finish_workflow_run_for_execution` |
-| 1371 | function | `list_workflow_runs` |
-| 1385 | function | `list_recent_workflow_runs` |
-| 1403 | function | `save_workflow_run_step` |
-| 1441 | function | `get_workflow_run` |
-| 1481 | function | `start_execution` |
-| 1494 | function | `append_execution_event` |
-| 1537 | function | `resolve_execution_approval` |
-| 1582 | function | `get_execution` |
-| 1606 | function | `get_latest_execution` |
+| 607 | function | `save_message` |
+| 655 | function | `parse_reset_seconds` |
+| 675 | function | `record_usage` |
+| 738 | function | `record_provider_request` |
+| 801 | function | `get_daily_usage` |
+| 1041 | function | `record_turn_usage` |
+| 1058 | function | `get_turn_usage` |
+| 1107 | function | `get_tool_settings` |
+| 1116 | function | `set_tools_enabled` |
+| 1129 | function | `set_tool_enabled` |
+| 1133 | function | `get_user_preferences` |
+| 1144 | function | `set_user_preferences` |
+| 1162 | function | `list_workflows` |
+| 1185 | function | `get_workflow` |
+| 1208 | function | `save_workflow` |
+| 1251 | function | `replace_workflows` |
+| 1280 | function | `delete_workflow` |
+| 1303 | function | `create_workflow_run` |
+| 1332 | function | `update_workflow_run` |
+| 1343 | function | `activate_workflow_run` |
+| 1362 | function | `finish_workflow_run_for_execution` |
+| 1382 | function | `list_workflow_runs` |
+| 1396 | function | `list_recent_workflow_runs` |
+| 1414 | function | `save_workflow_run_step` |
+| 1452 | function | `get_workflow_run` |
+| 1492 | function | `start_execution` |
+| 1505 | function | `append_execution_event` |
+| 1548 | function | `resolve_execution_approval` |
+| 1593 | function | `get_execution` |
+| 1617 | function | `get_latest_execution` |
 
 ### `task_approval.py`
 
@@ -807,9 +807,9 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 420 | async function | `ChatIntentAssessmentIntegrationTests._consume_stream.collect` |
 | 424 | function | `ChatIntentAssessmentIntegrationTests._streaming_chat_patches` |
 | 440 | function | `ChatIntentAssessmentIntegrationTests.test_project_opted_in_turn_excludes_personal_history_and_global_history_tools` |
-| 555 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_replaces_provider_text_and_attachments` |
-| 627 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_without_attachments_drops_persisted_attachments` |
-| 670 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_concurrent_newer_project_message_before_provider_call` |
+| 556 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_replaces_provider_text_and_attachments` |
+| 629 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_without_attachments_drops_persisted_attachments` |
+| 673 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_concurrent_newer_project_message_before_provider_call` |
 
 ### `tests/test_coding_agent.py`
 
@@ -845,25 +845,26 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 15 | constant | `BASE` |
-| 17 | constant | `REV` |
-| 18 | constant | `FIRST` |
-| 19 | constant | `SECOND` |
-| 22 | class | `CodingChainTests` |
-| 23 | function | `CodingChainTests.setUp` |
-| 30 | function | `CodingChainTests.stage` |
-| 48 | function | `CodingChainTests.run_fixture` |
-| 55 | function | `CodingChainTests.test_workplace_memory_is_retrieved_only_when_explicitly_enabled` |
-| 73 | function | `CodingChainTests.test_workplace_memory_serialization_keeps_18000_character_cap` |
-| 89 | function | `CodingChainTests.test_handoff_across_providers` |
-| 98 | function | `CodingChainTests.test_resume_after_restart` |
-| 109 | function | `CodingChainTests.test_checkpoint_different_base_rejected` |
-| 116 | function | `CodingChainTests.test_unverified_candidate_does_not_run` |
-| 122 | function | `CodingChainTests.test_duplicate_and_unsupported_models_rejected` |
-| 127 | function | `CodingChainTests.test_free_catalog_excludes_paid_non_tool_and_small_context` |
-| 146 | function | `CodingChainTests.test_protected_checkpoint_paths` |
-| 154 | function | `CodingChainTests.test_pgp_private_key_is_absent_from_opted_in_provider_request_messages` |
-| 411 | function | `CodingChainTests.test_full_pgp_adversarial_matrix_is_absent_from_real_provider_prompt_messages` |
+| 11 | function | `_retrieval_metadata` |
+| 24 | constant | `BASE` |
+| 26 | constant | `REV` |
+| 27 | constant | `FIRST` |
+| 28 | constant | `SECOND` |
+| 31 | class | `CodingChainTests` |
+| 32 | function | `CodingChainTests.setUp` |
+| 39 | function | `CodingChainTests.stage` |
+| 57 | function | `CodingChainTests.run_fixture` |
+| 64 | function | `CodingChainTests.test_workplace_memory_is_retrieved_only_when_explicitly_enabled` |
+| 82 | function | `CodingChainTests.test_workplace_memory_serialization_keeps_18000_character_cap` |
+| 98 | function | `CodingChainTests.test_handoff_across_providers` |
+| 107 | function | `CodingChainTests.test_resume_after_restart` |
+| 118 | function | `CodingChainTests.test_checkpoint_different_base_rejected` |
+| 125 | function | `CodingChainTests.test_unverified_candidate_does_not_run` |
+| 131 | function | `CodingChainTests.test_duplicate_and_unsupported_models_rejected` |
+| 136 | function | `CodingChainTests.test_free_catalog_excludes_paid_non_tool_and_small_context` |
+| 155 | function | `CodingChainTests.test_protected_checkpoint_paths` |
+| 163 | function | `CodingChainTests.test_pgp_private_key_is_absent_from_opted_in_provider_request_messages` |
+| 420 | function | `CodingChainTests.test_full_pgp_adversarial_matrix_is_absent_from_real_provider_prompt_messages` |
 
 ### `tests/test_coding_external.py`
 
@@ -1204,8 +1205,9 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 214 | function | `StorageProjectMemoryTests.test_legacy_project_key_migrates_to_frisbee_without_losing_message_data` |
 | 269 | function | `StorageProjectMemoryTests.test_retry_transcript_rejects_a_newer_project_user_message` |
 | 283 | function | `StorageProjectMemoryTests.test_project_memory_retrieval_enforces_row_and_content_budgets` |
-| 327 | function | `StorageProjectMemoryTests.test_legacy_project_key_is_rejected_for_new_scope_operations` |
-| 337 | function | `StorageProjectMemoryTests.test_unknown_project_association_is_rejected` |
+| 328 | function | `StorageProjectMemoryTests.test_project_memory_rejects_single_oversized_message_without_clipping` |
+| 348 | function | `StorageProjectMemoryTests.test_legacy_project_key_is_rejected_for_new_scope_operations` |
+| 358 | function | `StorageProjectMemoryTests.test_unknown_project_association_is_rejected` |
 
 ### `tests/test_terminal_runner.py`
 
@@ -1274,7 +1276,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 7 | function | `_retrieval_metadata` |
 | 16 | class | `WorkplaceMemoryTests` |
 | 18 | function | `WorkplaceMemoryTests.test_returns_only_project_conversations_and_redacts_secrets` |
-| 36 | function | `WorkplaceMemoryTests.test_empty_memory_returns_empty_results` |
+| 37 | function | `WorkplaceMemoryTests.test_ranking_keeps_issue_bonus_and_latest_activity_from_nonmatching_messages` |
+| 75 | function | `WorkplaceMemoryTests.test_empty_memory_returns_empty_results` |
 
 ### `tests/test_workplace_memory_security.py`
 
@@ -1527,41 +1530,41 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 2437 | function | `_retain_top_conversation` |
 | 2453 | function | `search_project_memory` |
 | 2472 | function | `search_project_memory.finish_conversation` |
-| 2543 | function | `_pgp_fuzzy_word` |
-| 2547 | constant | `_PGP_BEGIN_WORD` |
-| 2548 | constant | `_PGP_PGP_WORD` |
-| 2549 | constant | `_PGP_PRIVATE_WORD_PREFIX` |
-| 2552 | constant | `_PGP_SECRET_WORD_PREFIX` |
-| 2555 | constant | `_PGP_KEY_WORD_PREFIX` |
-| 2556 | constant | `_PGP_SUBKEY_WORD_PREFIX` |
-| 2559 | constant | `_PGP_BLOCK_WORD_PREFIX` |
-| 2562 | constant | `_PGP_PRIVATE_BEGIN_CANDIDATE` |
-| 2569 | constant | `_PGP_ANY_BEGIN_CANDIDATE` |
-| 2572 | constant | `_PGP_ANY_END_CANDIDATE` |
-| 2575 | constant | `_PGP_PRIVATE_OPEN_LINE` |
-| 2581 | constant | `_PGP_PRIVATE_CLOSE_LINE` |
-| 2587 | constant | `_PGP_PUBLIC_OPEN_LINE` |
-| 2591 | constant | `_PGP_PUBLIC_CLOSE_LINE` |
-| 2595 | constant | `_PGP_REDACTION` |
-| 2598 | function | `_pgp_line_spans` |
-| 2617 | function | `_pgp_markdown_code_line_sets` |
-| 2693 | class | `_pgp_markdown_code_line_sets._PGPHTMLTagParser` |
-| 2702 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser.__init__` |
-| 2712 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser._source_offset` |
-| 2721 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser.handle_starttag` |
-| 2726 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser.handle_startendtag` |
-| 2730 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser.handle_endtag` |
-| 2735 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser.handle_data` |
-| 2739 | function | `_pgp_markdown_code_line_sets._html_events` |
-| 2747 | function | `_pgp_markdown_code_line_sets._apply_html_event` |
-| 2789 | function | `_pgp_markdown_code_line_sets._validated_map` |
-| 2908 | function | `_pgp_markdown_fenced_lines` |
-| 2914 | function | `_pgp_markdown_indented_code_lines` |
-| 2924 | function | `_pgp_candidate_lines` |
-| 2936 | function | `_pgp_expected` |
-| 2947 | function | `_pgp_footer_identity` |
-| 2961 | function | `_pgp_parse_independent_armor` |
-| 2989 | function | `_redact_pgp_private_key_armor` |
+| 2542 | function | `_pgp_fuzzy_word` |
+| 2546 | constant | `_PGP_BEGIN_WORD` |
+| 2547 | constant | `_PGP_PGP_WORD` |
+| 2548 | constant | `_PGP_PRIVATE_WORD_PREFIX` |
+| 2551 | constant | `_PGP_SECRET_WORD_PREFIX` |
+| 2554 | constant | `_PGP_KEY_WORD_PREFIX` |
+| 2555 | constant | `_PGP_SUBKEY_WORD_PREFIX` |
+| 2558 | constant | `_PGP_BLOCK_WORD_PREFIX` |
+| 2561 | constant | `_PGP_PRIVATE_BEGIN_CANDIDATE` |
+| 2568 | constant | `_PGP_ANY_BEGIN_CANDIDATE` |
+| 2571 | constant | `_PGP_ANY_END_CANDIDATE` |
+| 2574 | constant | `_PGP_PRIVATE_OPEN_LINE` |
+| 2580 | constant | `_PGP_PRIVATE_CLOSE_LINE` |
+| 2586 | constant | `_PGP_PUBLIC_OPEN_LINE` |
+| 2590 | constant | `_PGP_PUBLIC_CLOSE_LINE` |
+| 2594 | constant | `_PGP_REDACTION` |
+| 2597 | function | `_pgp_line_spans` |
+| 2616 | function | `_pgp_markdown_code_line_sets` |
+| 2692 | class | `_pgp_markdown_code_line_sets._PGPHTMLTagParser` |
+| 2701 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser.__init__` |
+| 2711 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser._source_offset` |
+| 2720 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser.handle_starttag` |
+| 2725 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser.handle_startendtag` |
+| 2729 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser.handle_endtag` |
+| 2734 | function | `_pgp_markdown_code_line_sets._PGPHTMLTagParser.handle_data` |
+| 2738 | function | `_pgp_markdown_code_line_sets._html_events` |
+| 2746 | function | `_pgp_markdown_code_line_sets._apply_html_event` |
+| 2788 | function | `_pgp_markdown_code_line_sets._validated_map` |
+| 2907 | function | `_pgp_markdown_fenced_lines` |
+| 2913 | function | `_pgp_markdown_indented_code_lines` |
+| 2923 | function | `_pgp_candidate_lines` |
+| 2935 | function | `_pgp_expected` |
+| 2946 | function | `_pgp_footer_identity` |
+| 2960 | function | `_pgp_parse_independent_armor` |
+| 2988 | function | `_redact_pgp_private_key_armor` |
 
 ## JavaScript
 
