@@ -1,4 +1,4 @@
-name: Project checks (Python ${{ matrix.python-version }})
+name: Project checks
 
 on: [push, pull_request]
 
@@ -7,6 +7,7 @@ permissions:
 
 jobs:
   checks:
+    name: checks (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
