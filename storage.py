@@ -451,7 +451,7 @@ def init_db():
                     )
                     if content_prefix is None:
                         continue
-                    title = " ".join(content_prefix.split())
+                    title = " ".join(content_prefix.replace("\x00", " ").split())
                     if not title or title == "New conversation":
                         continue
                     old_title = candidates.pop(cid)
@@ -488,7 +488,7 @@ def init_db():
                 )
                 if opening_prefix is None:
                     continue
-                opening = " ".join(opening_prefix.split())
+                opening = " ".join(opening_prefix.replace("\x00", " ").split())
                 current = " ".join((row["title"] or "").split())
                 if not opening or current not in {
                     "New conversation", opening, opening[:45]

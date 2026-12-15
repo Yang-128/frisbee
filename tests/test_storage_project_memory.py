@@ -916,7 +916,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
                 invalid_conversation = storage.create_conversation()
                 valid_conversation = storage.create_conversation()
                 custom_conversation = storage.create_conversation()
-                valid_content = "C" * 45 + ". opening text " + "\\0" + "V" * 20_000 + "\\0"
+                valid_content = "C" * 45 + ". opening text " + "\0" + "V" * 20_000 + "\0"
                 custom_content = "Custom opening. " + "M" * 20_000
                 images = '["data:image/png;base64,AA=="]'
                 document = '{"path":"legacy.txt","content":"preserve me"}'
@@ -1137,9 +1137,9 @@ class StorageProjectMemoryTests(unittest.TestCase):
                         "UPDATE conversations SET title = 'New conversation' WHERE id = ?",
                         (split_utf8,),
                     )
-                automatic_content = "Opening title." + "\\0" + "x" * 10_000 + "\\0"
-                customized_content = "Different opening." + "\\0" + "y" * 10_000 + "\\0"
-                split_content = "z" * 511 + "🙂" + "tail" + "\\0"
+                automatic_content = "Opening title." + "\0" + "x" * 10_000 + "\0"
+                customized_content = "Different opening." + "\0" + "y" * 10_000 + "\0"
+                split_content = "z" * 511 + "🙂" + "tail" + "\0"
                 storage.save_message(automatic, "user", automatic_content)
                 storage.save_message(customized, "user", customized_content)
                 storage.save_message(split_utf8, "user", split_content)
