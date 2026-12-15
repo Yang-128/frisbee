@@ -1,5 +1,6 @@
 """Regression coverage for clarification recovery review findings."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import chat
@@ -199,6 +200,11 @@ class DocumentRetryRegressionTests(unittest.TestCase):
                 },
             ),
             patch.object(chat, "get_conversation_for_retry", return_value=conversation) as get_conversation_for_retry,
+            patch.object(
+                chat,
+                "reserve_retry_snapshot",
+                return_value=SimpleNamespace(renew=lambda: True, release=lambda: None),
+            ),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client", return_value=object()),
             patch.object(chat, "save_message") as save,
