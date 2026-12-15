@@ -671,7 +671,8 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
                 checkpoint(revision, after, progress)
             if not patch:
                 status = ("quota_blocked" if quota_status == "blocked" else
-                          "temporarily_unavailable" if quota_status == "temporarily_unavailable" else "no_changes")
+                          "temporarily_unavailable" if quota_status == "temporarily_unavailable" else
+                          "eligibility_blocked" if quota_status == "eligibility_or_request_failed" else "no_changes")
                 return {"status": status, "source_commit": revision, "patch": "",
                         "summary": summary, "reason": reason, "usage": totals, "checks": None,
                         "verification": verification_from_checks(None)}
@@ -709,6 +710,7 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
             result_status = (
                 "quota_blocked" if quota_status == "blocked" else
                 "temporarily_unavailable" if quota_status == "temporarily_unavailable" else
+                "eligibility_blocked" if quota_status == "eligibility_or_request_failed" else
                 (("review" if reason == "model finished" and not pending_plan(plan, reports) else "partial_review")
                  if verification["status"] == "passed" else
                  "checks_failed" if verification["status"] == "failed" else "untested")

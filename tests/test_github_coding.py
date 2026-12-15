@@ -141,14 +141,14 @@ class GitHubBrokerTests(unittest.TestCase):
             return httpx.Response(302, headers={"Location": "https://evil.example/steal"})
         with github_coding.GitHubAPI("x" * 40, transport=httpx.MockTransport(handler)) as api:
             with self.assertRaises(CodingError):
-                api.request("GET", "/repos/Yang-128/my-ai-agent")
+                api.request("GET", f"/repos/{github_coding.REPOSITORY}")
 
     def test_remote_source_pins_commit_and_filters_unsafe_paths(self):
         content = "print('ok')\n"
         encoded = base64.b64encode(content.encode()).decode()
         def handler(request):
             path = request.url.path
-            if path.endswith("/repos/Yang-128/my-ai-agent"):
+            if path.endswith("/repos/" + github_coding.REPOSITORY):
                 return httpx.Response(200, json={"full_name": github_coding.REPOSITORY, "default_branch": "main"})
             if path.endswith("/git/ref/heads/main"):
                 return httpx.Response(200, json={"object": {"sha": "a" * 40}})
