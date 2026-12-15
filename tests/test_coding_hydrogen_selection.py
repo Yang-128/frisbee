@@ -142,7 +142,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         )
         with (
             patch("coding_routes.github_connected", return_value=True),
-            patch("coding_routes.repository_is_public", return_value=True),
+            patch("github_coding.repository_is_public", return_value=True),
             patch("coding_routes.github_fetch_issue", return_value={
                 "title": "Investigate parser", "body": "AWS_SECRET_ACCESS_KEY=secret-value",
             }),
@@ -154,12 +154,12 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
 
     def test_secret_bearing_public_source_is_rejected_before_start_authorization(self):
         body = StartApprovalRequest(
-            issue=167, approved=True, consent_id="g" * 32,
+            issue=167, approved=True, consent_id="c" * 32,
             models=[HYDROGEN], use_github_source=True,
         )
         with (
             patch("coding_routes.github_connected", return_value=True),
-            patch("coding_routes.repository_is_public", return_value=True),
+            patch("github_coding.repository_is_public", return_value=True),
             patch("coding_routes.github_fetch_issue", return_value={
                 "title": "Public fixture repair", "body": "Fix the parser output.",
             }),

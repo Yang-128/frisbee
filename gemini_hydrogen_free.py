@@ -285,9 +285,14 @@ class GeminiHydrogenFreeAdapter:
     def __init__(self, api_key, *, previous_interaction_id=None, continuation_token=None,
                  client=None, verifier=verify_project):
         self.api_key = api_key
+        self._client, self._verifier = client, verifier
+        initial_verification = self._verifier(api_key)
+        initial_project_id = _get(initial_verification, "project_id")
+        if not isinstance(initial_project_id, str) or not initial_project_id:
+            raise HydrogenFreeTierError("The Gemini Free Tier adapter requires a verified owning project.")
+        self._verified_project_id = initial_project_id
         self.interaction_id = previous_interaction_id
         self.continuation_token = continuation_token
-        self._client, self._verifier = client, verifier
         self._sent_count = 0
         self._resume_pending = previous_interaction_id is not None and continuation_token is None
         self._system_instruction = None
@@ -428,9 +433,9 @@ class GeminiHydrogenFreeAdapter:
 
         quota_event = None
         project_id = _get(verification, "project_id")
-        expected_project_id = os.getenv("GEMINI_HYDROGEN_PROJECT_ID", "").strip()
-        if not isinstance(project_id, str) or not project_id or project_id != expected_project_id:
-            raise HydrogenFreeTierError("The verified Free Tier project identity is missing or inconsistent.")
+        if (not isinstance(project_id, str) or not project_id
+                or project_id != self._verified_project_id):
+            raise HydrogenFreeTierError("The verified Free Tier project identity changed before dispatch.")
         if project_id:
             def limit(name):
                 raw = os.getenv(name, "").strip()

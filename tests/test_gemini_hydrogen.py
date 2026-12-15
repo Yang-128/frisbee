@@ -277,7 +277,8 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 "fixture-key", access_token="token",
                 http_get=project_get(models=[
                     {"name": "models/gemini-4-hydrogen-001",
-                     "baseModelId": MODEL_ID}
+                     "baseModelId": MODEL_ID,
+                     "supportedGenerationMethods": ["generateContent"]}
                 ]),
             )
         self.assertEqual(result.project_id, PROJECT_ID)
