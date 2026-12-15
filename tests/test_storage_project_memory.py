@@ -987,7 +987,8 @@ class StorageProjectMemoryTests(unittest.TestCase):
                     messages = {
                         row["conversation_id"]: dict(row)
                         for row in db.execute(
-                            """SELECT conversation_id, content, created_at, images, document
+                            """SELECT conversation_id, hex(content) AS content_hex,
+                                      created_at, images, document
                                FROM messages WHERE conversation_id IN (?, ?, ?, ?)""",
                             (blob_conversation, invalid_conversation, valid_conversation, custom_conversation),
                         )
@@ -1006,11 +1007,13 @@ class StorageProjectMemoryTests(unittest.TestCase):
         self.assertEqual(titles[valid_conversation], "C" * 57 + "…")
         self.assertEqual(titles[custom_conversation], "My customized title")
         self.assertEqual(storage_classes, ["blob", "text", "text", "text"])
-        self.assertEqual(messages[valid_conversation]["content"], valid_content)
+        self.assertEqual(messages[blob_conversation]["content_hex"], "80" * 300_000)
+        self.assertEqual(messages[invalid_conversation]["content_hex"], "80FF")
+        self.assertEqual(messages[valid_conversation]["content_hex"], valid_content.encode("utf-8").hex().upper())
         self.assertEqual(messages[valid_conversation]["created_at"], "created-valid")
         self.assertEqual(messages[valid_conversation]["images"], images)
         self.assertEqual(messages[valid_conversation]["document"], document)
-        self.assertEqual(messages[custom_conversation]["content"], custom_content)
+        self.assertEqual(messages[custom_conversation]["content_hex"], custom_content.encode("utf-8").hex().upper())
         self.assertFalse(any("substr(CAST(m.content AS BLOB)" in sql for sql in statements))
         self.assertTrue(all(0 < size <= 512 for size in chunk_lengths))
 
@@ -1172,7 +1175,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
         self.assertEqual(titles[automatic], "Opening title.")
         self.assertEqual(titles[customized], "My customized title")
         self.assertEqual(titles[split_utf8], "z" * 57 + "…")
-        self.assertTrue(all(len(chunk) <= 512 for chunk in chunks))
+        self.assertTrue(all(0 < size <= 512 for size in chunks))
         self.assertNotIn("substr(CAST(content AS BLOB)", " ".join(statements))
         self.assertEqual(bodies[automatic], "Opening title. " + "x" * 10_000)
         self.assertEqual(bodies[customized], "Different opening. " + "y" * 10_000)
