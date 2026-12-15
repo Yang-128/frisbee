@@ -61,7 +61,7 @@ from provider_credentials import (
     validate_provider_key,
     CredentialValidationError,
 )
-from providers import SESSION_PROVIDER_KEYS, SESSION_PROVIDER_VALIDATION, credential_status, provider_key, EXTERNAL_CONNECTIONS, FREE_TIER_PAGES, discover_free_models, PROVIDERS, get_provider_client, get_provider_model, get_available_models
+from providers import SESSION_PROVIDER_KEYS, SESSION_PROVIDER_VALIDATION, credential_status, provider_key, EXTERNAL_CONNECTIONS, FREE_TIER_PAGES, discover_free_models, PROVIDERS, get_provider_client, get_provider_model, get_available_models, is_developer_only_model
 from tools import get_all_tool_definitions, execute_tool
 from workflows import (
     WorkflowError,
@@ -479,7 +479,10 @@ def check_free_models(provider: str = "openrouter"):
     if not provider_enabled(provider):
         raise HTTPException(409, "This provider is disabled or removed.")
     try:
-        models = discover_free_models(provider)
+        models = [
+            item for item in discover_free_models(provider)
+            if not is_developer_only_model(item.get("id"))
+        ]
     except Exception as error:
         raise HTTPException(502, f"Could not verify the free catalog for {PROVIDERS[provider]['name']}. Check the connection and API key, then retry.") from error
     return {"provider": provider, "models": models, "source": FREE_TIER_PAGES.get(provider) or PROVIDERS[provider]["setup_url"],

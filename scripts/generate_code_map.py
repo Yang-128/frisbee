@@ -515,6 +515,47 @@ def generate_feature_code_map():
         "",
     ])
 
+    section("Dedicated local application", "coding_app.py", [
+        (r"hydrogen_free_surface", "Server-only Free Tier developer-surface flag"),
+        (r"include_router", "Coding-only router registration"),
+    ])
+    section("Hydrogen Free Tier project and Interactions adapter", "gemini_hydrogen_free.py", [
+        (r"^def verify_project\b", "API-key project identity, Cloud Billing and model verification"),
+        (r"^def assert_safe_text\b", "Issue/context secret and personal-data screening"),
+        (r"^def assert_safe_snapshot\b", "Public source/checkpoint snapshot screening"),
+        (r"^def safe_tool_result\b", "Function argument and tool-output screening"),
+        (r"^class GeminiHydrogenFreeAdapter", "Official Google GenAI Interactions adapter"),
+        (r"^    def create\(", "Streaming, function calling, usage and continuation"),
+    ])
+    section("Coding route authorization and data boundary", "coding_routes.py", [
+        (r"^def hydrogen_free_surface\b", "Dedicated application authorization"),
+        (r"^def _validate_start\b", "Canonical model/surface/fallback/memory restrictions"),
+        (r"^def _start_snapshot\b", "Public source and checkpoint sanitization"),
+        (r"^def authorize_start\b", "One-time server-side start authorization"),
+    ])
+    section("Coding orchestration and recovery", "coding_chain.py", [
+        (r"^def hydrogen_free_candidate\b", "Verified Free Tier developer candidate"),
+        (r"^def hydrogen_quota_info\b", "Project/model-specific quota values and unknown state"),
+        (r"^def authorize\b", "Dispatch-time project and model revalidation"),
+        (r"^def run_chain\b", "Single-model Hydrogen routing and checkpoint continuation"),
+    ])
+    section("Normal Chat exclusion", "chat.py", [
+        (r"^def decide_extensions\b", "Extension-assessment server-side Hydrogen denial"),
+        (r"^def chat\b", "Normal Chat server-side Hydrogen denial"),
+    ])
+
+    output.extend([
+        "## Gemini 4 Hydrogen Standard Free Tier",
+        "",
+        "- **Surface:** coding_app.py is the isolated local developer application. The standard Frisbee application keeps hydrogen_free_surface=False; the dedicated server alone sets it true. Hydrogen is not included in the general model catalog or /api/free-models.",
+        "- **Identity:** providers.py classifies gemini-4-hydrogen as developer-only by canonical model identity, independent of provider-qualified aliases or :free suffixes.",
+        "- **Eligibility:** gemini_hydrogen_free.py maps the Gemini API key to its Cloud project, verifies project identity and disabled Cloud Billing, checks model availability, and requires exact-project operator attestations for AI Studio Free Tier/no-prepayment because no authoritative public API exposes those states.",
+        "- **Data boundary:** Hydrogen uses a verified public GitHub source snapshot only. Issue text, source, checkpoints, model function arguments and host tool results are screened before Interactions serialization; workplace memory is rejected.",
+        "- **Execution:** the official GenAI Interactions adapter declares host-side functions only; coding_agent.py validates and executes them in the existing Docker workspace. Provider interaction/continuation IDs are cursors, not task authority.",
+        "- **Quota and recovery:** storage.py tracks project-scoped requests and provider-reported input usage; RPM/TPM/RPD remain unknown unless explicitly supplied from the AI Studio dashboard. 429/503/network failures checkpoint and suspend without retry or provider fallback.",
+        "",
+    ])
+
     (DOCS / "FEATURE_CODE_MAP.md").write_text(
         "\n".join(output), encoding="utf-8"
     )

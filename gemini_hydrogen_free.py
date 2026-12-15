@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -35,7 +36,7 @@ _SECRET_PATTERNS = tuple(re.compile(x, re.I | re.S) for x in (
     r"\bgithub_pat_(?!abcdefghijklmno1234567890)(?![A-Za-z0-9_]*fixture)[A-Za-z0-9_]{20,}\b",
     r"\bAKIA(?!1234567890)[0-9A-Z]{16}\b",
     r"\bxox[baprs]-(?!1234567890-abcdefghijklmnop)[A-Za-z0-9-]{10,}\b",
-    r"(?im)^\s*(?:api[_-]?key|client[_-]?secret|password|passwd|access[_-]?token|refresh[_-]?token|private[_-]?key)\s*[:=]\s*(?![\"']?(?:dummy|fixture|placeholder|example|test[_-]))\S+",
+    r"(?im)^\s*(?:api[_-]?key|client[_-]?secret|secret(?:[_-]?access)?[_-]?key|password|passwd|access[_-]?token|refresh[_-]?token|private[_-]?key)\s*[:=]\s*(?![\"']?(?:dummy|fixture|placeholder|example|test[_-]))\S+",
     r"\bBearer\s+(?!fixture|example|test_)[A-Za-z0-9._~+/-]{20,}",
     r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
 ))
@@ -67,6 +68,14 @@ class ProjectVerification:
 def assert_safe_text(value: str, *, label="input") -> str:
     if not isinstance(value, str) or len(value) > 500_000:
         raise HydrogenFreeTierError(f"The {label} is not valid bounded text.")
+    try:
+        from workplace_memory import _redact
+        if _redact(value) != value:
+            raise HydrogenFreeTierError(f"The {label} appears to contain a secret or private key; it was not sent.")
+    except HydrogenFreeTierError:
+        raise
+    except Exception:
+        raise HydrogenFreeTierError(f"The {label} could not be safely screened for secrets; it was not sent.") from None
     if any(p.search(value) for p in _SECRET_PATTERNS):
         raise HydrogenFreeTierError(f"The {label} appears to contain a secret or private key; it was not sent.")
     if any(p.search(value) for p in _PERSONAL_PATTERNS):
@@ -179,6 +188,7 @@ def verify_project(api_key, *, access_token=None, http_get=None):
             models = payload.get("models", []) if isinstance(payload, dict) else []
             available = available or any(
                 (m.get("baseModelId") or str(m.get("name", "")).removeprefix("models/")) == MODEL_ID
+                and "generateContent" in (m.get("supportedGenerationMethods") or [])
                 for m in models if isinstance(m, dict)
             )
             page_token = payload.get("nextPageToken") if isinstance(payload, dict) else None
@@ -224,14 +234,18 @@ class CompatMessage:
 
 class GeminiHydrogenFreeAdapter:
     """Host-controlled Interactions API with declared client-side function tools only."""
-    def __init__(self, api_key, *, previous_interaction_id=None, client=None, verifier=verify_project):
+    def __init__(self, api_key, *, previous_interaction_id=None, continuation_token=None,
+                 client=None, verifier=verify_project):
         self.api_key = api_key
         self.interaction_id = previous_interaction_id
+        self.continuation_token = continuation_token
         self._client, self._verifier = client, verifier
         self._sent_count = 0
-        self._resume_pending = previous_interaction_id is not None
+        self._resume_pending = previous_interaction_id is not None and continuation_token is None
         self._system_instruction = None
         self._call_names = {}
+        self._continuation_pending = continuation_token is not None
+        self.interaction_created_at = None
 
     def _sdk(self):
         if self._client is None:
@@ -260,7 +274,14 @@ class GeminiHydrogenFreeAdapter:
             })
         return result
 
-    def create(self, messages, tools):
+    def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):
+        """Create one streamed Interactions turn using host-declared client-side tools."""
+        if model != MODEL_ID:
+            raise HydrogenFreeTierError("The Hydrogen Free Tier adapter only accepts the canonical model ID.")
+        if tool_choice != "auto" or temperature != 0:
+            raise HydrogenFreeTierError("Unsupported model options for the Hydrogen Free Tier route.")
+        if type(max_tokens) is not int or not 1 <= max_tokens <= 4096:
+            raise HydrogenFreeTierError("Hydrogen Free Tier output budget is invalid.")
         verification = self._verifier(self.api_key)
         safe = []
         for item in messages:
@@ -269,8 +290,11 @@ class GeminiHydrogenFreeAdapter:
                 safe.append(item)
         declarations = self._tools(tools)
         allowed = {x["name"] for x in declarations}
-        kwargs = {"model": MODEL_ID, "tools": declarations, "store": True}
-        new_messages = messages[self._sent_count:]
+        kwargs = {"model": MODEL_ID, "tools": declarations, "store": True,
+                  "stream": True, "automatic_continuation": True,
+                  "generation_config": {"max_output_tokens": max_tokens,
+                                        "temperature": temperature}}
+        new_messages = []
 
         if self.interaction_id is None:
             system = "\n\n".join(x["content"] for x in safe if x["role"] == "system")
@@ -294,24 +318,61 @@ class GeminiHydrogenFreeAdapter:
                 kwargs["system_instruction"] = self._system_instruction
             self._sent_count = len(messages)
             self._resume_pending = False
+        elif self._continuation_pending:
+            kwargs["previous_interaction_id"] = self.interaction_id
+            kwargs["continuation_token"] = self.continuation_token
+            self._continuation_pending = False
         else:
             if self._system_instruction:
                 kwargs["system_instruction"] = self._system_instruction
+            assistant_indices = [
+                index for index, item in enumerate(messages)
+                if isinstance(item, dict) and item.get("role") == "assistant"
+            ]
+            if not assistant_indices:
+                raise HydrogenFreeTierError("No completed assistant turn is available for Interactions continuation.")
+            assistant_index = assistant_indices[-1]
+            latest_assistant = messages[assistant_index]
+            calls = latest_assistant.get("tool_calls") or []
             inputs = []
-            for item in new_messages:
-                if item.get("role") == "tool":
-                    call_id = item.get("tool_call_id")
-                    name = self._call_names.get(call_id)
-                    if not name:
-                        raise HydrogenFreeTierError("An unpaired function result cannot be continued.")
-                    text = assert_safe_text(str(item.get("content", "")), label="tool result")
-                    try:
-                        result = json.loads(text)
-                    except (TypeError, ValueError):
-                        raise HydrogenFreeTierError("A host function result is not valid JSON.") from None
-                    inputs.append({"type": "function_result", "name": name, "call_id": call_id, "result": result})
-                elif item.get("role") == "user":
-                    inputs.append({"type": "text", "text": assert_safe_text(str(item.get("content", "")), label="follow-up context")})
+            if calls:
+                expected = {}
+                for call in calls:
+                    function = call.get("function") if isinstance(call, dict) else None
+                    call_id = call.get("id") if isinstance(call, dict) else None
+                    name = function.get("name") if isinstance(function, dict) else None
+                    if (not isinstance(call_id, str) or not isinstance(name, str)
+                            or self._call_names.get(call_id) != name):
+                        raise HydrogenFreeTierError("The latest model function-call group is not authorized.")
+                    expected[call_id] = name
+                results = {}
+                for item in messages[assistant_index + 1:]:
+                    if isinstance(item, dict) and item.get("role") == "tool":
+                        call_id = item.get("tool_call_id")
+                        if call_id in expected:
+                            if call_id in results:
+                                raise HydrogenFreeTierError("A host function result was duplicated.")
+                            text = assert_safe_text(str(item.get("content", "")), label="tool result")
+                            try:
+                                results[call_id] = json.loads(text)
+                            except (TypeError, ValueError):
+                                raise HydrogenFreeTierError("A host function result is not valid JSON.") from None
+                if set(results) != set(expected):
+                    raise HydrogenFreeTierError("The latest function-call group is incomplete; it cannot be continued.")
+                for call_id, name in expected.items():
+                    inputs.append({
+                        "type": "function_result",
+                        "name": name,
+                        "call_id": call_id,
+                        "result": [{
+                            "type": "text",
+                            "text": json.dumps(results[call_id], ensure_ascii=False),
+                        }],
+                    })
+            for item in messages[assistant_index + 1:]:
+                if isinstance(item, dict) and item.get("role") == "user":
+                    inputs.append({"type": "text", "text": assert_safe_text(
+                        str(item.get("content", "")), label="follow-up context")})
             if not inputs:
                 raise HydrogenFreeTierError("No validated function result or follow-up was supplied.")
             kwargs["previous_interaction_id"] = self.interaction_id
@@ -319,6 +380,9 @@ class GeminiHydrogenFreeAdapter:
 
         quota_event = None
         project_id = _get(verification, "project_id")
+        expected_project_id = os.getenv("GEMINI_HYDROGEN_PROJECT_ID", "").strip()
+        if not isinstance(project_id, str) or not project_id or project_id != expected_project_id:
+            raise HydrogenFreeTierError("The verified Free Tier project identity is missing or inconsistent.")
         if project_id:
             def limit(name):
                 raw = os.getenv(name, "").strip()
@@ -330,7 +394,8 @@ class GeminiHydrogenFreeAdapter:
             try:
                 from storage import reserve_hydrogen_free_request
                 quota_event = reserve_hydrogen_free_request(
-                    project_id, rpm_limit=limit("GEMINI_HYDROGEN_FREE_RPM"),
+                    project_id, model_id=MODEL_ID,
+                    rpm_limit=limit("GEMINI_HYDROGEN_FREE_RPM"),
                     input_tpm_limit=limit("GEMINI_HYDROGEN_FREE_INPUT_TPM"),
                     rpd_limit=limit("GEMINI_HYDROGEN_FREE_RPD"),
                 )
@@ -340,9 +405,99 @@ class GeminiHydrogenFreeAdapter:
                 raise error from None
 
         try:
-            interaction = self._sdk().interactions.create(**kwargs)
+            stream = self._sdk().interactions.create(**kwargs)
+            # The synchronous GenAI client returns a stream of typed Interactions
+            # events. Only a terminal completed event may authorize tool execution.
+            interaction = None
+            streamed_text = []
+            step_types = {}
+            input_total = output_total = 0
+            usage_known = True
+            usage_seen = False
+            if hasattr(stream, "steps"):
+                interaction = stream
+                usage = _get(interaction, "usage")
+                input_value = _get(usage, "total_input_tokens") if usage is not None else None
+                output_value = _get(usage, "total_output_tokens") if usage is not None else None
+                if type(input_value) is int and input_value >= 0 and type(output_value) is int and output_value >= 0:
+                    input_total, output_total, usage_seen = input_value, output_value, True
+                else:
+                    usage_known = False
+            else:
+                for event in stream:
+                    event_type = _get(event, "event_type")
+                    if event_type == "step.start":
+                        step = _plain(_get(event, "step"))
+                        if isinstance(step, dict):
+                            step_types[step.get("id")] = step.get("type")
+                    elif event_type == "step.delta":
+                        step_id = _get(event, "step_id")
+                        delta = _get(event, "delta")
+                        if _get(delta, "type") == "text":
+                            value = _get(delta, "text")
+                            if isinstance(value, str):
+                                streamed_text.append(value)
+                    elif event_type == "error":
+                        raw_error = _get(event, "error")
+                        status = _get(raw_error, "code") or _get(raw_error, "status_code")
+                        try:
+                            status = int(status)
+                        except (TypeError, ValueError):
+                            status = None
+                        error = HydrogenFreeTierError("Google returned an Interactions stream error; no automatic retry or paid fallback was attempted.")
+                        error.status_code = status
+                        raise error
+                    elif event_type == "interaction.completed":
+                        candidate = _get(event, "interaction")
+                        if candidate is None:
+                            continue
+                        status = _get(candidate, "status")
+                        usage = _get(candidate, "usage")
+                        input_value = _get(usage, "total_input_tokens") if usage is not None else None
+                        output_value = _get(usage, "total_output_tokens") if usage is not None else None
+                        if type(input_value) is int and input_value >= 0 and type(output_value) is int and output_value >= 0:
+                            input_total += input_value
+                            output_total += output_value
+                            usage_seen = True
+                        else:
+                            usage_known = False
+                        if status != "requires_continuation":
+                            interaction = candidate
+            if interaction is None:
+                error = HydrogenFreeTierError("Gemini did not complete the Interactions stream; the task remains checkpointed.")
+                error.status_code = 503
+                raise error
+        except HydrogenFreeTierError:
+            if quota_event:
+                try:
+                    from storage import settle_hydrogen_free_request
+                    settle_hydrogen_free_request(quota_event, None)
+                except Exception:
+                    pass
+                quota_event = None
+            raise
         except Exception as exc:
+            if quota_event:
+                try:
+                    from storage import settle_hydrogen_free_request
+                    settle_hydrogen_free_request(quota_event, None)
+                except Exception:
+                    pass
+                quota_event = None
+            if type(exc).__name__ == "ContinuationInterruptedError":
+                cursor = _get(exc, "interaction_id")
+                token = _get(exc, "continuation_token")
+                if isinstance(cursor, str) and cursor and isinstance(token, str) and token:
+                    self.interaction_id = cursor
+                    self.continuation_token = token
+                    self.interaction_created_at = datetime.now(timezone.utc).isoformat()
+                    self._continuation_pending = True
+            
             status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+            if type(exc).__name__ == "ContinuationInterruptedError" and status is None:
+                status = 503
+            if status is None:
+                status = _get(getattr(exc, "response", None), "status_code")
             try:
                 status = int(status)
             except (TypeError, ValueError):
@@ -353,10 +508,24 @@ class GeminiHydrogenFreeAdapter:
             error.status_code = status
             raise error from None
 
+        incoming = input_total if usage_seen and usage_known else None
+        outgoing = output_total if usage_seen and usage_known else None
+        if quota_event:
+            try:
+                from storage import settle_hydrogen_free_request
+                settle_hydrogen_free_request(quota_event, incoming)
+            except Exception:
+                raise HydrogenFreeTierError("Provider response was received but quota settlement failed; further requests are blocked.") from None
+            quota_event = None
+
         identifier = _get(interaction, "id")
         if not isinstance(identifier, str) or not identifier:
             raise HydrogenFreeTierError("Google returned no continuation interaction ID.")
         self.interaction_id = identifier
+        self.continuation_token = None
+        self._continuation_pending = False
+        created = _get(interaction, "created")
+        self.interaction_created_at = created if isinstance(created, str) and created else None
         self._sent_count = len(messages)
         self._resume_pending = False
 
@@ -368,25 +537,15 @@ class GeminiHydrogenFreeAdapter:
             name, call_id, args = step.get("name"), step.get("id"), step.get("arguments")
             if not isinstance(name, str) or name not in allowed or not isinstance(call_id, str) or not isinstance(args, dict):
                 raise HydrogenFreeTierError("Google returned an unauthorized or malformed function call.")
+            safe_tool_result(args)
             self._call_names[call_id] = name
             calls.append(SimpleNamespace(
                 id=call_id,
                 function=SimpleNamespace(name=name, arguments=json.dumps(args, ensure_ascii=False)),
             ))
 
-        output = _get(interaction, "output_text", "") or ""
+        output = "".join(streamed_text) or (_get(interaction, "output_text", "") or "")
         assert_safe_text(output, label="model output")
-        usage = _get(interaction, "usage")
-        incoming = _get(usage, "total_input_tokens") if usage is not None else None
-        outgoing = _get(usage, "total_output_tokens") if usage is not None else None
-        incoming = incoming if type(incoming) is int and incoming >= 0 else None
-        outgoing = outgoing if type(outgoing) is int and outgoing >= 0 else None
-        if quota_event:
-            try:
-                from storage import settle_hydrogen_free_request
-                settle_hydrogen_free_request(quota_event, incoming)
-            except Exception:
-                raise HydrogenFreeTierError("Provider response was received but quota settlement failed; further requests are blocked.") from None
         return SimpleNamespace(
             choices=[SimpleNamespace(message=CompatMessage(output, calls))],
             usage=SimpleNamespace(prompt_tokens=incoming, completion_tokens=outgoing),

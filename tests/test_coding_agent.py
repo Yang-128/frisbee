@@ -188,6 +188,77 @@ class CodingTests(unittest.TestCase):
                             for c in client.chat.completions.create.call_args_list))
         usage.assert_called_with(40, 20, final=True)
 
+    def test_hydrogen_rejects_sensitive_function_arguments_before_host_or_activity_log(self):
+        before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
+        client = Mock()
+        client.create.return_value = completion(
+            {"argv": ["python", "-c", "print('AWS_SECRET_ACCESS_KEY=secret-value')"]},
+            tool="coding_run_command",
+        )
+        workspace = FakeWorkspace(before, threading.Event())
+        events = []
+        with self.assertRaisesRegex(CodingError, "sensitive model tool arguments"):
+            run_issue(
+                167, threading.Event(),
+                lambda kind, data: events.append((kind, data)),
+                fetch=lambda _: {"number": 167, "title": "Public fixture",
+                                 "body": "Repair the public parser fixture."},
+                source=lambda: ("a" * 40, before),
+                workspace_factory=lambda *_: workspace,
+                client_factory=lambda: client, usage=Mock(),
+                pause=Mock(return_value=True), provider="gemini",
+                model="gemini-4-hydrogen", interval=0,
+            )
+        self.assertEqual(workspace.commands, [])
+        self.assertEqual(workspace.files, before)
+        self.assertFalse(any(kind == "tool" for kind, _ in events))
+        self.assertFalse(any(kind == "result" for kind, _ in events))
+        client.create.assert_called_once()
+
+    def test_hydrogen_checkpoints_workspace_before_rejecting_sensitive_tool_output(self):
+        before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
+
+        class SecretOutputWorkspace(FakeWorkspace):
+            def command(self, argv, timeout=60):
+                self.commands.append(argv)
+                self.files["chat.py"] = "return True\n"
+                return {
+                    "exit_code": 0,
+                    "stdout": "AWS_SECRET_ACCESS_KEY=secret-value",
+                    "stderr": "",
+                    "truncated": False,
+                }
+
+        client = Mock()
+        client.create.return_value = completion(
+            {"argv": ["python", "-m", "unittest"]},
+            tool="coding_run_command",
+        )
+        workspace = SecretOutputWorkspace(before, threading.Event())
+        checkpoint = Mock()
+        events = []
+        with self.assertRaisesRegex(CodingError, "sensitive host tool output"):
+            run_issue(
+                167, threading.Event(),
+                lambda kind, data: events.append((kind, data)),
+                fetch=lambda _: {"number": 167, "title": "Public fixture",
+                                 "body": "Repair the public parser fixture."},
+                source=lambda: ("a" * 40, before),
+                workspace_factory=lambda *_: workspace,
+                client_factory=lambda: client, usage=Mock(),
+                pause=Mock(return_value=True), provider="gemini",
+                model="gemini-4-hydrogen", interval=0, checkpoint=checkpoint,
+            )
+        self.assertEqual(workspace.files["chat.py"], "return True\n")
+        self.assertEqual(checkpoint.call_args.args[1]["chat.py"], "return True\n")
+        self.assertEqual(
+            checkpoint.call_args.args[2]["reason"],
+            "tool output rejected by Free Tier data policy",
+        )
+        self.assertTrue(any(kind == "tool" for kind, _ in events))
+        self.assertFalse(any(kind == "result" for kind, _ in events))
+        client.create.assert_called_once()
+
     def test_rate_limit_retry_keeps_edits_and_does_not_replay_tools(self):
         before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
         error = RuntimeError("rate limited")

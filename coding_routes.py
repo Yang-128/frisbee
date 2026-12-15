@@ -299,6 +299,16 @@ def _validate_start(body, *, allow_hydrogen_free=False):
     return models
 
 
+def _screen_hydrogen_value(function, value, *, label=None):
+    try:
+        return function(value, label=label) if label is not None else function(value)
+    except Exception as exc:
+        from gemini_hydrogen_free import HydrogenFreeTierError
+        if isinstance(exc, HydrogenFreeTierError):
+            raise CodingError(str(exc)) from exc
+        raise CodingError("Hydrogen Free Tier input screening failed closed.") from None
+
+
 def _start_snapshot(body):
     from providers import is_developer_only_model
     hydrogen_selected = any(is_developer_only_model(item.model) for item in body.models)
@@ -309,13 +319,13 @@ def _start_snapshot(body):
         if source_kind != "github" or not repository_is_public():
             raise CodingError("Hydrogen Free Tier requires a connected, verified public repository; local or private source is prohibited.")
         issue = github_fetch_issue(body.issue)
-        assert_safe_text(issue.get("title", ""), label="issue title")
-        assert_safe_text(issue.get("body", "") or "", label="issue description")
+        _screen_hydrogen_value(assert_safe_text, issue.get("title", ""), label="issue title")
+        _screen_hydrogen_value(assert_safe_text, issue.get("body", "") or "", label="issue description")
     source_reader = remote_source if source_kind == "github" else committed_source
     revision, files = source_reader()
     if hydrogen_selected:
         from gemini_hydrogen_free import assert_safe_snapshot
-        files = assert_safe_snapshot(files)
+        files = _screen_hydrogen_value(assert_safe_snapshot, files)
     checkpoint = None
     if body.checkpoint_id:
         checkpoint = CheckpointStore().read(body.checkpoint_id)
@@ -324,8 +334,8 @@ def _start_snapshot(body):
             raise CodingError("Checkpoint issue or base commit does not match the approved source snapshot.")
         if hydrogen_selected:
             from gemini_hydrogen_free import assert_safe_snapshot, safe_tool_result
-            checkpoint["files"] = assert_safe_snapshot(checkpoint["files"])
-            safe_tool_result(checkpoint["history"])
+            checkpoint["files"] = _screen_hydrogen_value(assert_safe_snapshot, checkpoint["files"])
+            _screen_hydrogen_value(safe_tool_result, checkpoint["history"])
     state = {
         "source_kind": source_kind, "source_revision": revision,
         "source_version": snapshot_version(files),

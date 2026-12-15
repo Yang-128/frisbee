@@ -236,7 +236,7 @@ async function poll() {
     busy(false);
     const result = run.result || {};
     byId("approved").checked = false;
-        byId("include-workplace-memory").checked = false;
+    byId("include-workplace-memory").checked = false;
     byId("status").textContent = result.message || ("Run ended: " + run.status + (result.reason ? " — " + result.reason : ""));
     if (result.checkpoint_id) {
       try { await refreshCheckpoints(result.checkpoint_id); } catch (_) { /* Saved checkpoint remains on disk. */ }
@@ -247,6 +247,9 @@ async function poll() {
     if (patch) {
       const summary = (run.status === "review" ? "Standard checks returned exit code 0. Review before applying." :
         run.status === "partial_review" ? "Partial patch: standard checks passed, but the issue is not confirmed complete." :
+        run.status === "quota_blocked" ? "Gemini Hydrogen Free Tier quota blocked this run. The current workspace is checkpointed; no retry or provider fallback occurred." :
+        run.status === "temporarily_unavailable" ? "Gemini Hydrogen Free Tier is temporarily unavailable. The current workspace is checkpointed; no retry or provider fallback occurred." :
+        run.status === "eligibility_blocked" ? "Gemini Hydrogen Free Tier eligibility or request verification failed. No retry or provider fallback occurred; recheck the project and its Free Tier status before resuming." :
         "Standard checks did not pass; this is an unverified proposed patch.") + "\n" + (result.summary || "");
       setRunSummary(summary);
       byId("commit").textContent = "Source commit: " + sourceCommit;
@@ -261,7 +264,6 @@ byId("start").addEventListener("click", async () => {
   const issue = Number(byId("issue").value);
   const approved = byId("approved").checked;
   const includeWorkplaceMemory = byId("include-workplace-memory").checked;
-  const paidApproved = byId("paid-approved").checked;
   // Capture and consume every one-run consent before any validation/early exit.
   byId("approved").checked = false;
     byId("include-workplace-memory").checked = false;
@@ -310,7 +312,7 @@ byId("start").addEventListener("click", async () => {
     busy(false);
   } finally {
     byId("approved").checked = false;
-        byId("include-workplace-memory").checked = false;
+    byId("include-workplace-memory").checked = false;
   }
 });
 byId("stop").addEventListener("click", async () => {

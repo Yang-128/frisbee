@@ -5,7 +5,7 @@ from fastapi import HTTPException
 import chat
 
 
-class PaidModelBoundaryTests(unittest.TestCase):
+class DeveloperOnlyModelBoundaryTests(unittest.TestCase):
     def test_ordinary_chat_rejects_hydrogen_before_provider_dispatch(self):
         request = chat.ChatRequest(
             conversation_id="conversation-1",
@@ -75,6 +75,30 @@ class PaidModelBoundaryTests(unittest.TestCase):
                 chat.chat(request)
         self.assertEqual(caught.exception.status_code, 403)
         provider_client.assert_not_called()
+
+    def test_ordinary_chat_rejects_every_canonical_hydrogen_alias(self):
+        cases = (
+            ("gemini", "gemini-4-hydrogen"),
+            ("gemini", "models/gemini-4-hydrogen"),
+            ("openrouter", "google/gemini-4-hydrogen"),
+            ("openrouter", "google/gemini-4-hydrogen:free"),
+            ("openrouter", "models/google/gemini-4-hydrogen:free"),
+        )
+        for provider, model in cases:
+            with self.subTest(provider=provider, model=model):
+                request = chat.ChatRequest(
+                    conversation_id="conversation-1", message="Hello",
+                    provider=provider, model=model,
+                )
+                with (
+                    patch.object(chat, "get_conversation", return_value={"messages": []}),
+                    patch.object(chat, "validate_images", return_value=[]),
+                    patch.object(chat, "get_provider_client") as provider_client,
+                ):
+                    with self.assertRaises(HTTPException) as caught:
+                        chat.chat(request)
+                self.assertEqual(caught.exception.status_code, 403)
+                provider_client.assert_not_called()
 
     def test_extension_assessment_rejects_openrouter_hydrogen_alias_before_tools(self):
         request = chat.ExtensionDecisionRequest(

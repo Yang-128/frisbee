@@ -1,219 +1,544 @@
-"""Offline tests for the Gemini 4 Hydrogen paid API guard."""
+"""Offline security and API-contract tests for Gemini 4 Hydrogen Free Tier."""
+import os
+import sqlite3
+import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from gemini_hydrogen import (
-    HydrogenBudget, HydrogenBudgetError, _contents, _tool_declarations,
-    count_request_tokens,
+from gemini_hydrogen_free import (
+    API_KEYS_LOOKUP, CLOUD_BILLING, GEMINI_MODELS, MODEL_ID, RESOURCE_MANAGER,
+    GeminiHydrogenFreeAdapter, HydrogenFreeTierError, ProjectVerification,
+    assert_safe_snapshot, assert_safe_text, safe_tool_result, verify_project,
 )
+import storage
 
 
-class GeminiHydrogenTests(unittest.TestCase):
-    def test_count_request_tokens_uses_gemini_native_count_endpoint(self):
-        response = Mock()
-        response.json.return_value = {"totalTokens": 1234}
-        with patch("gemini_hydrogen.httpx.post", return_value=response) as post:
-            count = count_request_tokens("fixture-key", [
-                {"role": "system", "content": "system rules"},
-                {"role": "user", "content": "inspect the repository"},
-            ], [])
-        self.assertEqual(count, 1234)
-        args, kwargs = post.call_args
-        self.assertIn("gemini-4-hydrogen:countTokens", args[0])
-        self.assertEqual(kwargs["headers"]["x-goog-api-key"], "fixture-key")
-        self.assertEqual(kwargs["json"]["contents"][0]["role"], "user")
-        self.assertEqual(kwargs["json"]["systemInstruction"]["parts"][0]["text"], "system rules")
-        self.assertNotIn("model", kwargs["json"])
+PROJECT_ID = "frisbee-hydrogen-free"
+PROJECT_NUMBER = "123456789"
+VERIFIED = ProjectVerification(PROJECT_ID, PROJECT_NUMBER, True, False, True)
+TOOLS = [{
+    "type": "function",
+    "function": {
+        "name": "coding_search",
+        "description": "Search the approved isolated source snapshot.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+}]
 
-    def test_multiple_system_instructions_use_actual_newline_separator(self):
-        response = Mock()
-        response.json.return_value = {"totalTokens": 7}
-        with patch("gemini_hydrogen.httpx.post", return_value=response) as post:
-            count_request_tokens("fixture-key", [
-                {"role": "system", "content": "first rule"},
-                {"role": "system", "content": "second rule"},
-            ], [])
-        system_text = post.call_args.kwargs["json"]["systemInstruction"]["parts"][0]["text"]
-        self.assertEqual(system_text, "first rule\n\nsecond rule")
 
-    def test_count_tokens_rejects_boolean_missing_and_malformed_values(self):
-        invalid_values = [
-            None, [], "not-json-object", {}, {"totalTokens": None},
-            {"totalTokens": True}, {"totalTokens": False}, {"totalTokens": -1},
-            {"totalTokens": 1.5}, {"totalTokens": "123"},
-        ]
-        for payload in invalid_values:
-            with self.subTest(payload=payload):
-                response = Mock()
-                response.json.return_value = payload
-                with patch("gemini_hydrogen.httpx.post", return_value=response):
-                    with self.assertRaises(HydrogenBudgetError):
-                        count_request_tokens("fixture-key", [], [])
+class Response:
+    def __init__(self, payload):
+        self.payload = payload
 
-    def test_tool_calls_and_responses_are_counted_as_function_parts(self):
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
+def environment():
+    return {
+        "GEMINI_HYDROGEN_PROJECT_ID": PROJECT_ID,
+        "FRISBEE_HYDROGEN_ADULT_PROFESSIONAL_USE": "true",
+        "GEMINI_HYDROGEN_FREE_TIER_CONFIRMED_PROJECT": PROJECT_ID,
+        "GEMINI_HYDROGEN_NO_PREPAY_CONFIRMED_PROJECT": PROJECT_ID,
+    }
+
+
+def project_get(*, billing=None, project=None, key_parent=None, models=None):
+    def get(url, *, params=None, headers=None, **_kwargs):
+        if url == API_KEYS_LOOKUP:
+            return Response({
+                "parent": key_parent or f"projects/{PROJECT_NUMBER}/locations/global",
+                "name": f"projects/{PROJECT_NUMBER}/locations/global/keys/key-id",
+            })
+        if url == RESOURCE_MANAGER + PROJECT_NUMBER:
+            return Response(project or {
+                "projectId": PROJECT_ID, "projectNumber": PROJECT_NUMBER,
+                "lifecycleState": "ACTIVE",
+            })
+        if url == CLOUD_BILLING + PROJECT_ID + "/billingInfo":
+            return Response(billing or {
+                "projectId": PROJECT_ID, "billingEnabled": False,
+                "billingAccountName": "",
+            })
+        if url == GEMINI_MODELS:
+            return Response({"models": models if models is not None else [
+                {"name": "models/gemini-4-hydrogen-001",
+                 "baseModelId": MODEL_ID, "supportedGenerationMethods": ["generateContent"]}
+            ]})
+        raise AssertionError("Unexpected Google API endpoint: " + url)
+    return get
+
+
+def completed_interaction(identifier, *, status="completed", steps=None,
+                          input_tokens=12, output_tokens=5, output_text=""):
+    return SimpleNamespace(
+        id=identifier, status=status, created="2026-12-14T12:00:00Z",
+        steps=steps or [], output_text=output_text,
+        usage=SimpleNamespace(
+            total_input_tokens=input_tokens, total_output_tokens=output_tokens,
+        ),
+    )
+
+
+def stream_event(interaction):
+    return SimpleNamespace(event_type="interaction.completed", interaction=interaction)
+
+
+def text_delta(value):
+    return SimpleNamespace(
+        event_type="step.delta", step_id="text-step",
+        delta=SimpleNamespace(type="text", text=value),
+    )
+
+
+def adapter_for(client, *, previous_interaction_id=None, continuation_token=None):
+    return GeminiHydrogenFreeAdapter(
+        "fixture-key", client=client,
+        verifier=lambda _key: VERIFIED,
+        previous_interaction_id=previous_interaction_id,
+        continuation_token=continuation_token,
+    )
+
+
+class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.database = os.path.join(self.directory.name, "quota.sqlite3")
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def connect(self):
+        db = sqlite3.connect(self.database)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def test_hydrogen_has_no_invented_static_quota(self):
+        self.assertIsNone(storage.get_gemini_limits("gemini-4-hydrogen"))
+
+    def test_quota_ledger_rejects_non_hydrogen_model_ids(self):
+        with patch("storage.connect", self.connect):
+            with self.assertRaisesRegex(ValueError, "canonical Gemini 4 Hydrogen"):
+                storage.reserve_hydrogen_free_request(
+                    PROJECT_ID, model_id="gemini-4-carbon",
+                )
+
+    def test_project_scoped_rpm_and_rpd_limits_are_atomic(self):
+        with patch("storage.connect", self.connect):
+            first = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, rpm_limit=1, rpd_limit=10,
+            )
+            with self.assertRaisesRegex(ValueError, "RPM"):
+                storage.reserve_hydrogen_free_request(
+                    PROJECT_ID, rpm_limit=1, rpd_limit=10,
+                )
+            other = storage.reserve_hydrogen_free_request(
+                "another-project", rpm_limit=1, rpd_limit=1,
+            )
+            storage.settle_hydrogen_free_request(first, 0)
+            storage.settle_hydrogen_free_request(other, 0)
+            with self.assertRaisesRegex(ValueError, "RPD"):
+                storage.reserve_hydrogen_free_request(
+                    "another-project", rpd_limit=1,
+                )
+
+    def test_unknown_provider_usage_blocks_known_tpm_budget_and_settles_once(self):
+        with patch("storage.connect", self.connect):
+            event = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, input_tpm_limit=100,
+            )
+            storage.settle_hydrogen_free_request(event, None)
+            with self.assertRaisesRegex(ValueError, "unknown"):
+                storage.reserve_hydrogen_free_request(
+                    PROJECT_ID, input_tpm_limit=100,
+                )
+            with self.assertRaisesRegex(ValueError, "already settled"):
+                storage.settle_hydrogen_free_request(event, None)
+
+    def test_provider_reported_input_usage_is_counted_against_tpm(self):
+        with patch("storage.connect", self.connect):
+            event = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, input_tpm_limit=100,
+            )
+            storage.settle_hydrogen_free_request(event, 60)
+            next_event = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, input_tpm_limit=100,
+            )
+            storage.settle_hydrogen_free_request(next_event, 40)
+            with self.assertRaisesRegex(ValueError, "TPM"):
+                storage.reserve_hydrogen_free_request(
+                    PROJECT_ID, input_tpm_limit=100,
+                )
+
+
+class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
+    def test_verified_api_key_project_and_unlinked_billing_are_required(self):
+        with patch.dict(os.environ, environment(), clear=False):
+            result = verify_project(
+                "fixture-key", access_token="read-only-cloud-token",
+                http_get=project_get(),
+            )
+        self.assertEqual(result.project_id, PROJECT_ID)
+        self.assertEqual(result.project_number, PROJECT_NUMBER)
+        self.assertTrue(result.model_available)
+        self.assertFalse(result.billing_enabled)
+        self.assertTrue(result.free_tier_operator_confirmed)
+
+    def test_empty_or_invalid_key_fails_before_any_cloud_lookup(self):
+        with patch.dict(os.environ, environment(), clear=False):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "API key"):
+                verify_project("", access_token="token", http_get=Mock())
+
+    def test_missing_free_tier_attestation_fails_closed(self):
+        values = environment()
+        values.pop("GEMINI_HYDROGEN_FREE_TIER_CONFIRMED_PROJECT")
+        with patch.dict(os.environ, values, clear=True):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "Free Tier"):
+                verify_project("fixture-key", access_token="token", http_get=Mock())
+
+    def test_missing_no_prepayment_attestation_fails_closed(self):
+        values = environment()
+        values.pop("GEMINI_HYDROGEN_NO_PREPAY_CONFIRMED_PROJECT")
+        with patch.dict(os.environ, values, clear=True):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "prepayment"):
+                verify_project("fixture-key", access_token="token", http_get=Mock())
+
+    def test_wrong_or_inactive_cloud_project_fails_closed(self):
+        wrong = {
+            "projectId": "another-project", "projectNumber": PROJECT_NUMBER,
+            "lifecycleState": "ACTIVE",
+        }
+        with patch.dict(os.environ, environment(), clear=False):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "does not belong"):
+                verify_project(
+                    "fixture-key", access_token="token",
+                    http_get=project_get(project=wrong),
+                )
+
+    def test_api_key_must_resolve_to_a_cloud_project(self):
+        with patch.dict(os.environ, environment(), clear=False):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "owning project"):
+                verify_project(
+                    "fixture-key", access_token="token",
+                    http_get=project_get(key_parent="projects/not-a-number"),
+                )
+
+    def test_billing_enabled_or_unknown_is_rejected(self):
+        for billing in (
+            {"projectId": PROJECT_ID, "billingEnabled": True,
+             "billingAccountName": "billingAccounts/abc"},
+            {"projectId": PROJECT_ID},
+            {"projectId": "wrong-project", "billingEnabled": False,
+             "billingAccountName": ""},
+        ):
+            with self.subTest(billing=billing), patch.dict(os.environ, environment(), clear=False):
+                with self.assertRaisesRegex(HydrogenFreeTierError, "Billing"):
+                    verify_project(
+                        "fixture-key", access_token="token",
+                        http_get=project_get(billing=billing),
+                    )
+
+    def test_hydrogen_model_must_be_listed_for_the_verified_key(self):
+        with patch.dict(os.environ, environment(), clear=False):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "not listed"):
+                verify_project(
+                    "fixture-key", access_token="token",
+                    http_get=project_get(models=[
+                        {"name": "models/gemini-4-carbon",
+                         "baseModelId": "gemini-4-carbon"}
+                    ]),
+                )
+
+    def test_model_listing_without_generate_content_is_not_available(self):
+        with patch.dict(os.environ, environment(), clear=False):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "not listed"):
+                verify_project(
+                    "fixture-key", access_token="token",
+                    http_get=project_get(models=[
+                        {"name": "models/gemini-4-hydrogen-001",
+                         "baseModelId": MODEL_ID,
+                         "supportedGenerationMethods": ["countTokens"]}
+                    ]),
+                )
+
+    def test_native_base_model_id_is_used_for_identity(self):
+        with patch.dict(os.environ, environment(), clear=False):
+            result = verify_project(
+                "fixture-key", access_token="token",
+                http_get=project_get(models=[
+                    {"name": "models/gemini-4-hydrogen-001",
+                     "baseModelId": MODEL_ID}
+                ]),
+            )
+        self.assertEqual(result.project_id, PROJECT_ID)
+        self.assertTrue(result.model_available)
+
+    def test_secret_and_private_key_content_is_rejected(self):
+        unsafe = (
+            "GEMINI_API_KEY=AIzaSyB123456789012345678901234567890",
+            "AWS_SECRET_ACCESS_KEY=very-secret-value",
+            "-----BEGIN PRIVATE KEY-----\n" + "A" * 80 + "\n-----END PRIVATE KEY-----",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\n" + "A" * 80 + "\n",
+            "password: correct-horse-battery-staple",
+        )
+        for value in unsafe:
+            with self.subTest(value=value[:30]):
+                with self.assertRaises(HydrogenFreeTierError):
+                    assert_safe_text(value, label="fixture")
+
+    def test_personal_information_is_rejected(self):
+        for value in (
+            "Contact student@school.ca",
+            "Call me at 250-555-1234",
+            "SSN 987-65-4321",
+            "Card 4012 8888 8888 1881",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(HydrogenFreeTierError):
+                    assert_safe_text(value, label="issue text")
+
+    def test_safe_public_fixture_text_is_preserved(self):
+        value = "Fix the public fixture's parser. Add tests for empty input and malformed UTF-8."
+        self.assertEqual(assert_safe_text(value), value)
+
+    def test_source_snapshot_rejects_sensitive_paths_and_contents(self):
+        safe = {"app.py": "def main():\n    return 'public fixture'\n",
+                "tests/test_sample.py": "def test_sample():\n    assert True\n"}
+        self.assertEqual(assert_safe_snapshot(safe), safe)
+        for path, text in (
+            (".env", "SAFE_FOR_TEST=fixture"),
+            ("config/credentials.yaml", "name: test"),
+            ("keys/service-account.json", "{}"),
+            ("private/id_rsa", "fixture"),
+            ("settings.yaml", "api_key: real-looking-secret"),
+        ):
+            with self.subTest(path=path):
+                with self.assertRaises(HydrogenFreeTierError):
+                    assert_safe_snapshot({path: text})
+
+    def test_tool_output_is_screened_before_it_can_become_follow_up_context(self):
+        self.assertEqual(safe_tool_result({"exit_code": 0, "stdout": "2 passed"}).find("2 passed") >= 0, True)
+        with self.assertRaises(HydrogenFreeTierError):
+            safe_tool_result({"stdout": "token=secret-value-from-test"})
+
+    def test_only_declared_client_function_tools_are_supported(self):
+        declarations = GeminiHydrogenFreeAdapter._tools(TOOLS)
+        self.assertEqual([item["name"] for item in declarations], ["coding_search"])
+        with self.assertRaises(HydrogenFreeTierError):
+            GeminiHydrogenFreeAdapter._tools([
+                {"type": "code_execution", "name": "run_code"}
+            ])
+
+    def test_streaming_uses_hydrogen_function_tools_and_provider_usage(self):
+        call = {
+            "type": "function_call", "id": "call-1", "name": "coding_search",
+            "arguments": {"query": "parse"},
+        }
+        first = completed_interaction(
+            "interaction-1", status="requires_action", steps=[call],
+            input_tokens=120, output_tokens=32,
+        )
+        sdk = SimpleNamespace(interactions=SimpleNamespace(
+            create=Mock(return_value=[text_delta("Searching"), stream_event(first)])
+        ))
+        adapter = adapter_for(sdk)
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="quota-event") as reserve,
+            patch("storage.settle_hydrogen_free_request") as settle,
+        ):
+            result = adapter.create(
+                model=MODEL_ID, messages=[
+                    {"role": "system", "content": "Use approved host tools only."},
+                    {"role": "user", "content": "Search the public fixture."},
+                ], tools=TOOLS, tool_choice="auto", max_tokens=4096, temperature=0,
+            )
+        self.assertEqual(result.choices[0].message.content, "Searching")
+        self.assertEqual(result.choices[0].message.tool_calls[0].function.name, "coding_search")
+        self.assertEqual(result.usage.prompt_tokens, 120)
+        self.assertEqual(result.usage.completion_tokens, 32)
+        self.assertEqual(adapter.interaction_id, "interaction-1")
+        kwargs = sdk.interactions.create.call_args.kwargs
+        self.assertEqual(kwargs["model"], MODEL_ID)
+        self.assertTrue(kwargs["stream"])
+        self.assertTrue(kwargs["automatic_continuation"])
+        self.assertTrue(kwargs["store"])
+        self.assertIn("generation_config", kwargs)
+        self.assertEqual(kwargs["generation_config"]["max_output_tokens"], 4096)
+        self.assertEqual(len(kwargs["tools"]), 1)
+        reserve.assert_called_once()
+        settle.assert_called_once_with("quota-event", 120)
+
+    def test_multiple_function_call_cycles_continue_with_interaction_id(self):
+        first = completed_interaction(
+            "interaction-1", status="requires_action",
+            steps=[{"type": "function_call", "id": "call-1", "name": "coding_search",
+                    "arguments": {"query": "parser"}}],
+            input_tokens=30, output_tokens=8,
+        )
+        second = completed_interaction(
+            "interaction-2", steps=[], input_tokens=60, output_tokens=12,
+            output_text="The requested fixture was located.",
+        )
+        sdk = SimpleNamespace(interactions=SimpleNamespace(
+            create=Mock(side_effect=[
+                [stream_event(first)],
+                [text_delta("The requested fixture was located."), stream_event(second)],
+            ])
+        ))
+        adapter = adapter_for(sdk)
         messages = [
-            {"role": "assistant", "content": None, "tool_calls": [{
-                "id": "call-1", "function": {"name": "coding_search", "arguments": "{\"query\":\"needle\"}"}
-            }]},
-            {"role": "tool", "tool_call_id": "call-1", "content": "found one match"},
+            {"role": "system", "content": "Host tools only."},
+            {"role": "user", "content": "Find a parser fixture."},
         ]
-        _, contents = _contents(messages)
-        self.assertEqual(contents[0]["role"], "model")
-        self.assertEqual(contents[0]["parts"][0]["functionCall"]["name"], "coding_search")
-        self.assertEqual(contents[1]["parts"][0]["functionResponse"]["name"], "coding_search")
-        declarations = _tool_declarations([{"type": "function", "function": {
-            "name": "coding_search", "description": "Search source",
-            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}
-        }}])
-        self.assertEqual(declarations[0]["functionDeclarations"][0]["name"], "coding_search")
-        self.assertEqual(declarations[0]["functionDeclarations"][0]["parameters"]["type"], "OBJECT")
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="quota-event"),
+            patch("storage.settle_hydrogen_free_request"),
+        ):
+            first_response = adapter.create(MODEL_ID, messages, TOOLS)
+            assistant = first_response.choices[0].message.model_dump()
+            messages.extend([
+                assistant,
+                {"role": "tool", "tool_call_id": "call-1", "content": '{"matches": 1}'},
+            ])
+            second_response = adapter.create(MODEL_ID, messages, TOOLS)
+        second_kwargs = sdk.interactions.create.call_args.kwargs
+        self.assertEqual(second_kwargs["previous_interaction_id"], "interaction-1")
+        self.assertEqual(second_kwargs["input"], [{
+            "type": "function_result", "name": "coding_search",
+            "call_id": "call-1",
+            "result": [{"type": "text", "text": '{"matches": 1}'}],
+        }])
+        self.assertEqual(second_response.choices[0].message.content,
+                         "The requested fixture was located.")
+        self.assertEqual(adapter.interaction_id, "interaction-2")
 
-    @patch("gemini_hydrogen.count_request_tokens", return_value=1000)
-    def test_budget_reserves_maximum_output_then_settles_actual_usage(self, count_tokens):
-        budget = HydrogenBudget("fixture-key", 0.05)
-        self.assertTrue(budget.reserve([{"role": "user", "content": "hello"}], []))
-        report = budget.report()
-        self.assertEqual(report["spent_usd"], 0)
-        self.assertEqual(report["limit_usd"], 0.05)
-        spent = budget.settle(1000, 100)
-        self.assertAlmostEqual(spent, 0.00225)
-        self.assertGreater(budget.report()["remaining_usd"], 0.047)
-        self.assertFalse(budget.reservation_active)
+    def test_automatic_continuation_aggregates_usage_and_waits_for_terminal_event(self):
+        hop1 = completed_interaction(
+            "interaction-hop-1", status="requires_continuation", input_tokens=15, output_tokens=7,
+        )
+        hop2 = completed_interaction(
+            "interaction-hop-2", status="completed", input_tokens=25, output_tokens=11,
+        )
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[
+            text_delta("first "), stream_event(hop1),
+            text_delta("second"), stream_event(hop2),
+        ])))
+        adapter = adapter_for(sdk)
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="quota-event"),
+            patch("storage.settle_hydrogen_free_request"),
+        ):
+            result = adapter.create(MODEL_ID, [
+                {"role": "system", "content": "System"},
+                {"role": "user", "content": "Continue as needed."},
+            ], TOOLS)
+        self.assertEqual(result.choices[0].message.content, "first second")
+        self.assertEqual(result.usage.prompt_tokens, 40)
+        self.assertEqual(result.usage.completion_tokens, 18)
+        self.assertEqual(adapter.interaction_id, "interaction-hop-2")
 
-    @staticmethod
-    def state(budget):
-        return (budget.spent, budget.reserved, budget.reserved_input_tokens,
-                budget.reservation_active, budget.overrun)
+    def test_interrupted_continuation_is_saved_and_resumed_without_replaying_input(self):
+        class ContinuationInterruptedError(Exception):
+            interaction_id = "interaction-partial"
+            continuation_token = "cursor-token"
 
-    @patch("gemini_hydrogen.count_request_tokens", return_value=1000)
-    def test_invalid_settlement_counts_do_not_change_any_budget_state(self, count_tokens):
-        invalid_values = [-1, True, False, 1.5, "10", None]
-        for input_tokens in invalid_values:
-            with self.subTest(input_tokens=input_tokens):
-                budget = HydrogenBudget("fixture-key", 0.10)
-                self.assertTrue(budget.reserve([], []))
-                before = self.state(budget)
-                with self.assertRaises(HydrogenBudgetError):
-                    budget.settle(input_tokens, 1)
-                self.assertEqual(self.state(budget), before)
-        for output_tokens in invalid_values:
-            with self.subTest(output_tokens=output_tokens):
-                budget = HydrogenBudget("fixture-key", 0.10)
-                self.assertTrue(budget.reserve([], []))
-                before = self.state(budget)
-                with self.assertRaises(HydrogenBudgetError):
-                    budget.settle(1, output_tokens)
-                self.assertEqual(self.state(budget), before)
+        final = completed_interaction("interaction-final", output_text="Recovered.")
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
+            ContinuationInterruptedError("stream interrupted"),
+            [stream_event(final)],
+        ])))
+        adapter = adapter_for(sdk)
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="quota-event"),
+            patch("storage.settle_hydrogen_free_request"),
+        ):
+            with self.assertRaises(HydrogenFreeTierError) as caught:
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Continue the task."},
+                ], TOOLS)
+            self.assertEqual(caught.exception.status_code, 503)
+            self.assertEqual(adapter.interaction_id, "interaction-partial")
+            self.assertEqual(adapter.continuation_token, "cursor-token")
+            self.assertIsNotNone(adapter.interaction_created_at)
+            self.assertTrue(adapter._continuation_pending)
+            resumed = GeminiHydrogenFreeAdapter(
+                "fixture-key", previous_interaction_id=adapter.interaction_id,
+                continuation_token=adapter.continuation_token,
+                client=sdk, verifier=lambda _key: VERIFIED,
+            )
+            result = resumed.create(MODEL_ID, [
+                {"role": "system", "content": "System"},
+                {"role": "user", "content": "Checkpoint context."},
+            ], TOOLS)
+        kwargs = sdk.interactions.create.call_args.kwargs
+        self.assertEqual(kwargs["previous_interaction_id"], "interaction-partial")
+        self.assertEqual(kwargs["continuation_token"], "cursor-token")
+        self.assertNotIn("input", kwargs)
+        self.assertEqual(result.choices[0].message.content, "Recovered.")
 
-    @patch("gemini_hydrogen.count_request_tokens", return_value=1000)
-    def test_settlement_requires_one_outstanding_reservation(self, count_tokens):
-        budget = HydrogenBudget("fixture-key", 0.10)
-        before = self.state(budget)
-        with self.assertRaisesRegex(HydrogenBudgetError, "without an outstanding reservation"):
-            budget.settle(10, 10)
-        self.assertEqual(self.state(budget), before)
-        self.assertTrue(budget.reserve([], []))
-        budget.settle(1000, 100)
-        after_first = self.state(budget)
-        with self.assertRaises(HydrogenBudgetError):
-            budget.settle(1000, 100)
-        self.assertEqual(self.state(budget), after_first)
+    def test_stream_error_429_is_not_retried_or_reclassified(self):
+        error_event = SimpleNamespace(
+            event_type="error", error=SimpleNamespace(code=429, message="quota"),
+        )
+        sdk = SimpleNamespace(interactions=SimpleNamespace(
+            create=Mock(return_value=[error_event])
+        ))
+        adapter = adapter_for(sdk)
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="quota-event"),
+            patch("storage.settle_hydrogen_free_request") as settle,
+        ):
+            with self.assertRaises(HydrogenFreeTierError) as caught:
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Try once."},
+                ], TOOLS)
+        self.assertEqual(caught.exception.status_code, 429)
+        settle.assert_called_once_with("quota-event", None)
+        sdk.interactions.create.assert_called_once()
 
-    @patch("gemini_hydrogen.count_request_tokens", return_value=1000)
-    def test_release_requires_and_clears_an_outstanding_reservation(self, count_tokens):
-        budget = HydrogenBudget("fixture-key", 0.10)
-        with self.assertRaises(HydrogenBudgetError):
-            budget.release()
-        self.assertTrue(budget.reserve([], []))
-        reserved = self.state(budget)
-        budget.release()
-        self.assertEqual(budget.spent, reserved[0])
-        self.assertEqual(budget.reserved, 0)
-        self.assertEqual(budget.reserved_input_tokens, 0)
-        self.assertFalse(budget.reservation_active)
-        released = self.state(budget)
-        with self.assertRaises(HydrogenBudgetError):
-            budget.settle(1000, 100)
-        self.assertEqual(self.state(budget), released)
-        with self.assertRaises(HydrogenBudgetError):
-            budget.release()
-        # A known-rejected request (HTTP 429) may release its reservation and
-        # reserve again for the bounded retry without carrying stale state.
-        self.assertTrue(budget.reserve([], []))
-        budget.settle(1000, 100)
-        self.assertFalse(budget.reservation_active)
+    def test_model_requested_function_arguments_are_screened_before_host_authorization(self):
+        interaction = completed_interaction(
+            "interaction-sensitive-call", status="requires_action",
+            steps=[{
+                "type": "function_call", "id": "call-sensitive",
+                "name": "coding_search",
+                "arguments": {"query": "AWS_SECRET_ACCESS_KEY=realistic-secret-value"},
+            }],
+        )
+        sdk = SimpleNamespace(interactions=SimpleNamespace(
+            create=Mock(return_value=[stream_event(interaction)])
+        ))
+        adapter = adapter_for(sdk)
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="quota-event"),
+            patch("storage.settle_hydrogen_free_request"),
+        ):
+            with self.assertRaises(HydrogenFreeTierError):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "Only use host tools."},
+                    {"role": "user", "content": "Search the fixture."},
+                ], TOOLS)
+        sdk.interactions.create.assert_called_once()
 
-    @patch("gemini_hydrogen.count_request_tokens", return_value=1000)
-    def test_maximum_settlement_charges_reservation_once_and_marks_overrun(self, count_tokens):
-        budget = HydrogenBudget("fixture-key", 0.10)
-        self.assertTrue(budget.reserve([], []))
-        maximum = budget.reserved
-        spent = budget.settle_reserved_maximum()
-        self.assertEqual(budget.spent, maximum)
-        self.assertAlmostEqual(spent, float(maximum))
-        self.assertEqual(budget.reserved, 0)
-        self.assertEqual(budget.reserved_input_tokens, 0)
-        self.assertFalse(budget.reservation_active)
-        self.assertTrue(budget.overrun)
-        state = self.state(budget)
-        with self.assertRaises(HydrogenBudgetError):
-            budget.settle_reserved_maximum()
-        self.assertEqual(self.state(budget), state)
-        self.assertFalse(budget.reserve([], []))
-
-    @patch("gemini_hydrogen.count_request_tokens", side_effect=[1000, 2000])
-    def test_sequential_reservations_settle_cumulative_spending(self, count_tokens):
-        budget = HydrogenBudget("fixture-key", 0.10)
-        self.assertTrue(budget.reserve([], []))
-        first = budget.settle(1000, 100)
-        self.assertAlmostEqual(first, 0.00225)
-        self.assertTrue(budget.reserve([], []))
-        second = budget.settle(2000, 200)
-        self.assertAlmostEqual(second, 0.00675)
-        self.assertEqual(count_tokens.call_count, 2)
-        self.assertFalse(budget.reservation_active)
-        self.assertFalse(budget.overrun)
-
-    @patch("gemini_hydrogen.count_request_tokens", return_value=1000)
-    def test_actual_usage_over_reservation_blocks_further_requests(self, count_tokens):
-        for input_tokens, output_tokens in ((1001, 100), (1000, 4097)):
-            with self.subTest(input_tokens=input_tokens, output_tokens=output_tokens):
-                budget = HydrogenBudget("fixture-key", 0.10)
-                self.assertTrue(budget.reserve([], []))
-                budget.settle(input_tokens, output_tokens)
-                self.assertTrue(budget.overrun)
-                self.assertFalse(budget.reservation_active)
-                self.assertFalse(budget.reserve([], []))
-        self.assertEqual(count_tokens.call_count, 2)
-
-    @patch("gemini_hydrogen.count_request_tokens", return_value=True)
-    def test_reserve_defensively_rejects_boolean_count_result(self, count_tokens):
-        budget = HydrogenBudget("fixture-key", 0.10)
-        before = self.state(budget)
-        with self.assertRaises(HydrogenBudgetError):
-            budget.reserve([], [])
-        self.assertEqual(self.state(budget), before)
-
-    @patch("gemini_hydrogen.count_request_tokens", return_value=100000)
-    def test_budget_blocks_request_before_paid_inference(self, count_tokens):
-        budget = HydrogenBudget("fixture-key", 0.10)
-        self.assertFalse(budget.reserve([{"role": "user", "content": "large prompt"}], []))
-        self.assertEqual(budget.report()["spent_usd"], 0)
-
-    @patch("gemini_hydrogen.count_request_tokens", return_value=1000)
-    def test_missing_usage_settles_reservation_and_blocks_future_requests(self, count_tokens):
-        budget = HydrogenBudget("fixture-key", 0.10)
-        self.assertTrue(budget.reserve([{"role": "user", "content": "hello"}], []))
-        budget.settle_reserved_maximum()
-        self.assertFalse(budget.reserve([{"role": "user", "content": "again"}], []))
-        self.assertGreater(budget.report()["spent_usd"], 0)
-
-    def test_invalid_budget_rejected(self):
-        for value in (0, -1, "NaN"):
-            with self.assertRaises(HydrogenBudgetError):
-                HydrogenBudget("fixture-key", value)
-        with self.assertRaisesRegex(HydrogenBudgetError, "Configure a Gemini API key"):
-            HydrogenBudget("", 1)
+    def test_model_alias_or_unsupported_request_option_is_rejected(self):
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock()))
+        adapter = adapter_for(sdk)
+        with self.assertRaises(HydrogenFreeTierError):
+            adapter.create("google/gemini-4-hydrogen", [], TOOLS)
+        with self.assertRaises(HydrogenFreeTierError):
+            adapter.create(MODEL_ID, [], TOOLS, temperature=0.5)
+        sdk.interactions.create.assert_not_called()
 
 
 if __name__ == "__main__":

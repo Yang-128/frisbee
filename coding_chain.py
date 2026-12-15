@@ -33,12 +33,14 @@ def free_candidates(provider):
 
 def hydrogen_free_candidate():
     """Expose Hydrogen only after the project Free Tier and billing gate passes."""
-    from providers import provider_key
+    from providers import provider_enabled, provider_key
     from gemini_hydrogen_free import verify_project
     if not provider_enabled("gemini") or not provider_key("gemini"):
         return None
     try:
         verified = verify_project(provider_key("gemini"))
+        if hydrogen_quota_info()["source"] != "unknown":
+            verify_quota_refresh(verified.project_id)
     except Exception:
         return None
     return {
@@ -107,7 +109,9 @@ def authorize(selection):
         if provider != "gemini" or model != "gemini-4-hydrogen":
             raise CodingError("Gemini 4 Hydrogen is restricted to the dedicated Gemini Developer Coding Mode surface.")
         from gemini_hydrogen_free import verify_project
-        verify_project(provider_key("gemini"))
+        verified = verify_project(provider_key("gemini"))
+        if hydrogen_quota_info()["source"] != "unknown":
+            verify_quota_refresh(verified.project_id)
         return
     if not any(item["model"] == model for item in free_candidates(provider)):
         raise CodingError("Selected model is not currently verified as free, available and tool-capable.")
@@ -118,7 +122,7 @@ def model_interval(provider, model):
     if model == "gemini-4-hydrogen":
         try:
             rpm = float(os.getenv("GEMINI_HYDROGEN_FREE_RPM", ""))
-            return max(60.0, 60.0 / rpm) if rpm > 0 else 60.0
+            return max(1.0, 60.0 / rpm) if rpm > 0 else 60.0
         except (TypeError, ValueError):
             return 60.0
     from storage import get_daily_usage
@@ -165,7 +169,9 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
         if not use_github_source or not github_connected() or not repository_is_public():
             raise CodingError("Gemini 4 Hydrogen Free Tier requires a connected, verified public GitHub repository snapshot.")
         from gemini_hydrogen_free import verify_project
-        verify_project(provider_key("gemini"))
+        verified = verify_project(provider_key("gemini"))
+        if hydrogen_quota_info()["source"] != "unknown":
+            verify_quota_refresh(verified.project_id)
     if source is None:
         connected_github = use_github_source and github_connected()
         if use_github_source and not connected_github:
@@ -193,12 +199,23 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             from gemini_hydrogen_free import assert_safe_snapshot, safe_tool_result
             current = assert_safe_snapshot(current)
             safe_tool_result(history)
-            if history and history[-1].get("quota_status") == "blocked":
+            if history and history[-1].get("quota_status") in {
+                "blocked", "temporarily_unavailable", "eligibility_or_request_failed",
+            }:
                 verify_quota_refresh(os.getenv("GEMINI_HYDROGEN_PROJECT_ID", "").strip())
         if authorized_checkpoint_version is not None:
             from external_development import snapshot_version
             if snapshot_version(current) != authorized_checkpoint_version:
                 raise CodingError("The authorized checkpoint snapshot changed before worker initialization.")
+    issue_snapshot = None
+    if hydrogen_selected:
+        from gemini_hydrogen_free import assert_safe_text
+        raw_issue = fetch_issue(number)
+        issue_snapshot = {
+            "number": number,
+            "title": assert_safe_text(raw_issue.get("title", ""), label="issue title"),
+            "body": assert_safe_text(raw_issue.get("body", "") or "", label="issue description"),
+        }
     additional_context = ""
     if include_workplace_memory:
         if hydrogen_selected:
@@ -243,24 +260,43 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
                                 "model": model, "reason": progress.get("reason")})
 
         interaction_id = None
+        continuation_token = None
         if hydrogen_selected and history:
             previous = history[-1]
             if (previous.get("provider") == provider and previous.get("model") == model
                     and isinstance(previous.get("provider_interaction_id"), str)):
-                interaction_id = previous["provider_interaction_id"]
+                created_at = previous.get("provider_interaction_created_at")
+                try:
+                    cursor_created = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+                    cursor_age = (datetime.now(timezone.utc) - cursor_created.astimezone(timezone.utc)).total_seconds()
+                except (TypeError, ValueError):
+                    cursor_age = float("inf")
+                # Google stores stateful Interactions for a finite period. Start a
+                # fresh interaction from the verified local checkpoint when stale.
+                token = previous.get("provider_continuation_token")
+                if (0 <= cursor_age < 20 * 60 * 60
+                        and previous.get("provider_continuation_pending") is True
+                        and isinstance(token, str) and token):
+                    # Only an explicit SDK continuation token can resume an
+                    # interrupted stream. Completed tool cycles start a fresh
+                    # interaction from the verified task/checkpoint snapshot.
+                    interaction_id = previous["provider_interaction_id"]
+                    continuation_token = token
 
         def make_client():
             if hydrogen_selected:
                 from gemini_hydrogen_free import GeminiHydrogenFreeAdapter
                 return GeminiHydrogenFreeAdapter(provider_key("gemini"),
-                    previous_interaction_id=interaction_id)
+                    previous_interaction_id=interaction_id,
+                    continuation_token=continuation_token)
             return client(provider)
 
         result = stage(number, stop, emit, source=lambda: (revision, original),
                        initial=current if history else None, handoff=history[-3:] if history else None,
                        provider=provider, model=model, interval=interval,
                        client_factory=make_client, checkpoint=save_stage,
-                       additional_context=additional_context)
+                       additional_context=additional_context,
+                       **({"fetch": (lambda _number: issue_snapshot)} if hydrogen_selected else {}))
         last = result
         if result["status"] == "review" or hydrogen_selected:
             break

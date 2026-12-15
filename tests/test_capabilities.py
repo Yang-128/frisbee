@@ -11,8 +11,8 @@ import storage
 from provider_ranking import evaluate, groq_limits, router_limit
 from providers import (
     PROVIDERS, discover_free_models, free_chat_models, free_plan_ids,
-    get_available_models, is_non_chat_model, is_supported_chat_model,
-    openrouter_chat_models, rank_models,
+    get_available_models, is_developer_only_model, is_non_chat_model,
+    is_supported_chat_model, openrouter_chat_models, rank_models,
  )
 
 
@@ -73,7 +73,7 @@ class CapabilityTests(unittest.TestCase):
                      "inputTokenLimit": 100000,
                      "supportedGenerationMethods": ["generateContent"]},
                     {"name": "models/gemini-4-hydrogen",
-                     "baseModelId": 
+                     "baseModelId": "gemini-4-hydrogen",
                      "displayName": "Gemini 4 Hydrogen",
                      "inputTokenLimit": 1000000,
                      "supportedGenerationMethods": ["generateContent"]},
@@ -137,7 +137,6 @@ class CapabilityTests(unittest.TestCase):
             patch("providers.httpx.get", return_value=Response()),
         ):
             models = get_available_models("gemini")
-            paid_models = get_available_models("gemini")
 
         by_id = {model["id"]: model for model in models}
         self.assertEqual(set(by_id), {
@@ -146,10 +145,33 @@ class CapabilityTests(unittest.TestCase):
             "gemma-4-26b-a4b-it",
         })
         self.assertNotIn("gemini-4-carbon", by_id)
+        self.assertNotIn("gemini-4-hydrogen", by_id)
         self.assertTrue(by_id["gemma-4-26b-a4b-it"]["capabilities"]["tools"])
         self.assertTrue(by_id["gemma-4-26b-a4b-it"]["capabilities"]["image"])
         self.assertTrue(is_non_chat_model("gemini-3.8-flash-tts"))
         self.assertTrue(is_non_chat_model("text-embedding-model"))
+
+    def test_general_free_models_api_filters_hydrogen_even_if_discovery_returns_it(self):
+        with (
+            patch("app.provider_enabled", return_value=True),
+            patch("app.discover_free_models", return_value=[{
+                "id": "models/google/gemini-4-hydrogen:free",
+                "name": "Hydrogen", "free": True,
+                "capabilities": {"tools": True},
+            }]),
+        ):
+            result = app.check_free_models("gemini")
+        self.assertEqual(result["models"], [])
+        self.assertEqual(result["provider"], "gemini")
+
+    def test_hydrogen_identity_is_restricted_across_all_alias_forms(self):
+        for alias in (
+            "gemini-4-hydrogen", "models/gemini-4-hydrogen",
+            "google/gemini-4-hydrogen", "google/gemini-4-hydrogen:free",
+            "models/google/gemini-4-hydrogen:free",
+        ):
+            self.assertTrue(is_developer_only_model(alias), alias)
+            self.assertFalse(is_supported_chat_model("gemini", alias), alias)
 
     def test_provider_filter_keeps_dynamic_general_models_and_hides_specialists(self):
         self.assertEqual(
@@ -158,10 +180,11 @@ class CapabilityTests(unittest.TestCase):
         )
         for model_id in (
             "gemini-3.5-flash-lite", "gemini-3.6-flash",
-            "gemini-3.8-flash-lite", "gemini-4-hydrogen", "gemini-4-carbon",
+            "gemini-3.8-flash-lite", "gemini-4-carbon",
             "gemini-3.1-pro-preview", "gemma-4-26b-a4b-it",
         ):
             self.assertTrue(is_supported_chat_model("gemini", model_id), model_id)
+        self.assertFalse(is_supported_chat_model("gemini", "gemini-4-hydrogen"))
         for model_id in (
             "gemini-3.8-flash", "gemini-3.7-flash",
             "gemini-3.8-live", "gemini-3.1-flash-image",
@@ -239,7 +262,7 @@ class CapabilityTests(unittest.TestCase):
         ids = {model["id"] for model in models}
         self.assertEqual(ids, {
             "gemini-3.5-flash-lite", "gemini-3.6-flash",
-            "gemini-3.8-flash-lite", "gemini-4-hydrogen",
+            "gemini-3.8-flash-lite",
             "gemma-4-26b-a4b-it",
         })
         self.assertTrue(all(model["capabilities"]["tools"] for model in models))
