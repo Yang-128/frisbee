@@ -137,10 +137,10 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 549 | class | `ExtensionDecisionRequest` |
 | 557 | function | `decide_extensions` |
 | 585 | function | `chat` |
-| 963 | function | `chat.generate` |
-| 971 | function | `chat.generate.progress` |
-| 2265 | function | `execution_status` |
-| 2273 | function | `latest_conversation_execution` |
+| 968 | function | `chat.generate` |
+| 976 | function | `chat.generate.progress` |
+| 2270 | function | `execution_status` |
+| 2278 | function | `latest_conversation_execution` |
 
 ### `coding_agent.py`
 
@@ -831,7 +831,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 636 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_without_attachments_drops_persisted_attachments` |
 | 680 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_concurrent_newer_project_message_before_provider_call` |
 | 741 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_mutation_after_returned_snapshot_before_provider_creation` |
-| 779 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_deleted_or_mutated_targets_and_cross_scope_newer_messages` |
+| 782 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_deleted_or_mutated_targets_and_cross_scope_newer_messages` |
 
 ### `tests/test_coding_agent.py`
 
@@ -1247,36 +1247,36 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1059 | function | `StorageProjectMemoryTests.test_every_conversation_reader_rejects_legacy_blob_and_invalid_utf8` |
 | 1099 | function | `StorageProjectMemoryTests.test_retry_reservation_detects_mutation_after_snapshot_before_acquisition` |
 | 1119 | function | `StorageProjectMemoryTests.test_user_version_one_title_migration_uses_bounded_prefix_and_preserves_custom_titles` |
-| 1184 | function | `StorageProjectMemoryTests.test_valid_text_with_multiple_embedded_nuls_is_counted_and_admitted` |
-| 1227 | function | `StorageProjectMemoryTests.test_utf8_codepoints_split_at_every_chunk_boundary_position` |
-| 1245 | function | `StorageProjectMemoryTests.test_incremental_blob_api_is_the_only_validation_read_path` |
-| 1288 | function | `StorageProjectMemoryTests.test_utf16_database_encoding_fails_closed_before_body_fetch` |
-| 1327 | class | `_TrackingCursor` |
-| 1328 | function | `_TrackingCursor.__init__` |
-| 1335 | function | `_TrackingCursor.execute` |
-| 1341 | function | `_TrackingCursor.executemany` |
-| 1347 | function | `_TrackingCursor._record_chunk` |
-| 1354 | function | `_TrackingCursor.fetchone` |
-| 1357 | function | `_TrackingCursor.fetchall` |
-| 1360 | function | `_TrackingCursor.__iter__` |
-| 1363 | function | `_TrackingCursor.__next__` |
-| 1371 | function | `_TrackingCursor.__getattr__` |
-| 1375 | class | `_TrackingBlob` |
-| 1376 | function | `_TrackingBlob.__init__` |
-| 1380 | function | `_TrackingBlob.read` |
-| 1386 | function | `_TrackingBlob.__len__` |
-| 1389 | function | `_TrackingBlob.__enter__` |
-| 1392 | function | `_TrackingBlob.__exit__` |
-| 1396 | class | `_TrackingConnection` |
-| 1397 | function | `_TrackingConnection.blobopen` |
-| 1403 | function | `_TrackingConnection.__init__` |
-| 1413 | function | `_TrackingConnection._record` |
-| 1418 | function | `_TrackingConnection.__enter__` |
-| 1422 | function | `_TrackingConnection.__exit__` |
-| 1425 | function | `_TrackingConnection.execute` |
-| 1441 | function | `_TrackingConnection.executemany` |
-| 1445 | function | `_TrackingConnection.cursor` |
-| 1452 | function | `_TrackingConnection.__getattr__` |
+| 1187 | function | `StorageProjectMemoryTests.test_valid_text_with_multiple_embedded_nuls_is_counted_and_admitted` |
+| 1230 | function | `StorageProjectMemoryTests.test_utf8_codepoints_split_at_every_chunk_boundary_position` |
+| 1248 | function | `StorageProjectMemoryTests.test_incremental_blob_api_is_the_only_validation_read_path` |
+| 1291 | function | `StorageProjectMemoryTests.test_utf16_database_encoding_fails_closed_before_body_fetch` |
+| 1330 | class | `_TrackingCursor` |
+| 1331 | function | `_TrackingCursor.__init__` |
+| 1338 | function | `_TrackingCursor.execute` |
+| 1344 | function | `_TrackingCursor.executemany` |
+| 1350 | function | `_TrackingCursor._record_chunk` |
+| 1357 | function | `_TrackingCursor.fetchone` |
+| 1360 | function | `_TrackingCursor.fetchall` |
+| 1363 | function | `_TrackingCursor.__iter__` |
+| 1366 | function | `_TrackingCursor.__next__` |
+| 1374 | function | `_TrackingCursor.__getattr__` |
+| 1378 | class | `_TrackingBlob` |
+| 1379 | function | `_TrackingBlob.__init__` |
+| 1383 | function | `_TrackingBlob.read` |
+| 1389 | function | `_TrackingBlob.__len__` |
+| 1392 | function | `_TrackingBlob.__enter__` |
+| 1395 | function | `_TrackingBlob.__exit__` |
+| 1399 | class | `_TrackingConnection` |
+| 1400 | function | `_TrackingConnection.blobopen` |
+| 1406 | function | `_TrackingConnection.__init__` |
+| 1416 | function | `_TrackingConnection._record` |
+| 1421 | function | `_TrackingConnection.__enter__` |
+| 1425 | function | `_TrackingConnection.__exit__` |
+| 1428 | function | `_TrackingConnection.execute` |
+| 1444 | function | `_TrackingConnection.executemany` |
+| 1448 | function | `_TrackingConnection.cursor` |
+| 1455 | function | `_TrackingConnection.__getattr__` |
 
 ### `tests/test_terminal_runner.py`
 
