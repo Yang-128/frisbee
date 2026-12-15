@@ -71,13 +71,12 @@ class CodingAuthorizationLifecycleUITests(unittest.TestCase):
         for event in (
             'byId("use-github-source").addEventListener("change"',
             'byId("include-workplace-memory").addEventListener("change"',
-            'byId("paid-budget-usd").addEventListener("change"',
         ):
             self.assertIn(event, source)
-        paid = source[source.index('byId("paid-approved").addEventListener'):source.index('byId("paid-budget-usd").addEventListener')]
-        self.assertIn('pendingStartAuthorization = null;', paid)
-        self.assertIn('byId("approved").checked = false;', paid)
-        self.assertIn('byId("include-workplace-memory").checked = false;', paid)
+        self.assertNotIn("paid-approved", source)
+        self.assertNotIn("paid-budget-usd", source)
+        model_handlers = source[source.index('for (const id of ["model-1", "model-2", "model-3"])'):source.index('byId("use-github-source").addEventListener')]
+        self.assertIn("invalidateStartConsent();", model_handlers)
         catalog = source[source.index('byId("discover").addEventListener'):source.index('byId("delete-checkpoint").addEventListener')]
         self.assertIn("invalidateStartConsent();", catalog)
 
@@ -105,7 +104,6 @@ class CodingAuthorizationLifecycleUITests(unittest.TestCase):
         self.assertLess(capture, consume)
         self.assertLess(consume, validation)
         self.assertIn('finally {\n    byId("approved").checked = false;', start)
-        self.assertIn('byId("paid-approved").checked = false;', start)
         self.assertIn('byId("include-workplace-memory").checked = false;', start)
         self.assertIn('pendingStartAuthorization = null;', start)
 

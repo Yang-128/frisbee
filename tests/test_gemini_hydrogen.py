@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 from gemini_hydrogen_free import (
     API_KEYS_LOOKUP, CLOUD_BILLING, GEMINI_MODELS, MODEL_ID, RESOURCE_MANAGER,
     GeminiHydrogenFreeAdapter, HydrogenFreeTierError, ProjectVerification,
-    assert_safe_snapshot, assert_safe_text, safe_tool_result, verify_project,
+    assert_safe_history, assert_safe_snapshot, assert_safe_text,
+    safe_tool_result, verify_project,
 )
 import storage
 
@@ -324,6 +325,52 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             with self.subTest(path=path):
                 with self.assertRaises(HydrogenFreeTierError):
                     assert_safe_snapshot({path: text})
+
+    def test_opaque_interactions_cursor_is_preserved_in_private_checkpoint_history(self):
+        history = [{
+            "provider": "gemini",
+            "model": MODEL_ID,
+            "summary": "Public fixture analysis completed.",
+            "provider_interaction_id": "interaction_opaque-123",
+            "provider_interaction_created_at": "2026-12-14T20:00:00+00:00",
+            "provider_continuation_token": "opaque.cursor-token_value/segment",
+            "provider_continuation_pending": True,
+        }]
+        self.assertIs(assert_safe_history(history), history)
+        self.assertEqual(history[0]["provider_continuation_token"],
+                         "opaque.cursor-token_value/segment")
+
+    def test_checkpoint_history_still_rejects_sensitive_command_output_with_cursor(self):
+        history = [{
+            "summary": "Public fixture analysis.",
+            "recent_actions": [{
+                "operation": "run_command",
+                "result": "AWS_SECRET_ACCESS_KEY=actual-secret-value",
+            }],
+            "provider_interaction_id": "interaction_opaque-123",
+            "provider_interaction_created_at": "2026-12-14T20:00:00+00:00",
+            "provider_continuation_token": "opaque.cursor-token",
+            "provider_continuation_pending": True,
+        }]
+        with self.assertRaises(HydrogenFreeTierError):
+            assert_safe_history(history)
+
+    def test_checkpoint_history_rejects_incomplete_or_malformed_cursor(self):
+        invalid = [
+            {"provider_interaction_id": "interaction-1",
+             "provider_continuation_pending": True},
+            {"provider_interaction_id": "interaction-1",
+             "provider_interaction_created_at": "not-a-timestamp",
+             "provider_continuation_token": "cursor",
+             "provider_continuation_pending": True},
+            {"provider_interaction_id": "interaction-1",
+             "provider_interaction_created_at": "2026-12-14T20:00:00Z",
+             "provider_continuation_token": "cursor",
+             "provider_continuation_pending": 1},
+        ]
+        for item in invalid:
+            with self.subTest(item=item), self.assertRaises(HydrogenFreeTierError):
+                assert_safe_history([item])
 
     def test_tool_output_is_screened_before_it_can_become_follow_up_context(self):
         self.assertEqual(safe_tool_result({"exit_code": 0, "stdout": "2 passed"}).find("2 passed") >= 0, True)

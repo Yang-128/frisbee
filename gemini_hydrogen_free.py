@@ -110,6 +110,54 @@ def safe_tool_result(value):
     return assert_safe_text(rendered, label="tool output")
 
 
+def assert_safe_history(history):
+    """Screen task history while validating and preserving opaque local-only cursors.
+
+    Provider continuation tokens are resume handles, not model context. They remain
+    in the mode-0600 application checkpoint, are validated separately and are
+    excluded from the generic secret scanner's serialization. All other history
+    content is screened before it can be accepted for a Free Tier resume.
+    """
+    if not isinstance(history, list) or len(history) > 12:
+        raise HydrogenFreeTierError("The Free Tier task history is invalid or exceeds its checkpoint bound.")
+    screened = []
+    for item in history:
+        if not isinstance(item, dict):
+            raise HydrogenFreeTierError("The Free Tier task history contains an invalid record.")
+        safe_item = dict(item)
+        interaction_id = safe_item.pop("provider_interaction_id", None)
+        created_at = safe_item.pop("provider_interaction_created_at", None)
+        continuation = safe_item.pop("provider_continuation_token", None)
+        continuation_pending = safe_item.pop("provider_continuation_pending", False)
+        if interaction_id is not None and (
+            not isinstance(interaction_id, str) or not 1 <= len(interaction_id) <= 256
+            or any(ord(char) < 32 or ord(char) == 127 for char in interaction_id)
+        ):
+            raise HydrogenFreeTierError("The saved provider interaction cursor is invalid.")
+        if continuation is not None and (
+            not isinstance(continuation, str) or not 1 <= len(continuation) <= 8192
+            or any(ord(char) < 32 or ord(char) == 127 for char in continuation)
+        ):
+            raise HydrogenFreeTierError("The saved provider continuation cursor is invalid.")
+        if created_at is not None:
+            if not isinstance(created_at, str) or not created_at:
+                raise HydrogenFreeTierError("The saved interaction timestamp is invalid.")
+            try:
+                datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            except ValueError:
+                raise HydrogenFreeTierError("The saved interaction timestamp is invalid.") from None
+        if type(continuation_pending) is not bool:
+            raise HydrogenFreeTierError("The saved continuation state is invalid.")
+        if continuation_pending and (
+            not isinstance(interaction_id, str) or not isinstance(continuation, str)
+            or not isinstance(created_at, str)
+        ):
+            raise HydrogenFreeTierError("The saved continuation cursor is incomplete.")
+        screened.append(safe_item)
+    safe_tool_result(screened)
+    return history
+
+
 def _access_token():
     try:
         import google.auth

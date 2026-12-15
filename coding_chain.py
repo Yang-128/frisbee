@@ -196,9 +196,9 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
         current = record["files"]
         history = record["history"]
         if hydrogen_selected:
-            from gemini_hydrogen_free import assert_safe_snapshot, safe_tool_result
+            from gemini_hydrogen_free import assert_safe_history, assert_safe_snapshot, safe_tool_result
             current = assert_safe_snapshot(current)
-            safe_tool_result(history)
+            assert_safe_history(history)
             if history and history[-1].get("quota_status") in {
                 "blocked", "temporarily_unavailable", "eligibility_or_request_failed",
             }:
@@ -252,7 +252,7 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             if hydrogen_selected:
                 from gemini_hydrogen_free import assert_safe_snapshot, safe_tool_result
                 files = assert_safe_snapshot(files)
-                safe_tool_result(progress)
+                assert_safe_history([progress])
             store.save(identifier, number, revision, files, stage_history + [progress])
             current = files
             history = (stage_history + [progress])[-12:]

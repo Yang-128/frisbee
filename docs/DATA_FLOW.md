@@ -186,3 +186,6 @@ The project key is a local organizational label, not an authorization boundary a
 ## Retry-without-saving attachment binding
 
 Project association is inherited by a `retry_without_saving` request only when its submitted text matches the latest persisted user message. For that matching turn, the handler loads the persisted private document, project metadata and image list. When retry attachments are omitted, the persisted attachments are reused. When a matching retry supplies images or a document, their validated payloads must exactly match the persisted attachment snapshot; a mismatch returns HTTP 409 before provider execution. An edited unsaved retry does not inherit the previous turn's project key: its submitted text and exact submitted attachment set replace the latest persisted user turn only in an ephemeral execution transcript, and the previous assistant response is removed from that retry transcript. The edited text and attachments are not written as a new user message.
+
+
+Provider continuation tokens are treated as opaque local resume handles: they are stored only in the owner-only checkpoint, validated separately, and never sent as task text or rendered in browser activity.

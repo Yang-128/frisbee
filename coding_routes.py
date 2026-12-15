@@ -333,9 +333,9 @@ def _start_snapshot(body):
                 or checkpoint.get("revision") != revision):
             raise CodingError("Checkpoint issue or base commit does not match the approved source snapshot.")
         if hydrogen_selected:
-            from gemini_hydrogen_free import assert_safe_snapshot, safe_tool_result
+            from gemini_hydrogen_free import assert_safe_history, assert_safe_snapshot, safe_tool_result
             checkpoint["files"] = _screen_hydrogen_value(assert_safe_snapshot, checkpoint["files"])
-            _screen_hydrogen_value(safe_tool_result, checkpoint["history"])
+            _screen_hydrogen_value(assert_safe_history, checkpoint["history"])
     state = {
         "source_kind": source_kind, "source_revision": revision,
         "source_version": snapshot_version(files),
