@@ -916,7 +916,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
                 invalid_conversation = storage.create_conversation()
                 valid_conversation = storage.create_conversation()
                 custom_conversation = storage.create_conversation()
-                valid_content = "C" * 45 + " opening text " + "V" * 20_000
+                valid_content = "C" * 45 + ". opening text " + "V" * 20_000
                 custom_content = "Custom opening. " + "M" * 20_000
                 images = '["data:image/png;base64,AA=="]'
                 document = '{"path":"legacy.txt","content":"preserve me"}'
@@ -1004,7 +1004,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
 
         self.assertEqual(titles[blob_conversation], "A" * 45)
         self.assertEqual(titles[invalid_conversation], "B" * 45)
-        self.assertEqual(titles[valid_conversation], "C" * 57 + "…")
+        self.assertEqual(titles[valid_conversation], "C" * 45 + ".")
         self.assertEqual(titles[custom_conversation], "My customized title")
         self.assertEqual(storage_classes, ["blob", "text", "text", "text"])
         self.assertEqual(messages[blob_conversation]["content_hex"], "80" * 300_000)
