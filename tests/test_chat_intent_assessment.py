@@ -745,7 +745,8 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 storage.init_db()
                 conversation_id = storage.create_conversation()
                 storage.save_message(
-                    conversation_id, "user", "Selected retry target", project_key="frisbee",
+                    conversation_id, "user", "Selected retry target",
+                    images=["data:image/png;base64,AA=="], project_key="frisbee",
                 )
                 request = chat.ChatRequest(
                     conversation_id=conversation_id,
@@ -768,12 +769,14 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                     patch.object(chat, "get_latest_user_message", wraps=storage.get_latest_user_message),
                     patch.object(chat, "get_conversation_for_retry", side_effect=mutate_after_snapshot),
                     patch.object(chat, "reserve_retry_snapshot", wraps=storage.reserve_retry_snapshot),
+                    patch("providers.get_available_models") as get_available_models,
                     patch.object(chat, "get_provider_client") as get_provider,
                 ):
                     with self.assertRaises(HTTPException) as raised:
                         chat.chat(request)
 
                 self.assertEqual(raised.exception.status_code, 409)
+                get_available_models.assert_not_called()
                 get_provider.assert_not_called()
 
     def test_retry_rejects_deleted_or_mutated_targets_and_cross_scope_newer_messages(self):

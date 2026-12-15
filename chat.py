@@ -745,24 +745,10 @@ def chat(request: ChatRequest):
         if document is None:
             document = persisted_document
 
-    if images:
-        from providers import get_available_models
-        available = get_available_models(request.provider)
-        model_info = next(
-            (item for item in available
-             if item["id"] == (request.model or get_provider_model(request.provider))),
-            None,
-        )
-        if not model_info or not model_info.get("capabilities", {}).get("image"):
-            raise HTTPException(
-                status_code=400,
-                detail="The selected model does not support image input. Please choose a vision-capable model.",
-            )
 
-    # The earlier snapshot protects a coherent read; this second, atomic
-    # validation installs a database reservation before client creation. SQL
-    # triggers reject all message inserts, updates, and deletes until the
-    # streaming generation releases the reservation.
+    # Reserve immediately after snapshot/attachment verification. Image
+    # capability discovery can itself create provider clients or make
+    # catalogue requests, so stale retries must be rejected before it.
     if request.retry_without_saving:
         retry_reservation = reserve_retry_snapshot(
             request.conversation_id,
@@ -775,6 +761,25 @@ def chat(request: ChatRequest):
                 status_code=409,
                 detail="The retry target or conversation changed before provider execution. Reload and retry.",
             )
+    try:
+        if images:
+            from providers import get_available_models
+            available = get_available_models(request.provider)
+            model_info = next(
+                (item for item in available
+                 if item["id"] == (request.model or get_provider_model(request.provider))),
+                None,
+            )
+            if not model_info or not model_info.get("capabilities", {}).get("image"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="The selected model does not support image input. Please choose a vision-capable model.",
+                )
+
+    except Exception:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise
 
     try:
         client = get_provider_client(request.provider)
