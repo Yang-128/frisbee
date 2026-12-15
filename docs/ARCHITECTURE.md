@@ -68,6 +68,13 @@ My AI Agent consists of a Python FastAPI backend, a browser frontend, SQLite per
 
 Calendar and Gmail pending actions are managed by their respective approval modules.
 
+
+### Bounded message-body reads
+
+`storage.py` maintains `messages.content_bytes`, a BLOB mirror of each TEXT `messages.content` value. SQLite triggers maintain the mirror on inserts and content updates; startup backfills the mirror for legacy TEXT rows without rebuilding the `messages` table. Readers first inspect only row identifiers and storage classes, then validate the mirror through SQLite's incremental BLOB handle in reads of at most 8,192 bytes. Strict incremental UTF-8 decoding completes before an admitted full body is selected. Legacy BLOB values, missing mirrors, malformed UTF-8 and unsupported database encodings fail closed. The title migrations read no more than a 512-byte mirror prefix. Incremental BLOB handles are exposed by Python 3.11 and later with SQLite 3.6.11 or newer; older runtimes fail closed rather than reverting to CAST/substr reads.
+
+`chat.py` reserves a retry conversation after revalidating the full transcript, attachment snapshot, latest user-message identity and maximum message ID in a `BEGIN IMMEDIATE` transaction. Database triggers reject message insert, update, delete and conversation deletion while the reservation is active. The reservation remains held through the provider/tool loop and is released before the assistant response is persisted. It is owned by the server-process instance, does not expire while that process is alive, and is renewed/verified before each provider dispatch. Startup removes reservations left by prior server processes. This strategy requires one application process per shared SQLite database; multiple independent worker processes must not share it because each process has a separate reservation owner identity.
+
 ## Security boundaries
 
 - Google API access depends on configured OAuth credentials and tokens.

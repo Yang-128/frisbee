@@ -22,6 +22,13 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         )
         self.preferences_patcher.start()
         self.addCleanup(self.preferences_patcher.stop)
+        self.retry_reservation_patcher = patch.object(
+            chat,
+            "reserve_retry_snapshot",
+            return_value=SimpleNamespace(renew=lambda: True, release=lambda: None),
+        )
+        self.retry_reservation_patcher.start()
+        self.addCleanup(self.retry_reservation_patcher.stop)
         self.conversation = {"id": "conversation-1", "messages": []}
         self.request = chat.ChatRequest(
             conversation_id="conversation-1",
@@ -730,6 +737,44 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 self.assertEqual(newer["images"], message_b["images"])
                 self.assertEqual(newer["document"], message_b["document"])
                 self.assertEqual(newer["project_key"], "frisbee")
+
+    def test_retry_rejects_mutation_after_returned_snapshot_before_provider_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "retry-post-snapshot.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "Selected retry target", project_key="frisbee",
+                )
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message="Selected retry target",
+                    provider="groq",
+                    model="selected-model",
+                    retry_without_saving=True,
+                )
+
+                def mutate_after_snapshot(conversation_id_arg, target_id, *, project_key=None):
+                    snapshot = storage.get_conversation_for_retry(
+                        conversation_id_arg, target_id, project_key=project_key,
+                    )
+                    storage.save_message(
+                        conversation_id_arg, "user", "Newer concurrent unassociated turn",
+                    )
+                    return snapshot
+
+                with (
+                    patch.object(chat, "get_latest_user_message", wraps=storage.get_latest_user_message),
+                    patch.object(chat, "get_conversation_for_retry", side_effect=mutate_after_snapshot),
+                    patch.object(chat, "reserve_retry_snapshot", wraps=storage.reserve_retry_snapshot),
+                    patch.object(chat, "get_provider_client") as get_provider,
+                ):
+                    with self.assertRaises(HTTPException) as raised:
+                        chat.chat(request)
+
+                self.assertEqual(raised.exception.status_code, 409)
+                get_provider.assert_not_called()
 
     def test_retry_rejects_deleted_or_mutated_targets_and_cross_scope_newer_messages(self):
         scenarios = (

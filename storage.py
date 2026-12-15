@@ -16,6 +16,10 @@ LEGACY_PROJECT_MEMORY_KEYS = ("my-ai-agent",)
 PROJECT_MEMORY_MAX_MESSAGES_SCANNED = 500
 PROJECT_MEMORY_MAX_CONTENT_CHARS = 250_000
 
+# Unique to this server process. Startup removes reservations left by a prior
+# process; live reservations do not expire during a long streaming response.
+PROCESS_INSTANCE_ID = str(uuid.uuid4())
+
 # Official Groq Free Tier daily token limits.
 GROQ_TPD_LIMITS = {
     "openai/gpt-oss-120b": 200000,
@@ -101,9 +105,21 @@ def init_db():
                 created_at TEXT NOT NULL,
                 document TEXT NOT NULL DEFAULT 'null',
                 project_key TEXT,
+                content_bytes BLOB,
                 FOREIGN KEY (conversation_id)
                     REFERENCES conversations(id)
                     ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS retry_reservations (
+                token TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL UNIQUE,
+                target_message_id INTEGER NOT NULL,
+                owner_instance TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (conversation_id)
+                    REFERENCES conversations(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS usage_daily (
@@ -246,6 +262,15 @@ def init_db():
             )
         if "project_key" not in columns:
             db.execute("ALTER TABLE messages ADD COLUMN project_key TEXT")
+        if "content_bytes" not in columns:
+            db.execute("ALTER TABLE messages ADD COLUMN content_bytes BLOB")
+
+        # Clear only reservations from earlier server processes before any
+        # mirror backfill or migration touches messages guarded by old triggers.
+        db.execute(
+            "DELETE FROM retry_reservations WHERE owner_instance != ?",
+            (PROCESS_INSTANCE_ID,),
+        )
 
         # TEXT affinity alone does not reject BLOB storage in SQLite. These
         # triggers enforce the message-content storage contract for every
@@ -265,6 +290,113 @@ def init_db():
                WHEN typeof(NEW.content) != 'text'
                BEGIN
                    SELECT RAISE(ABORT, 'messages.content must be TEXT');
+               END"""
+        )
+
+        # A BLOB mirror is the incrementally readable representation for all
+        # subsequent validation. The one-time schema migration backfills it
+        # inside SQLite; normal readers use Connection.blobopen() and never
+        # CAST or substr the source TEXT value.
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS messages_content_bytes_insert
+               BEFORE INSERT ON messages
+               WHEN NEW.content_bytes IS NOT NULL AND (
+                   typeof(NEW.content_bytes) != 'blob'
+                   OR NEW.content_bytes != CAST(NEW.content AS BLOB)
+               )
+               BEGIN
+                   SELECT RAISE(ABORT, 'messages.content_bytes must mirror content');
+               END"""
+        )
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS messages_content_bytes_update
+               BEFORE UPDATE OF content_bytes ON messages
+               WHEN typeof(NEW.content_bytes) != 'blob'
+                 OR NEW.content_bytes != CAST(NEW.content AS BLOB)
+               BEGIN
+                   SELECT RAISE(ABORT, 'messages.content_bytes must mirror content');
+               END"""
+        )
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS messages_content_bytes_after_insert
+               AFTER INSERT ON messages
+               WHEN NEW.content_bytes IS NULL AND typeof(NEW.content) = 'text'
+               BEGIN
+                   UPDATE messages SET content_bytes = CAST(NEW.content AS BLOB)
+                   WHERE id = NEW.id;
+               END"""
+        )
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS messages_content_bytes_after_content_update
+               AFTER UPDATE OF content ON messages
+               WHEN typeof(NEW.content) = 'text'
+               BEGIN
+                   UPDATE messages SET content_bytes = CAST(NEW.content AS BLOB)
+                   WHERE id = NEW.id;
+               END"""
+        )
+        db.execute(
+            """UPDATE messages SET content_bytes = CAST(content AS BLOB)
+               WHERE typeof(content) = 'text' AND content_bytes IS NULL"""
+        )
+
+        # A retry reservation freezes message identity and content between its
+        # validated snapshot and provider completion. Assistant persistence is
+        # allowed only after the streaming handler releases the reservation.
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS retry_guard_message_insert
+               BEFORE INSERT ON messages
+               WHEN EXISTS (
+                   SELECT 1 FROM retry_reservations
+                   WHERE conversation_id = NEW.conversation_id
+               )
+               BEGIN
+                   SELECT RAISE(ABORT, 'conversation retry is reserved');
+               END"""
+        )
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS retry_guard_message_update
+               BEFORE UPDATE OF id, conversation_id, role, content, content_bytes,
+                                images, document, project_key ON messages
+               WHEN EXISTS (
+                   SELECT 1 FROM retry_reservations
+                   WHERE conversation_id IN (OLD.conversation_id, NEW.conversation_id)
+               )
+               BEGIN
+                   SELECT RAISE(ABORT, 'conversation retry is reserved');
+               END"""
+        )
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS retry_guard_message_delete
+               BEFORE DELETE ON messages
+               WHEN EXISTS (
+                   SELECT 1 FROM retry_reservations
+                   WHERE conversation_id = OLD.conversation_id
+               )
+               BEGIN
+                   SELECT RAISE(ABORT, 'conversation retry is reserved');
+               END"""
+        )
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS retry_guard_conversation_update
+               BEFORE UPDATE OF id ON conversations
+               WHEN EXISTS (
+                   SELECT 1 FROM retry_reservations
+                   WHERE conversation_id IN (OLD.id, NEW.id)
+               )
+               BEGIN
+                   SELECT RAISE(ABORT, 'conversation retry is reserved');
+               END"""
+        )
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS retry_guard_conversation_delete
+               BEFORE DELETE ON conversations
+               WHEN EXISTS (
+                   SELECT 1 FROM retry_reservations
+                   WHERE conversation_id = OLD.id
+               )
+               BEGIN
+                   SELECT RAISE(ABORT, 'conversation retry is reserved');
                END"""
         )
 
@@ -302,18 +434,20 @@ def init_db():
             }
             if candidates:
                 for row in db.execute(
-                    """SELECT m.conversation_id,
-                              substr(CAST(m.content AS BLOB), 1, 512) AS content_prefix
+                    """SELECT m.id, m.conversation_id,
+                              typeof(m.content) AS content_storage_class,
+                              typeof(m.content_bytes) AS mirror_storage_class
                        FROM messages AS m
                        JOIN conversations AS c ON c.id = m.conversation_id
-                       WHERE m.role = 'user' AND typeof(m.content) = 'text'
-                         AND length(c.title) = 45 ORDER BY m.id"""
+                       WHERE m.role = 'user' AND length(c.title) = 45
+                       ORDER BY m.id"""
                 ):
                     cid = row["conversation_id"]
                     if cid not in candidates:
                         continue
-                    content_prefix = _decode_project_memory_title_prefix(
-                        row["content_prefix"]
+                    content_prefix = _read_project_memory_title_prefix(
+                        db, row["id"], row["content_storage_class"],
+                        row["mirror_storage_class"],
                     )
                     if content_prefix is None:
                         continue
@@ -322,23 +456,35 @@ def init_db():
                         continue
                     old_title = candidates.pop(cid)
                     if len(title) > 45 and title[:45] == old_title:
-                        db.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, cid))
+                        db.execute(
+                            "UPDATE conversations SET title = ? WHERE id = ?",
+                            (title, cid),
+                        )
             db.execute("PRAGMA user_version = 1")
 
         # Replace legacy titles copied directly from the opening prompt with
         # compact labels. Preserve titles that were clearly user-customized.
         if db.execute("PRAGMA user_version").fetchone()[0] < 2:
-            for row in db.execute(
-                """SELECT c.id, c.title,
-                          (SELECT substr(CAST(m.content AS BLOB), 1, 512)
-                           FROM messages AS m
-                           WHERE m.conversation_id = c.id AND m.role = 'user'
-                             AND typeof(m.content) = 'text'
-                           ORDER BY m.id LIMIT 1) AS opening_prefix
-                   FROM conversations AS c"""
-            ):
-                opening_prefix = _decode_project_memory_title_prefix(
-                    row["opening_prefix"] or b""
+            conversations = db.execute(
+                "SELECT id, title FROM conversations"
+            ).fetchall()
+            for row in conversations:
+                opening_row = db.execute(
+                    """SELECT id,
+                              typeof(content) AS content_storage_class,
+                              typeof(content_bytes) AS mirror_storage_class
+                       FROM messages
+                       WHERE conversation_id = ? AND role = 'user'
+                         AND typeof(content) = 'text'
+                         AND typeof(content_bytes) = 'blob'
+                       ORDER BY id LIMIT 1""",
+                    (row["id"],),
+                ).fetchone()
+                if opening_row is None:
+                    continue
+                opening_prefix = _read_project_memory_title_prefix(
+                    db, opening_row["id"], opening_row["content_storage_class"],
+                    opening_row["mirror_storage_class"],
                 )
                 if opening_prefix is None:
                     continue
@@ -357,6 +503,7 @@ def init_db():
                         (summary, row["id"]),
                     )
             db.execute("PRAGMA user_version = 2")
+
 
         # A process restart cannot resume an in-flight HTTP generation. Preserve
         # its history but make the interruption explicit instead of showing
@@ -408,17 +555,152 @@ def list_conversations(*, include_metadata=True):
     return [dict(row) for row in rows]
 
 
+class StoredMessageContentError(ValueError):
+    """A legacy or malformed message failed the bounded content boundary."""
+
+
+class RetryReservationConflict(RuntimeError):
+    """A conversation is temporarily reserved by an active retry."""
+
+
+class RetryReservation:
+    """Database-backed message mutation guard held through retry generation."""
+
+    def __init__(self, token):
+        self.token = token
+
+    def renew(self):
+        if not self.token:
+            return False
+        return renew_retry_reservation(self.token)
+
+    def release(self):
+        token, self.token = self.token, None
+        if token:
+            release_retry_reservation(token)
+
+    def __del__(self):
+        try:
+            self.release()
+        except Exception:
+            pass
+
+
+def _require_incremental_blob_support(db):
+    encoding = db.execute("PRAGMA encoding").fetchone()
+    if not encoding or str(encoding[0]).upper() != "UTF-8":
+        raise StoredMessageContentError("The message database encoding is unsupported.")
+    if not callable(getattr(db, "blobopen", None)):
+        raise StoredMessageContentError(
+            "Incremental SQLite BLOB reads require Python 3.11 or newer."
+        )
+    if sqlite3.sqlite_version_info < (3, 6, 11):
+        raise StoredMessageContentError(
+            "Incremental SQLite BLOB reads require SQLite 3.6.11 or newer."
+        )
+
+
+def _count_project_memory_utf8_codepoints(
+    db, message_id, project_key=None, byte_length=None, character_budget=None,
+):
+    """Validate the BLOB mirror incrementally; no CAST/substr reads of content."""
+    try:
+        _require_incremental_blob_support(db)
+        with db.blobopen(
+            "messages", "content_bytes", int(message_id), readonly=True
+        ) as blob:
+            total_bytes = len(blob)
+            if byte_length is not None and total_bytes != byte_length:
+                return None
+            if (
+                character_budget is not None
+                and total_bytes > character_budget * 4
+            ):
+                return None
+            decoder = codecs.getincrementaldecoder("utf-8")("strict")
+            counted = 0
+            while True:
+                chunk = blob.read(8192)
+                if not chunk:
+                    break
+                if len(chunk) > 8192:
+                    return None
+                counted += len(decoder.decode(chunk, final=False))
+                if character_budget is not None and counted > character_budget:
+                    return None
+            counted += len(decoder.decode(b"", final=True))
+            if character_budget is not None and counted > character_budget:
+                return None
+            return counted
+    except (UnicodeDecodeError, sqlite3.Error, AttributeError, TypeError, ValueError):
+        return None
+
+
+def _read_project_memory_title_prefix(
+    db, message_id, content_storage_class, mirror_storage_class,
+):
+    """Read at most 512 mirror bytes; tolerate a prefix split within UTF-8."""
+    if content_storage_class != "text" or mirror_storage_class != "blob":
+        return None
+    try:
+        _require_incremental_blob_support(db)
+        with db.blobopen(
+            "messages", "content_bytes", int(message_id), readonly=True
+        ) as blob:
+            prefix = blob.read(min(512, len(blob)))
+        return _decode_project_memory_title_prefix(prefix)
+    except (sqlite3.Error, AttributeError, TypeError, ValueError):
+        return None
+
+
+def _validate_message_metadata_rows(db, rows):
+    for row in rows:
+        if (
+            row["content_storage_class"] != "text"
+            or row["mirror_storage_class"] != "blob"
+        ):
+            raise StoredMessageContentError(
+                f"Message {row['id']} has an unsupported SQLite content storage class."
+            )
+        if _count_project_memory_utf8_codepoints(db, row["id"]) is None:
+            raise StoredMessageContentError(
+                f"Message {row['id']} contains invalid or unavailable UTF-8 content."
+            )
+
+
+def _decode_message_attachments(item, *, include_documents=True):
+    try:
+        item["images"] = json.loads(item.get("images") or "[]")
+    except (TypeError, ValueError):
+        item["images"] = []
+    if include_documents:
+        try:
+            item["document"] = json.loads(item.get("document") or "null")
+        except (TypeError, ValueError):
+            item["document"] = None
+    return item
+
+
 def get_conversation(
     conversation_id, *, include_documents=False, include_project_metadata=False
 ):
     with connect() as db:
+        db.execute("BEGIN")
         conversation = db.execute(
-            ("SELECT id" if include_project_metadata else "SELECT *") + " FROM conversations WHERE id = ?",
-            (conversation_id,)
+            ("SELECT id" if include_project_metadata else "SELECT *")
+            + " FROM conversations WHERE id = ?",
+            (conversation_id,),
         ).fetchone()
-
         if not conversation:
             return None
+
+        metadata = db.execute(
+            """SELECT id, typeof(content) AS content_storage_class,
+                      typeof(content_bytes) AS mirror_storage_class
+               FROM messages WHERE conversation_id = ? ORDER BY id""",
+            (conversation_id,),
+        ).fetchall()
+        _validate_message_metadata_rows(db, metadata)
 
         message_columns = "role, content, images"
         if include_project_metadata:
@@ -428,149 +710,264 @@ def get_conversation(
         messages = db.execute(
             f"""SELECT {message_columns} FROM messages
                 WHERE conversation_id = ? ORDER BY id""",
-            (conversation_id,)
+            (conversation_id,),
         ).fetchall()
 
     result = dict(conversation)
-    result["messages"] = []
-    for row in messages:
-        item = dict(row)
-        try:
-            item["images"] = json.loads(item.get("images") or "[]")
-        except (TypeError, ValueError):
-            item["images"] = []
-        if include_documents:
-            try:
-                item["document"] = json.loads(item.get("document") or "null")
-            except (TypeError, ValueError):
-                item["document"] = None
-        result["messages"].append(item)
+    result["messages"] = [
+        _decode_message_attachments(dict(row), include_documents=include_documents)
+        for row in messages
+    ]
     return result
 
 
 def get_latest_user_message(conversation_id):
-    """Fetch only the latest persisted user turn, including its private attachments."""
+    """Fetch the latest user turn only after validating its incremental BLOB mirror."""
     with connect() as db:
-        row = db.execute(
-            """SELECT id, role, content, images, document, project_key
-               FROM messages
-               WHERE conversation_id = ? AND role = 'user'
+        db.execute("BEGIN")
+        metadata = db.execute(
+            """SELECT id, typeof(content) AS content_storage_class,
+                      typeof(content_bytes) AS mirror_storage_class
+               FROM messages WHERE conversation_id = ? AND role = 'user'
                ORDER BY id DESC LIMIT 1""",
             (conversation_id,),
         ).fetchone()
+        if not metadata:
+            return None
+        _validate_message_metadata_rows(db, [metadata])
+        row = db.execute(
+            """SELECT id, role, content, images, document, project_key
+               FROM messages WHERE id = ? AND conversation_id = ?
+                 AND role = 'user' AND typeof(content) = 'text'
+                 AND typeof(content_bytes) = 'blob'""",
+            (metadata["id"], conversation_id),
+        ).fetchone()
+        if row is None:
+            raise StoredMessageContentError("The latest user message changed during retrieval.")
+    return _decode_message_attachments(dict(row))
 
-    if not row:
-        return None
 
-    item = dict(row)
-    try:
-        item["images"] = json.loads(item.get("images") or "[]")
-    except (TypeError, ValueError):
-        item["images"] = []
-    try:
-        item["document"] = json.loads(item.get("document") or "null")
-    except (TypeError, ValueError):
-        item["document"] = None
-    return item
+def _retry_message_rows(db, conversation_id, project_key):
+    if project_key is None:
+        return db.execute(
+            """SELECT id, typeof(content) AS content_storage_class,
+                      typeof(content_bytes) AS mirror_storage_class
+               FROM messages WHERE conversation_id = ? ORDER BY id""",
+            (conversation_id,),
+        ).fetchall()
+    return db.execute(
+        """SELECT id, typeof(content) AS content_storage_class,
+                  typeof(content_bytes) AS mirror_storage_class
+           FROM messages WHERE conversation_id = ? AND project_key = ?
+           ORDER BY id""",
+        (conversation_id, project_key),
+    ).fetchall()
+
+
+def _retry_body_rows(db, conversation_id, project_key):
+    if project_key is None:
+        rows = db.execute(
+            """SELECT id, role, content, images, document, project_key
+               FROM messages WHERE conversation_id = ? ORDER BY id""",
+            (conversation_id,),
+        ).fetchall()
+    else:
+        rows = db.execute(
+            """SELECT id, role, content, images, document, project_key
+               FROM messages WHERE conversation_id = ? AND project_key = ?
+               ORDER BY id""",
+            (conversation_id, project_key),
+        ).fetchall()
+    decoded = []
+    for row in rows:
+        item = dict(row)
+        # Preserve raw attachment JSON in the private snapshot fingerprint so
+        # malformed or differently serialized attachment rows cannot collapse
+        # to the same []/None fallback during the reservation comparison.
+        raw_images = item.get("images")
+        raw_document = item.get("document")
+        try:
+            parsed_images = json.loads(raw_images or "[]")
+            parsed_document = json.loads(raw_document or "null")
+        except (TypeError, ValueError) as error:
+            raise StoredMessageContentError(
+                f"Message {item['id']} contains invalid attachment metadata."
+            ) from error
+        item["images"] = parsed_images
+        item["document"] = parsed_document
+        item["_attachment_storage_snapshot"] = (raw_images, raw_document)
+        decoded.append(item)
+    return decoded
 
 
 def get_conversation_for_retry(conversation_id, target_message_id, *, project_key=None):
-    """Load a retry transcript and verify its target in one SQLite snapshot."""
+    """Load a retry transcript after bounded validation in one SQLite snapshot."""
     if project_key not in (None, PROJECT_MEMORY_KEY):
         raise ValueError("Unsupported project scope.")
     if type(target_message_id) is not int or target_message_id <= 0:
         return None
 
     with connect() as db:
-        # Establish one read snapshot before checking and loading the transcript.
         db.execute("BEGIN")
         conversation = db.execute(
-            "SELECT id FROM conversations WHERE id = ?",
-            (conversation_id,),
+            "SELECT id FROM conversations WHERE id = ?", (conversation_id,)
         ).fetchone()
         if not conversation:
             return None
-
-        if project_key is None:
-            rows = db.execute(
-                """SELECT id, role, content, images, document, project_key
-                   FROM messages
-                   WHERE conversation_id = ? AND (SELECT id FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1) = ?
-                   ORDER BY id""",
-                (conversation_id, conversation_id, target_message_id),
-            ).fetchall()
-        else:
-            rows = db.execute(
-                """SELECT id, role, content, images, document, project_key
-                   FROM messages
-                   WHERE conversation_id = ? AND project_key = ? AND (SELECT id FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1) = ?
-                   ORDER BY id""",
-                (conversation_id, project_key, conversation_id, target_message_id),
-            ).fetchall()
-
-        latest_user = next(
-            (row for row in reversed(rows) if row["role"] == "user"),
-            None,
-        )
+        latest_user = db.execute(
+            """SELECT id FROM messages WHERE conversation_id = ?
+               AND role = 'user' ORDER BY id DESC LIMIT 1""",
+            (conversation_id,),
+        ).fetchone()
+        max_row = db.execute(
+            "SELECT COALESCE(MAX(id), 0) AS max_id FROM messages WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
         if latest_user is None or latest_user["id"] != target_message_id:
             return None
 
-    result = {"id": conversation["id"], "messages": []}
-    for row in rows:
-        item = dict(row)
+        metadata = _retry_message_rows(db, conversation_id, project_key)
+        if not any(row["id"] == target_message_id for row in metadata):
+            return None
+        _validate_message_metadata_rows(db, metadata)
+        rows = _retry_body_rows(db, conversation_id, project_key)
+        target = next((item for item in rows if item["id"] == target_message_id), None)
+        if target is None or target["role"] != "user":
+            return None
+        return {
+            "id": conversation["id"],
+            "messages": rows,
+            "_snapshot_max_message_id": max_row["max_id"],
+        }
+
+
+def _retry_snapshot_matches(expected, actual):
+    expected_rows = expected.get("messages", [])
+    fields = (
+        "id", "role", "content", "images", "document", "project_key",
+        "_attachment_storage_snapshot",
+    )
+    if len(expected_rows) != len(actual):
+        return False
+    for expected_row, actual_row in zip(expected_rows, actual):
+        if any(expected_row.get(field) != actual_row.get(field) for field in fields):
+            return False
+    return True
+
+
+def reserve_retry_snapshot(
+    conversation_id, target_message_id, *, project_key, expected_conversation,
+):
+    """Atomically revalidate the retry snapshot and prevent later message mutation."""
+    if project_key not in (None, PROJECT_MEMORY_KEY):
+        raise ValueError("Unsupported project scope.")
+    token = str(uuid.uuid4())
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        conversation = db.execute(
+            "SELECT id FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone()
+        latest_user = db.execute(
+            """SELECT id FROM messages WHERE conversation_id = ?
+               AND role = 'user' ORDER BY id DESC LIMIT 1""",
+            (conversation_id,),
+        ).fetchone()
+        max_row = db.execute(
+            "SELECT COALESCE(MAX(id), 0) AS max_id FROM messages WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
+        if (
+            conversation is None
+            or latest_user is None
+            or latest_user["id"] != target_message_id
+            or max_row["max_id"] != expected_conversation.get("_snapshot_max_message_id")
+        ):
+            return None
+        active = db.execute(
+            "SELECT 1 FROM retry_reservations WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
+        if active is not None:
+            return None
+        metadata = _retry_message_rows(db, conversation_id, project_key)
         try:
-            item["images"] = json.loads(item.get("images") or "[]")
-        except (TypeError, ValueError):
-            item["images"] = []
-        try:
-            item["document"] = json.loads(item.get("document") or "null")
-        except (TypeError, ValueError):
-            item["document"] = None
-        result["messages"].append(item)
-    return result
+            _validate_message_metadata_rows(db, metadata)
+        except StoredMessageContentError:
+            return None
+        actual = _retry_body_rows(db, conversation_id, project_key)
+        if not _retry_snapshot_matches(expected_conversation, actual):
+            return None
+        if not any(
+            item.get("id") == target_message_id and item.get("role") == "user"
+            for item in actual
+        ):
+            return None
+        db.execute(
+            """INSERT INTO retry_reservations
+               (token, conversation_id, target_message_id, owner_instance, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (token, conversation_id, target_message_id, PROCESS_INSTANCE_ID, now(), now()),
+        )
+    return RetryReservation(token)
+
+
+def renew_retry_reservation(token):
+    """Confirm this process still owns its non-expiring retry reservation."""
+    with connect() as db:
+        cursor = db.execute(
+            """UPDATE retry_reservations SET updated_at = ?
+               WHERE token = ? AND owner_instance = ?""",
+            (now(), token, PROCESS_INSTANCE_ID),
+        )
+        return cursor.rowcount == 1
+
+def release_retry_reservation(token):
+    with connect() as db:
+        db.execute(
+            "DELETE FROM retry_reservations WHERE token = ? AND owner_instance = ?",
+            (token, PROCESS_INSTANCE_ID),
+        )
 
 
 def get_project_conversation(conversation_id, project_key, *, include_documents=False):
-    """Load only messages explicitly associated with the requested project."""
+    """Load validated messages explicitly associated with the requested project."""
     if project_key != PROJECT_MEMORY_KEY:
         raise ValueError("Unsupported project scope.")
 
     with connect() as db:
+        db.execute("BEGIN")
         conversation = db.execute(
-            "SELECT id FROM conversations WHERE id = ?",
-            (conversation_id,),
+            "SELECT id FROM conversations WHERE id = ?", (conversation_id,)
         ).fetchone()
         if not conversation:
             return None
-
+        metadata = db.execute(
+            """SELECT id, typeof(content) AS content_storage_class,
+                      typeof(content_bytes) AS mirror_storage_class
+               FROM messages WHERE conversation_id = ? AND project_key = ?
+               ORDER BY id""",
+            (conversation_id, project_key),
+        ).fetchall()
+        _validate_message_metadata_rows(db, metadata)
         message_columns = "role, content, images, project_key"
         if include_documents:
             message_columns += ", document"
         rows = db.execute(
             f"""SELECT {message_columns} FROM messages
-                WHERE conversation_id = ? AND project_key = ?
-                ORDER BY id""",
+                WHERE conversation_id = ? AND project_key = ? ORDER BY id""",
             (conversation_id, project_key),
         ).fetchall()
 
     result = {"id": conversation["id"], "messages": []}
-    for row in rows:
-        item = dict(row)
-        try:
-            item["images"] = json.loads(item.get("images") or "[]")
-        except (TypeError, ValueError):
-            item["images"] = []
-        if include_documents:
-            try:
-                item["document"] = json.loads(item.get("document") or "null")
-            except (TypeError, ValueError):
-                item["document"] = None
-        result["messages"].append(item)
+    result["messages"] = [
+        _decode_message_attachments(dict(row), include_documents=include_documents)
+        for row in rows
+    ]
     return result
 
 
 def list_project_memory_messages(project_key, *, with_metadata=False):
-    """Return a finite project-only text projection under strict pre-read budgets."""
+    """Return a finite project-only text projection after incremental BLOB validation."""
     if project_key != PROJECT_MEMORY_KEY:
         raise ValueError("Unsupported project scope.")
 
@@ -580,19 +977,16 @@ def list_project_memory_messages(project_key, *, with_metadata=False):
     budget_exhausted = False
 
     with connect() as db:
-        # The byte chunks are UTF-8 only when the SQLite database encoding is
-        # UTF-8. Fail closed for unusual legacy databases with another encoding.
-        encoding_row = db.execute("PRAGMA encoding").fetchone()
-        if not encoding_row or encoding_row[0] != "UTF-8":
+        try:
+            _require_incremental_blob_support(db)
+        except StoredMessageContentError:
             budget_exhausted = True
         else:
-            # Keep metadata, chunk validation and admitted body reads in one
-            # SQLite snapshot so the storage class cannot change between them.
             db.execute("BEGIN")
             metadata_cursor = db.execute(
                 """SELECT id, conversation_id, role,
                           typeof(content) AS content_storage_class,
-                          length(CAST(content AS BLOB)) AS content_bytes,
+                          typeof(content_bytes) AS mirror_storage_class,
                           created_at
                    FROM messages
                    WHERE project_key = ?
@@ -606,60 +1000,46 @@ def list_project_memory_messages(project_key, *, with_metadata=False):
                 remaining_chars = (
                     PROJECT_MEMORY_MAX_CONTENT_CHARS - content_chars_processed
                 )
-
-                # TEXT affinity permits BLOB values. Reject every non-TEXT
-                # storage class before asking SQLite for any content bytes.
-                if row["content_storage_class"] != "text":
+                if (
+                    row["content_storage_class"] != "text"
+                    or row["mirror_storage_class"] != "blob"
+                ):
                     budget_exhausted = True
                     break
-
-                content_bytes = row["content_bytes"]
-                if not isinstance(content_bytes, int) or content_bytes < 0:
-                    budget_exhausted = True
-                    break
-
-                # Validate and count every candidate, including candidates
-                # whose byte length appears small enough. Byte length alone
-                # cannot establish valid UTF-8.
                 measured_chars = _count_project_memory_utf8_codepoints(
-                    db, row["id"], project_key, content_bytes, remaining_chars
+                    db, row["id"], project_key, character_budget=remaining_chars
                 )
                 if measured_chars is None:
                     budget_exhausted = True
                     break
-
-                # Recheck the storage class in SQL as part of the guarded body
-                # read. The selected projection remains exactly four columns.
                 body = db.execute(
                     """SELECT conversation_id, role, content, created_at
                        FROM messages
                        WHERE id = ? AND project_key = ?
                          AND role IN ('user', 'assistant')
-                         AND typeof(content) = 'text'""",
+                         AND typeof(content) = 'text'
+                         AND typeof(content_bytes) = 'blob'""",
                     (row["id"], project_key),
                 ).fetchone()
                 if body is None:
                     budget_exhausted = True
                     break
-
                 content = body["content"]
-                if not isinstance(content, str):
+                if (
+                    not isinstance(content, str)
+                    or len(content) != measured_chars
+                    or len(content) > remaining_chars
+                ):
                     budget_exhausted = True
                     break
-                content_chars = len(content)
-                if content_chars != measured_chars or content_chars > remaining_chars:
-                    budget_exhausted = True
-                    break
-
                 messages.append({
                     "conversation_id": body["conversation_id"],
                     "role": body["role"],
                     "content": content,
                     "created_at": body["created_at"],
                 })
-                content_chars_processed += content_chars
+                content_chars_processed += measured_chars
 
-            # Probe for a 501st matching row using metadata only.
             if (
                 not budget_exhausted
                 and messages_scanned == PROJECT_MEMORY_MAX_MESSAGES_SCANNED
@@ -683,6 +1063,7 @@ def list_project_memory_messages(project_key, *, with_metadata=False):
         "budget_exhausted": budget_exhausted,
     }
 
+
 def save_message(
     conversation_id, role, content, images=None, document=None, title=None,
     project_key=None,
@@ -693,45 +1074,51 @@ def save_message(
         raise ValueError("Unsupported message project association.")
     timestamp = now()
 
-    with connect() as db:
-        db.execute(
-            """INSERT INTO messages
-               (conversation_id, role, content, images, document, project_key, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (
-                conversation_id,
-                role,
-                content,
-                json.dumps(images or [], ensure_ascii=False),
-                json.dumps(document, ensure_ascii=False) if document is not None else "null",
-                project_key,
-                timestamp,
-            )
-        )
-
-        if role == "user":
-            conversation = db.execute(
-                "SELECT title FROM conversations WHERE id = ?",
-                (conversation_id,)
-            ).fetchone()
-
-            candidate = " ".join(title.split()) if isinstance(title, str) else ""
-            if not candidate and conversation and conversation["title"] == "New conversation":
-                candidate = " ".join(content.split())
-                candidate = re.split(r"(?<=[.!?])\s+", candidate, maxsplit=1)[0]
-                if len(candidate) > 60:
-                    candidate = candidate[:57].rstrip() + "…"
-            if candidate and len(candidate) <= 64 and "\n" not in candidate:
-                db.execute(
-                    "UPDATE conversations SET title = ? WHERE id = ?",
-                    (candidate, conversation_id)
+    try:
+        with connect() as db:
+            db.execute(
+                """INSERT INTO messages
+                   (conversation_id, role, content, images, document, project_key, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    conversation_id,
+                    role,
+                    content,
+                    json.dumps(images or [], ensure_ascii=False),
+                    json.dumps(document, ensure_ascii=False) if document is not None else "null",
+                    project_key,
+                    timestamp,
                 )
+            )
 
-        db.execute(
-            "UPDATE conversations SET updated_at = ? WHERE id = ?",
-            (timestamp, conversation_id)
-        )
+            if role == "user":
+                conversation = db.execute(
+                    "SELECT title FROM conversations WHERE id = ?",
+                    (conversation_id,)
+                ).fetchone()
 
+                candidate = " ".join(title.split()) if isinstance(title, str) else ""
+                if not candidate and conversation and conversation["title"] == "New conversation":
+                    candidate = " ".join(content.split())
+                    candidate = re.split(r"(?<=[.!?])\s+", candidate, maxsplit=1)[0]
+                    if len(candidate) > 60:
+                        candidate = candidate[:57].rstrip() + "…"
+                if candidate and len(candidate) <= 64 and "\\n" not in candidate:
+                    db.execute(
+                        "UPDATE conversations SET title = ? WHERE id = ?",
+                        (candidate, conversation_id)
+                    )
+
+            db.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (timestamp, conversation_id)
+            )
+    except sqlite3.IntegrityError as error:
+        if "conversation retry is reserved" in str(error).lower():
+            raise RetryReservationConflict(
+                "This conversation is currently reserved for a retry. Reload and try again."
+            ) from error
+        raise
 
 def parse_reset_seconds(value):
     if not value:
@@ -1705,50 +2092,6 @@ def get_latest_execution(conversation_id, after_seq=0):
         ).fetchone()
     return get_execution(run["run_id"], after_seq) if run else None
 
-
-def _count_project_memory_utf8_codepoints(
-    db, message_id, project_key, byte_length, character_budget,
-):
-    """Strictly validate and count UTF-8 code points from bounded BLOB chunks."""
-    # A valid UTF-8 code point needs at most four bytes, so this lower bound
-    # proves the row cannot fit without reading any content chunks.
-    if byte_length > character_budget * 4:
-        return None
-
-    decoder = codecs.getincrementaldecoder("utf-8")("strict")
-    counted = 0
-    byte_offset = 1
-    while byte_offset <= byte_length:
-        row = db.execute(
-            """SELECT substr(CAST(content AS BLOB), ?, ?) AS chunk
-               FROM messages
-               WHERE id = ? AND project_key = ?
-                 AND role IN ('user', 'assistant')""",
-            (byte_offset, 8192, message_id, project_key),
-        ).fetchone()
-        if row is None:
-            return None
-        chunk = row["chunk"]
-        if not isinstance(chunk, bytes) or not chunk or len(chunk) > 8192:
-            return None
-        try:
-            decoded = decoder.decode(chunk, final=False)
-        except UnicodeDecodeError:
-            return None
-        counted += len(decoded)
-        if counted > character_budget:
-            return None
-        byte_offset += len(chunk)
-
-    # final=True rejects a truncated multi-byte sequence left in the decoder.
-    try:
-        counted += len(decoder.decode(b"", final=True))
-    except UnicodeDecodeError:
-        return None
-
-    if counted > character_budget:
-        return None
-    return counted if byte_offset - 1 == byte_length else None
 
 def _decode_project_memory_title_prefix(value):
     """Decode only a bounded UTF-8 prefix during legacy title migrations."""

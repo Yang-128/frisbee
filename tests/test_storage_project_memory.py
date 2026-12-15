@@ -624,16 +624,11 @@ class StorageProjectMemoryTests(unittest.TestCase):
                         "SELECT conversation_id, role, content, created_at FROM messages"
                     )
                 ]
-                chunk_queries = [
-                    (sql, params) for sql, params in calls
-                    if sql.startswith("SELECT substr(CAST(content AS BLOB)")
-                ]
                 self.assertEqual(complete_body_queries, [])
+                self.assertFalse(any("substr(CAST(content AS BLOB)" in sql for sql in statements))
                 if expected_storage_class == "blob":
-                    self.assertEqual(chunk_queries, [])
                     self.assertEqual(chunk_lengths, [])
                 else:
-                    self.assertGreater(len(chunk_queries), 0)
                     self.assertTrue(all(0 < size <= 8192 for size in chunk_lengths))
                 self.assertEqual(retrieval["messages"], [])
                 self.assertEqual(retrieval["messages_scanned"], 1)
@@ -680,10 +675,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
             (sql, params) for sql, params in calls
             if sql.startswith("SELECT id, conversation_id, role,")
         ]
-        chunk_calls = [
-            (sql, params) for sql, params in calls
-            if sql.startswith("SELECT substr(CAST(content AS BLOB)")
-        ]
+        self.assertFalse(any("substr(CAST(content AS BLOB)" in sql for sql, _ in calls))
         complete_body_calls = [
             (sql, params) for sql, params in calls
             if sql.startswith(
@@ -695,12 +687,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
         self.assertEqual(len(complete_body_calls), 1)
         self.assertEqual(complete_body_calls[0][1], (message_id, "frisbee"))
         self.assertIn("typeof(content) AS content_storage_class", metadata_calls[0][0])
-        self.assertIn("length(CAST(content AS BLOB)) AS content_bytes", metadata_calls[0][0])
-        self.assertEqual([params[0] for _, params in chunk_calls], [1, 8193, 16385, 24577])
-        self.assertEqual([params[1] for _, params in chunk_calls], [8192, 8192, 8192, 8192])
-        self.assertTrue(all(
-            params[2:] == (message_id, "frisbee") for _, params in chunk_calls
-        ))
+        self.assertIn("typeof(content_bytes) AS mirror_storage_class", metadata_calls[0][0])
         self.assertEqual(chunk_lengths, [8192, 8192, 8192, 3])
         self.assertIn("AND typeof(content) = 'text'", complete_body_calls[0][0])
         self.assertEqual(retrieval["messages"][0]["content"], content)
@@ -802,10 +789,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
                 "SELECT conversation_id, role, content, created_at FROM messages"
             )
         ]
-        chunk_calls = [
-            params for sql, params in calls
-            if sql.startswith("SELECT substr(CAST(content AS BLOB)")
-        ]
+        self.assertFalse(any("substr(CAST(content AS BLOB)" in sql for sql, _ in calls))
         self.assertEqual([item["content"] for item in retrieval["messages"]], ["", "🙂"])
         self.assertEqual(retrieval["messages_scanned"], 3)
         self.assertEqual(retrieval["content_chars_processed"], 1)
@@ -813,7 +797,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
         self.assertEqual(len(complete_body_queries), 2)
         # The first emoji is four bytes but one Python code point. The final
         # two-emoji candidate is rejected by the byte lower bound at 0 remaining.
-        self.assertEqual(len(chunk_calls), 1)
+        self.assertEqual(chunk_lengths, [4])
 
     def test_storage_class_change_after_metadata_cannot_cross_read_snapshot(self):
         content = "stable snapshot text"
@@ -885,13 +869,57 @@ class StorageProjectMemoryTests(unittest.TestCase):
         self.assertEqual(retrieval["content_chars_processed"], len(content))
         self.assertFalse(retrieval["budget_exhausted"])
 
-    def test_legacy_title_migrations_skip_blob_and_invalid_utf8_without_full_body_reads(self):
+    def test_wal_writer_after_incremental_validation_cannot_change_admitted_body(self):
+        content = "read-snapshot-stays-stable" * 1000
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "wal-after-validation.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", content, project_key="frisbee")
+                with storage.connect() as db:
+                    self.assertEqual(db.execute("PRAGMA journal_mode = WAL").fetchone()[0].lower(), "wal")
+                    db.execute("DROP TRIGGER IF EXISTS messages_content_text_update")
+                    message_id = db.execute(
+                        "SELECT id FROM messages WHERE conversation_id = ?", (conversation_id,),
+                    ).fetchone()["id"]
+                original_counter = storage._count_project_memory_utf8_codepoints
+                writer_ran = []
+                def validate_then_mutate(db, row_id, project_key=None, byte_length=None, character_budget=None):
+                    result = original_counter(
+                        db, row_id, project_key, byte_length, character_budget,
+                    )
+                    if not writer_ran:
+                        with storage.connect() as writer:
+                            writer.execute(
+                                "UPDATE messages SET content = ? WHERE id = ?",
+                                (sqlite3.Binary(b"\x80" * 300_000), message_id),
+                            )
+                        writer_ran.append(True)
+                    return result
+                with patch.object(storage, "_count_project_memory_utf8_codepoints", side_effect=validate_then_mutate):
+                    retrieval = storage.list_project_memory_messages("frisbee", with_metadata=True)
+                with storage.connect() as db:
+                    stored_class = db.execute(
+                        "SELECT typeof(content) FROM messages WHERE id = ?", (message_id,),
+                    ).fetchone()[0]
+        self.assertEqual(stored_class, "blob")
+        self.assertEqual(retrieval["messages"][0]["content"], content)
+        self.assertFalse(retrieval["budget_exhausted"])
+
+    def test_legacy_title_migrations_skip_blob_invalid_text_and_preserve_large_text(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "legacy-title-content.sqlite3"
             with patch.object(storage, "DB_PATH", database):
                 storage.init_db()
                 blob_conversation = storage.create_conversation()
                 invalid_conversation = storage.create_conversation()
+                valid_conversation = storage.create_conversation()
+                custom_conversation = storage.create_conversation()
+                valid_content = "C" * 45 + " opening text " + "V" * 20_000
+                custom_content = "Custom opening. " + "M" * 20_000
+                images = '["data:image/png;base64,AA=="]'
+                document = '{"path":"legacy.txt","content":"preserve me"}'
                 with storage.connect() as db:
                     db.execute(
                         "UPDATE conversations SET title = ? WHERE id = ?",
@@ -902,8 +930,14 @@ class StorageProjectMemoryTests(unittest.TestCase):
                         ("B" * 45, invalid_conversation),
                     )
                     db.execute(
-                        "DROP TRIGGER IF EXISTS messages_content_text_insert"
+                        "UPDATE conversations SET title = ? WHERE id = ?",
+                        ("C" * 45, valid_conversation),
                     )
+                    db.execute(
+                        "UPDATE conversations SET title = ? WHERE id = ?",
+                        ("My customized title", custom_conversation),
+                    )
+                    db.execute("DROP TRIGGER IF EXISTS messages_content_text_insert")
                     db.execute(
                         """INSERT INTO messages
                            (conversation_id, role, content, created_at, project_key)
@@ -916,15 +950,28 @@ class StorageProjectMemoryTests(unittest.TestCase):
                            VALUES (?, 'user', CAST(? AS TEXT), 'created', 'frisbee')""",
                         (invalid_conversation, sqlite3.Binary(b"\x80\xFF")),
                     )
+                    db.execute(
+                        """INSERT INTO messages
+                           (conversation_id, role, content, created_at, images, document, project_key)
+                           VALUES (?, 'user', ?, 'created-valid', ?, ?, 'frisbee')""",
+                        (valid_conversation, valid_content, images, document),
+                    )
+                    db.execute(
+                        """INSERT INTO messages
+                           (conversation_id, role, content, created_at, project_key)
+                           VALUES (?, 'user', ?, 'created-custom', 'frisbee')""",
+                        (custom_conversation, custom_content),
+                    )
                     db.execute("PRAGMA user_version = 0")
 
                 statements = []
+                chunk_lengths = []
                 original_connect = storage.connect
                 with patch.object(
                     storage,
                     "connect",
                     side_effect=lambda: _TrackingConnection(
-                        original_connect(), statements
+                        original_connect(), statements, [], chunk_lengths
                     ),
                 ):
                     storage.init_db()
@@ -933,35 +980,203 @@ class StorageProjectMemoryTests(unittest.TestCase):
                     titles = {
                         row["id"]: row["title"]
                         for row in db.execute(
-                            "SELECT id, title FROM conversations WHERE id IN (?, ?)",
-                            (blob_conversation, invalid_conversation),
+                            "SELECT id, title FROM conversations WHERE id IN (?, ?, ?, ?)",
+                            (blob_conversation, invalid_conversation, valid_conversation, custom_conversation),
+                        )
+                    }
+                    messages = {
+                        row["conversation_id"]: dict(row)
+                        for row in db.execute(
+                            """SELECT conversation_id, content, created_at, images, document
+                               FROM messages WHERE conversation_id IN (?, ?, ?, ?)""",
+                            (blob_conversation, invalid_conversation, valid_conversation, custom_conversation),
                         )
                     }
                     storage_classes = [
                         row["storage_class"]
                         for row in db.execute(
-                            """SELECT typeof(content) AS storage_class
-                               FROM messages
-                               WHERE conversation_id IN (?, ?)
-                               ORDER BY id""",
-                            (blob_conversation, invalid_conversation),
+                            """SELECT typeof(content) AS storage_class FROM messages
+                               WHERE conversation_id IN (?, ?, ?, ?) ORDER BY id""",
+                            (blob_conversation, invalid_conversation, valid_conversation, custom_conversation),
                         )
                     ]
 
         self.assertEqual(titles[blob_conversation], "A" * 45)
         self.assertEqual(titles[invalid_conversation], "B" * 45)
-        self.assertEqual(storage_classes, ["blob", "text"])
-        migration_reads = [
-            sql for sql in statements
-            if "substr(CAST(m.content AS BLOB), 1, 512)" in sql
-        ]
-        self.assertEqual(len(migration_reads), 2)
-        self.assertFalse(any(
-            "SELECT m.content FROM messages" in sql for sql in statements
-        ))
-        self.assertTrue(all(
-            "typeof(m.content) = 'text'" in sql for sql in migration_reads
-        ))
+        self.assertEqual(titles[valid_conversation], "C" * 57 + "…")
+        self.assertEqual(titles[custom_conversation], "My customized title")
+        self.assertEqual(storage_classes, ["blob", "text", "text", "text"])
+        self.assertEqual(messages[valid_conversation]["content"], valid_content)
+        self.assertEqual(messages[valid_conversation]["created_at"], "created-valid")
+        self.assertEqual(messages[valid_conversation]["images"], images)
+        self.assertEqual(messages[valid_conversation]["document"], document)
+        self.assertEqual(messages[custom_conversation]["content"], custom_content)
+        self.assertFalse(any("substr(CAST(m.content AS BLOB)" in sql for sql in statements))
+        self.assertTrue(all(0 < size <= 512 for size in chunk_lengths))
+
+
+    def test_retry_reservation_blocks_message_mutations_until_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "retry-reservation.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "Retry target", project_key="frisbee",
+                    images=["image-a"], document={"path": "a.txt", "content": "doc-a"},
+                )
+                selected = storage.get_latest_user_message(conversation_id)
+                snapshot = storage.get_conversation_for_retry(
+                    conversation_id, selected["id"], project_key="frisbee",
+                )
+                reservation = storage.reserve_retry_snapshot(
+                    conversation_id, selected["id"], project_key="frisbee",
+                    expected_conversation=snapshot,
+                )
+                self.assertIsNotNone(reservation)
+                with self.assertRaises(storage.RetryReservationConflict):
+                    storage.save_message(
+                        conversation_id, "user", "Newer project turn", project_key="frisbee",
+                    )
+                with storage.connect() as db:
+                    for statement, parameters in (
+                        ("UPDATE messages SET content = ? WHERE id = ?", ("edited", selected["id"])),
+                        ("UPDATE messages SET images = ? WHERE id = ?", ('["changed"]', selected["id"])),
+                        ("UPDATE messages SET document = ? WHERE id = ?", ('{"content":"changed"}', selected["id"])),
+                        ("UPDATE messages SET project_key = NULL WHERE id = ?", (selected["id"],)),
+                        ("DELETE FROM messages WHERE id = ?", (selected["id"],)),
+                    ):
+                        with self.assertRaises(sqlite3.IntegrityError):
+                            db.execute(statement, parameters)
+                reservation.release()
+                storage.save_message(
+                    conversation_id, "user", "Allowed after release", project_key="frisbee",
+                )
+
+    def test_every_conversation_reader_rejects_legacy_blob_and_invalid_utf8(self):
+        cases = (
+            ("blob", sqlite3.Binary(b"A" * 200_000)),
+            ("invalid-text", sqlite3.Binary(b"\xF0\x28\x8C\x28")),
+        )
+        for label, raw in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                database = Path(directory) / "alternate-readers.sqlite3"
+                with patch.object(storage, "DB_PATH", database):
+                    storage.init_db()
+                    conversation_id = storage.create_conversation()
+                    storage.save_message(conversation_id, "user", "seed", project_key="frisbee")
+                    with storage.connect() as db:
+                        db.execute("DROP TRIGGER IF EXISTS messages_content_text_update")
+                        if label == "blob":
+                            db.execute(
+                                "UPDATE messages SET content = ? WHERE conversation_id = ?",
+                                (raw, conversation_id),
+                            )
+                        else:
+                            db.execute(
+                                "UPDATE messages SET content = CAST(? AS TEXT) WHERE conversation_id = ?",
+                                (raw, conversation_id),
+                            )
+                    with self.assertRaises(storage.StoredMessageContentError):
+                        storage.get_conversation(conversation_id, include_documents=True)
+                    with self.assertRaises(storage.StoredMessageContentError):
+                        storage.get_latest_user_message(conversation_id)
+                    with self.assertRaises(storage.StoredMessageContentError):
+                        storage.get_conversation_for_retry(
+                            conversation_id, 1, project_key="frisbee",
+                        )
+                    with self.assertRaises(storage.StoredMessageContentError):
+                        storage.get_project_conversation(
+                            conversation_id, "frisbee", include_documents=True,
+                        )
+                    memory = storage.list_project_memory_messages("frisbee", with_metadata=True)
+                    self.assertEqual(memory["messages"], [])
+                    self.assertTrue(memory["budget_exhausted"])
+
+    def test_retry_reservation_detects_mutation_after_snapshot_before_acquisition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "retry-reservation-stale.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", "Original", project_key="frisbee")
+                selected = storage.get_latest_user_message(conversation_id)
+                snapshot = storage.get_conversation_for_retry(
+                    conversation_id, selected["id"], project_key="frisbee",
+                )
+                storage.save_message(
+                    conversation_id, "user", "Newer unassociated", project_key=None,
+                )
+                reservation = storage.reserve_retry_snapshot(
+                    conversation_id, selected["id"], project_key="frisbee",
+                    expected_conversation=snapshot,
+                )
+                self.assertIsNone(reservation)
+
+    def test_user_version_one_title_migration_uses_bounded_prefix_and_preserves_custom_titles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "legacy-title-v1.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                automatic = storage.create_conversation()
+                customized = storage.create_conversation()
+                split_utf8 = storage.create_conversation()
+                with storage.connect() as db:
+                    db.execute(
+                        "UPDATE conversations SET title = 'New conversation' WHERE id = ?",
+                        (automatic,),
+                    )
+                    db.execute(
+                        "UPDATE conversations SET title = 'My customized title' WHERE id = ?",
+                        (customized,),
+                    )
+                    db.execute(
+                        "UPDATE conversations SET title = 'New conversation' WHERE id = ?",
+                        (split_utf8,),
+                    )
+                storage.save_message(automatic, "user", "Opening title. " + "x" * 10_000)
+                storage.save_message(customized, "user", "Different opening. " + "y" * 10_000)
+                storage.save_message(split_utf8, "user", "z" * 511 + "🙂" + "tail")
+                with storage.connect() as db:
+                    db.execute(
+                        "UPDATE conversations SET title = 'New conversation' WHERE id = ?",
+                        (automatic,),
+                    )
+                    db.execute("PRAGMA user_version = 1")
+                statements = []
+                chunks = []
+                original_connect = storage.connect
+                with patch.object(
+                    storage,
+                    "connect",
+                    side_effect=lambda: _TrackingConnection(
+                        original_connect(), statements, [], chunks,
+                    ),
+                ):
+                    storage.init_db()
+                with storage.connect() as db:
+                    titles = {
+                        row["id"]: row["title"]
+                        for row in db.execute(
+                            "SELECT id, title FROM conversations WHERE id IN (?, ?, ?)",
+                            (automatic, customized, split_utf8),
+                        )
+                    }
+                    bodies = {
+                        row["conversation_id"]: row["content"]
+                        for row in db.execute(
+                            "SELECT conversation_id, content FROM messages WHERE conversation_id IN (?, ?, ?)",
+                            (automatic, customized, split_utf8),
+                        )
+                    }
+        self.assertEqual(titles[automatic], "Opening title.")
+        self.assertEqual(titles[customized], "My customized title")
+        self.assertEqual(titles[split_utf8], "z" * 57 + "…")
+        self.assertTrue(all(len(chunk) <= 512 for chunk in chunks))
+        self.assertNotIn("substr(CAST(content AS BLOB)", " ".join(statements))
+        self.assertEqual(bodies[automatic], "Opening title. " + "x" * 10_000)
+        self.assertEqual(bodies[customized], "Different opening. " + "y" * 10_000)
+        self.assertEqual(bodies[split_utf8], "z" * 511 + "🙂" + "tail")
 
     def test_valid_text_with_multiple_embedded_nuls_is_counted_and_admitted(self):
         content = "\0first\0middle\0last\0"
@@ -1006,10 +1221,28 @@ class StorageProjectMemoryTests(unittest.TestCase):
         self.assertEqual(retrieval["content_chars_processed"], len(content))
         self.assertFalse(retrieval["budget_exhausted"])
 
-    def test_sql_tracker_instruments_cursor_execute_and_chunk_fetches(self):
+    def test_utf8_codepoints_split_at_every_chunk_boundary_position(self):
+        content_values = []
+        for character in ("¢", "€", "🙂"):
+            encoded_length = len(character.encode("utf-8"))
+            for first_chunk_bytes in range(8192 - encoded_length + 1, 8192):
+                content_values.append("a" * first_chunk_bytes + character + "tail")
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "all-utf8-splits.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                for content in content_values:
+                    storage.save_message(conversation_id, "user", content, project_key="frisbee")
+                retrieval = storage.list_project_memory_messages("frisbee", with_metadata=True)
+        self.assertEqual([row["content"] for row in retrieval["messages"]], content_values)
+        self.assertEqual(retrieval["content_chars_processed"], sum(map(len, content_values)))
+        self.assertFalse(retrieval["budget_exhausted"])
+
+    def test_incremental_blob_api_is_the_only_validation_read_path(self):
         content = "cursor-path-" * 900
         with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "cursor-tracking.sqlite3"
+            database = Path(directory) / "blobopen-tracking.sqlite3"
             with patch.object(storage, "DB_PATH", database):
                 storage.init_db()
                 conversation_id = storage.create_conversation()
@@ -1022,6 +1255,13 @@ class StorageProjectMemoryTests(unittest.TestCase):
                         (conversation_id,),
                     ).fetchone()["id"]
 
+                    plan = [
+                        row["detail"]
+                        for row in db.execute(
+                            "EXPLAIN QUERY PLAN SELECT content_bytes FROM messages WHERE id = ?",
+                            (message_id,),
+                        )
+                    ]
                 statements = []
                 calls = []
                 chunk_lengths = []
@@ -1029,20 +1269,18 @@ class StorageProjectMemoryTests(unittest.TestCase):
                 tracked = _TrackingConnection(
                     original_connect(), statements, calls, chunk_lengths
                 )
-                cursor = tracked.cursor()
-                sql = (
-                    "SELECT substr(CAST(content AS BLOB), ?, ?) AS chunk "
-                    "FROM messages WHERE id = ?"
+                counted = storage._count_project_memory_utf8_codepoints(
+                    tracked, message_id, "frisbee", character_budget=len(content),
                 )
-                cursor.execute(sql, (1, 8192, message_id))
-                row = cursor.fetchone()
                 tracked.connection.close()
 
-        self.assertIsInstance(row["chunk"], bytes)
-        self.assertEqual(len(row["chunk"]), 8192)
-        self.assertEqual(statements, [sql])
-        self.assertEqual(calls, [(sql, (1, 8192, message_id))])
-        self.assertEqual(chunk_lengths, [8192])
+        self.assertTrue(callable(getattr(sqlite3.Connection, "blobopen", None)))
+        self.assertGreaterEqual(sqlite3.sqlite_version_info, (3, 6, 11))
+        self.assertTrue(any("INTEGER PRIMARY KEY" in detail for detail in plan))
+        self.assertEqual(counted, len(content))
+        self.assertEqual(sum(chunk_lengths), len(content.encode("utf-8")))
+        self.assertTrue(all(0 < size <= 8192 for size in chunk_lengths))
+        self.assertFalse(any("CAST(content AS BLOB)" in sql or "substr(" in sql for sql in statements))
 
     def test_utf16_database_encoding_fails_closed_before_body_fetch(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1131,7 +1369,34 @@ class _TrackingCursor:
         return getattr(self.cursor, name)
 
 
+class _TrackingBlob:
+    def __init__(self, blob, chunk_lengths):
+        self.blob = blob
+        self.chunk_lengths = chunk_lengths
+
+    def read(self, length=-1):
+        value = self.blob.read(length)
+        if value:
+            self.chunk_lengths.append(len(value))
+        return value
+
+    def __len__(self):
+        return len(self.blob)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.blob.close()
+
+
 class _TrackingConnection:
+    def blobopen(self, table, column, rowid, *, readonly=False, name="main"):
+        blob = self.connection.blobopen(
+            table, column, rowid, readonly=readonly, name=name,
+        )
+        return _TrackingBlob(blob, self.chunk_lengths)
+
     def __init__(
         self, connection, statements, calls=None, chunk_lengths=None,
         after_metadata=None,

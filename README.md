@@ -79,7 +79,7 @@ The backend and conversation database run locally on macOS. "Local-first" descri
 ## Requirements
 
 - macOS
-- Python 3.12 (project virtual environment)
+- Python 3.11 or newer (project virtual environment; Python 3.12 recommended)
 - Node.js and npm for Tauri tooling
 - Rust toolchain for desktop builds
 - API credentials for whichever AI providers and integrations you use

@@ -18,6 +18,9 @@ from storage import (
     get_latest_user_message,
     get_conversation_for_retry,
     get_project_conversation,
+    reserve_retry_snapshot,
+    RetryReservationConflict,
+    StoredMessageContentError,
     save_message,
     record_usage,
     record_turn_usage,
@@ -585,8 +588,15 @@ def chat(request: ChatRequest):
     retry_user_message = None
     retry_matches_persisted_turn = False
     retry_target_id = None
+    retry_reservation = None
     if request.retry_without_saving:
-        selected_retry_message = get_latest_user_message(request.conversation_id)
+        try:
+            selected_retry_message = get_latest_user_message(request.conversation_id)
+        except StoredMessageContentError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="The persisted retry message is invalid or unreadable. Reload the conversation before retrying.",
+            ) from error
         if not selected_retry_message:
             raise HTTPException(
                 status_code=409,
@@ -607,11 +617,17 @@ def chat(request: ChatRequest):
             selected_retry_message.get("project_key")
             if retry_matches_persisted_turn else None
         )
-        conversation = get_conversation_for_retry(
-            request.conversation_id,
-            retry_target_id,
-            project_key=project_key_for_turn,
-        )
+        try:
+            conversation = get_conversation_for_retry(
+                request.conversation_id,
+                retry_target_id,
+                project_key=project_key_for_turn,
+            )
+        except StoredMessageContentError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="The persisted retry transcript contains invalid or unreadable content. Reload the conversation before retrying.",
+            ) from error
         if not conversation:
             raise HTTPException(
                 status_code=409,
@@ -644,13 +660,25 @@ def chat(request: ChatRequest):
                     detail="The retry target changed before execution. Reload and retry.",
                 )
     elif project_key_for_turn:
-        conversation = get_project_conversation(
-            request.conversation_id,
-            project_key_for_turn,
-            include_documents=request.retry_without_saving,
-        )
+        try:
+            conversation = get_project_conversation(
+                request.conversation_id,
+                project_key_for_turn,
+                include_documents=request.retry_without_saving,
+            )
+        except StoredMessageContentError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="The persisted project transcript contains invalid or unreadable content. Reload the conversation before continuing.",
+            ) from error
     else:
-        conversation = get_conversation(request.conversation_id)
+        try:
+            conversation = get_conversation(request.conversation_id)
+        except StoredMessageContentError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="The persisted conversation contains invalid or unreadable content. Reload the conversation before continuing.",
+            ) from error
 
     if not conversation:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -731,11 +759,34 @@ def chat(request: ChatRequest):
                 detail="The selected model does not support image input. Please choose a vision-capable model.",
             )
 
+    # The earlier snapshot protects a coherent read; this second, atomic
+    # validation installs a database reservation before client creation. SQL
+    # triggers reject all message inserts, updates, and deletes until the
+    # streaming generation releases the reservation.
+    if request.retry_without_saving:
+        retry_reservation = reserve_retry_snapshot(
+            request.conversation_id,
+            retry_target_id,
+            project_key=project_key_for_turn,
+            expected_conversation=conversation,
+        )
+        if retry_reservation is None:
+            raise HTTPException(
+                status_code=409,
+                detail="The retry target or conversation changed before provider execution. Reload and retry.",
+            )
+
     try:
         client = get_provider_client(request.provider)
         selected_model = request.model or get_provider_model(request.provider)
     except ValueError as error:
+        if retry_reservation is not None:
+            retry_reservation.release()
         raise HTTPException(status_code=400, detail=str(error))
+    except Exception:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise
 
     response_verbosity = load_preferences()["preferences"][
         "response_verbosity"
@@ -808,15 +859,21 @@ def chat(request: ChatRequest):
             print(f"[INTENT ASSESSMENT] Request tracking failed: {type(error).__name__}", flush=True)
 
     if not request.retry_without_saving:
-        save_message(
-            request.conversation_id,
-            "user",
-            message,
-            images=images,
-            document=document,
-            title=intent_result.get("title"),
-            project_key=request.project_key,
-        )
+        try:
+            save_message(
+                request.conversation_id,
+                "user",
+                message,
+                images=images,
+                document=document,
+                title=intent_result.get("title"),
+                project_key=request.project_key,
+            )
+        except RetryReservationConflict as error:
+            raise HTTPException(
+                status_code=409,
+                detail="This conversation is currently executing a retry. Reload and try again.",
+            ) from error
 
     if intent_result.get("needs_clarification"):
         clarification_reply = intent_result["question"].strip()
@@ -1351,6 +1408,10 @@ def chat(request: ChatRequest):
                     request_args["tool_choice"] = "auto"
 
                 try:
+                    if retry_reservation is not None and not retry_reservation.renew():
+                        raise RuntimeError(
+                            "The retry reservation expired before provider dispatch."
+                        )
                     response = client.chat.completions.with_raw_response.create(
                         **request_args
                     )
@@ -1971,6 +2032,10 @@ def chat(request: ChatRequest):
 
             if result is None and calendar_proposal is None and task_proposal is None:
                 try:
+                    if retry_reservation is not None and not retry_reservation.renew():
+                        raise RuntimeError(
+                            "The retry reservation expired before provider dispatch."
+                        )
                     response = client.chat.completions.with_raw_response.create(
                         model=selected_model,
                         messages=[system_message, *messages],
@@ -2090,6 +2155,11 @@ def chat(request: ChatRequest):
 
             print(f"[CALENDAR DEBUG] Final reply ready ({len(full_reply)} characters).", flush=True)
 
+            # No more provider requests will use this snapshot. Release before
+            # yielding and persisting the assistant response.
+            if retry_reservation is not None:
+                retry_reservation.release()
+
             for index in range(0, len(full_reply), 40):
                 yield full_reply[index:index + 40]
             print("[CALENDAR DEBUG] Reply stream completed.", flush=True)
@@ -2126,6 +2196,8 @@ def chat(request: ChatRequest):
                 progress("run_completed", "completed", detail="Response ready")
 
         except Exception as error:
+            if retry_reservation is not None:
+                retry_reservation.release()
             if workflow_run:
                 update_workflow_run(
                     request.workflow_run_id,
@@ -2172,6 +2244,9 @@ def chat(request: ChatRequest):
                         flush=True,
                     )
             yield error_reply
+        finally:
+            if retry_reservation is not None:
+                retry_reservation.release()
 
     return StreamingResponse(
         generate(),
