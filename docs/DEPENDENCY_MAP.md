@@ -65,17 +65,23 @@
 ### `coding_agent.py`
 
 - `coding_checkpoints`
+- `gemini_hydrogen_free`
 - `github_coding`
 - `providers`
 - `storage`
 - `terminal_runner`
+
+### `coding_app.py`
+
+- `coding_routes`
+- `runtime`
 
 ### `coding_chain.py`
 
 - `coding_agent`
 - `coding_checkpoints`
 - `external_development`
-- `gemini_hydrogen`
+- `gemini_hydrogen_free`
 - `github_coding`
 - `providers`
 - `storage`
@@ -92,6 +98,7 @@
 - `coding_chain`
 - `coding_checkpoints`
 - `external_development`
+- `gemini_hydrogen_free`
 - `github_coding`
 - `providers`
 - `runtime`
@@ -112,9 +119,10 @@
 - `coding_checkpoints`
 - `terminal_runner`
 
-### `gemini_hydrogen.py`
+### `gemini_hydrogen_free.py`
 
-- No imports of other local Python modules detected.
+- `storage`
+- `workplace_memory`
 
 ### `github_coding.py`
 
@@ -260,7 +268,6 @@
 ### `tests/test_coding_agent.py`
 
 - `coding_agent`
-- `gemini_hydrogen`
 - `terminal_runner`
 
 ### `tests/test_coding_chain.py`
@@ -281,6 +288,8 @@
 
 - `coding_chain`
 - `coding_routes`
+- `gemini_hydrogen_free`
+- `providers`
 - `terminal_runner`
 
 ### `tests/test_coding_routes.py`
@@ -302,7 +311,8 @@
 
 ### `tests/test_gemini_hydrogen.py`
 
-- `gemini_hydrogen`
+- `gemini_hydrogen_free`
+- `storage`
 
 ### `tests/test_gemini_hydrogen_provider.py`
 
@@ -489,6 +499,7 @@
 - `google-auth-oauthlib==1.5.0`
 - `google-api-python-client==2.202.0`
 - `openai==3.51.0`
+- `google-genai==3.9.0`
 - `mcp==1.30.0`
 - `anyio==4.16.0`
 - `pydantic==2.14.3`
