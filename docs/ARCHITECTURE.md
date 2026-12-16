@@ -22,6 +22,8 @@ My AI Agent consists of a Python FastAPI backend, a browser frontend, SQLite per
           |
           v
     SQLite persistence
+          +--- Conversations, messages and usage
+          +--- Execution runs and ordered progress events
 
     Tool dispatch -> MCP client -> stdio -> MCP server
                                             +-- Google APIs
@@ -35,12 +37,12 @@ My AI Agent consists of a Python FastAPI backend, a browser frontend, SQLite per
 |---|---|
 | `static/` | Browser interface, styling, icons, manifest and service-worker asset |
 | `app.py` | FastAPI application, REST endpoints, static hosting, file browsing and integration endpoints |
-| `chat.py` | Chat validation, provider streaming, tool orchestration and message persistence |
+| `chat.py` | Chat validation, provider streaming, tool orchestration, execution lifecycle events and message persistence |
 | `providers.py` | Provider clients and model selection |
 | `tools.py` | Combines built-in and MCP tool definitions and dispatches calls |
 | `mcp_client.py` | Communicates with the MCP server over stdio |
 | `mcp_server.py` | Implements MCP tools |
-| `storage.py` | SQLite schema and conversation/usage persistence |
+| `storage.py` | SQLite schema and conversation, usage and execution-progress persistence |
 | `calendar_approval.py` | Pending Calendar action lifecycle |
 | `gmail_approval.py` | Pending Gmail message lifecycle |
 | `google_integrations.py` | Google OAuth and Calendar, Tasks and Gmail operations |
@@ -49,6 +51,12 @@ My AI Agent consists of a Python FastAPI backend, a browser frontend, SQLite per
 | `backend_launcher.py` | Packaged backend and MCP server entry point |
 | `src-tauri/` | Desktop lifecycle, configuration, capabilities and icons |
 | `dist/backend` | Tracked packaged backend executable |
+
+## Execution progress lifecycle
+
+Once a chat request is ready for normal execution, it receives a run ID and creates a durable execution record in SQLite before provider generation. Clarification-only turns return before execution-run creation. The backend appends ordered lifecycle, tool and approval events. Executing chat responses expose the run ID through `X-Run-ID` and advertise the progress protocol through `X-Progress-Protocol: 1`, while preserving the existing streamed text response.
+
+The browser polls the execution endpoint and can restore the latest execution status when a conversation is reopened. On restart, in-flight runs are marked interrupted; approval-waiting runs remain visible. Event details are deliberately limited to safe status information and tool names rather than prompts, arguments, outputs, credentials or raw provider errors.
 
 ## Runtime modes
 
@@ -64,7 +72,7 @@ My AI Agent consists of a Python FastAPI backend, a browser frontend, SQLite per
 
 ## Persistence
 
-`storage.py` manages SQLite persistence. The database path is resolved by `runtime.py` and is not necessarily inside the repository.
+`storage.py` manages SQLite persistence for conversations, messages, usage, execution runs and ordered execution events. The database path is resolved by `runtime.py` and is not necessarily inside the repository.
 
 Calendar and Gmail pending actions are managed by their respective approval modules.
 
@@ -73,4 +81,5 @@ Calendar and Gmail pending actions are managed by their respective approval modu
 - Google API access depends on configured OAuth credentials and tokens.
 - Calendar mutations and Gmail sending use application approval workflows.
 - Filesystem tools expose local capabilities; review access boundaries before changing them.
+- Execution-progress events must contain only safe status details; never store prompts, tool arguments, outputs, credentials or raw provider errors in the activity stream.
 - Never commit `.env`, OAuth tokens, databases, pending-action files or user data.
