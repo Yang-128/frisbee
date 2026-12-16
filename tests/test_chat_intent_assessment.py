@@ -4,7 +4,7 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 
@@ -22,10 +22,15 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         )
         self.preferences_patcher.start()
         self.addCleanup(self.preferences_patcher.stop)
+        self.retry_reservation = SimpleNamespace(
+            renew=Mock(return_value=True),
+            release=Mock(),
+            complete_assistant_message=Mock(return_value=True),
+        )
         self.retry_reservation_patcher = patch.object(
             chat,
             "reserve_retry_snapshot",
-            return_value=SimpleNamespace(renew=lambda: True, release=lambda: None),
+            return_value=self.retry_reservation,
         )
         self.retry_reservation_patcher.start()
         self.addCleanup(self.retry_reservation_patcher.stop)
@@ -630,8 +635,12 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         get_latest.assert_called_once_with("conversation-1")
         get_conversation.assert_called_once_with("conversation-1", 3, project_key=None)
         get_project.assert_not_called()
-        self.assertEqual(save.call_count, 1)
-        self.assertIsNone(save.call_args.kwargs["project_key"])
+        save.assert_not_called()
+        self.retry_reservation.complete_assistant_message.assert_called_once_with(
+            "conversation-1",
+            "safe generated response",
+            project_key=None,
+        )
 
     def test_edited_unsaved_retry_without_attachments_drops_persisted_attachments(self):
         captured = {}
@@ -674,8 +683,158 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertNotIn("OLD_IMAGE_PRIVATE_SENTINEL", rendered)
         self.assertNotIn("OLD_DOCUMENT_PRIVATE_SENTINEL", rendered)
         self.assertNotIn("Old assistant answer", rendered)
-        self.assertIsNone(save.call_args.kwargs["project_key"])
+        save.assert_not_called()
+        self.retry_reservation.complete_assistant_message.assert_called_once_with(
+            "conversation-1",
+            "safe generated response",
+            project_key=None,
+        )
 
+
+    def test_retry_setup_failures_release_the_acquired_reservation(self):
+        selected = {
+            "id": 1,
+            "role": "user",
+            "content": "Correct my essay.",
+            "project_key": None,
+            "images": [],
+            "document": None,
+        }
+        transcript = {"id": "conversation-1", "messages": [selected]}
+        request = chat.ChatRequest(
+            conversation_id="conversation-1",
+            message="Correct my essay.",
+            provider="groq",
+            model="selected-model",
+            retry_without_saving=True,
+        )
+
+        for failure_point in (
+            "preferences",
+            "execution-message-build",
+            "execution-start",
+            "response-construction",
+        ):
+            with self.subTest(failure_point=failure_point):
+                reservation = SimpleNamespace(
+                    renew=Mock(return_value=True),
+                    release=Mock(),
+                    complete_assistant_message=Mock(return_value=True),
+                )
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(
+                        chat, "get_latest_user_message", return_value=selected,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_conversation_for_retry", return_value=transcript,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "reserve_retry_snapshot", return_value=reservation,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "validate_images", return_value=[],
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_provider_client", return_value=object(),
+                    ))
+                    if failure_point == "preferences":
+                        stack.enter_context(patch.object(
+                            chat, "load_preferences",
+                            side_effect=RuntimeError("injected preference failure"),
+                        ))
+                    elif failure_point == "execution-message-build":
+                        stack.enter_context(patch.object(
+                            chat, "_build_execution_messages",
+                            side_effect=RuntimeError("injected message-build failure"),
+                        ))
+                    elif failure_point == "execution-start":
+                        stack.enter_context(patch.object(
+                            chat, "start_execution",
+                            side_effect=RuntimeError("injected execution-start failure"),
+                        ))
+                    else:
+                        stack.enter_context(patch.object(
+                            chat, "StreamingResponse",
+                            side_effect=RuntimeError("injected response-construction failure"),
+                        ))
+
+                    with self.assertRaisesRegex(RuntimeError, "injected"):
+                        chat.chat(request)
+
+                reservation.release.assert_called_once()
+                reservation.complete_assistant_message.assert_not_called()
+
+    def test_retry_response_completion_commits_before_the_next_user_turn(self):
+        captured = {}
+        fake_client = self._fake_streaming_client(captured, response_text="Retry answer")
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "retry-chat-order.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "Retry this request.", project_key="frisbee",
+                )
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message="Retry this request.",
+                    provider="groq",
+                    model="selected-model",
+                    retry_without_saving=True,
+                )
+                original_complete = storage.complete_retry_reservation
+
+                def complete_then_next_turn(token, cid, content, *, project_key=None):
+                    completed = original_complete(
+                        token, cid, content, project_key=project_key,
+                    )
+                    if completed:
+                        storage.save_message(
+                            cid, "user", "Next user turn.", project_key="frisbee",
+                        )
+                    return completed
+
+                patches = self._streaming_chat_patches(fake_client)
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(
+                        chat, "get_latest_user_message",
+                        wraps=storage.get_latest_user_message,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_conversation_for_retry",
+                        wraps=storage.get_conversation_for_retry,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "reserve_retry_snapshot",
+                        wraps=storage.reserve_retry_snapshot,
+                    ))
+                    stack.enter_context(patch.object(
+                        storage, "complete_retry_reservation",
+                        side_effect=complete_then_next_turn,
+                    ))
+                    stack.enter_context(patch.object(chat, "validate_images", return_value=[]))
+                    for context in patches:
+                        stack.enter_context(context)
+
+                    response = chat.chat(request)
+                    chunks = self._consume_stream(response)
+
+                stored = storage.get_conversation(
+                    conversation_id, include_project_metadata=True,
+                )
+
+        self.assertEqual("".join(chunks), "Retry answer")
+        self.assertEqual(
+            [(item["role"], item["content"]) for item in stored["messages"]],
+            [
+                ("user", "Retry this request."),
+                ("assistant", "Retry answer"),
+                ("user", "Next user turn."),
+            ],
+        )
+        self.assertEqual(
+            [item["project_key"] for item in stored["messages"]],
+            ["frisbee", "frisbee", "frisbee"],
+        )
 
     def test_retry_rejects_concurrent_newer_project_message_before_provider_call(self):
         message_a = {
