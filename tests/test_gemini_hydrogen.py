@@ -155,6 +155,27 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
                     "another-project", rpd_limit=1,
                 )
 
+    def test_unknown_rpm_uses_atomic_project_scoped_rolling_minute_pacing(self):
+        with patch("storage.connect", self.connect):
+            first = storage.reserve_hydrogen_free_request(PROJECT_ID)
+            storage.settle_hydrogen_free_request(first, 0)
+            with self.assertRaisesRegex(ValueError, "unknown-RPM"):
+                storage.reserve_hydrogen_free_request(PROJECT_ID)
+
+            # The local conservative pace is per Cloud project, not global.
+            other = storage.reserve_hydrogen_free_request("another-project")
+            storage.settle_hydrogen_free_request(other, 0)
+
+            # Once the rolling one-minute window has elapsed, the project
+            # can reserve again without inventing a provider quota.
+            with self.connect() as db:
+                db.execute(
+                    "UPDATE hydrogen_free_quota_events SET created_at = ? WHERE event_id = ?",
+                    ("2000-01-01T00:00:00+00:00", first),
+                )
+            next_event = storage.reserve_hydrogen_free_request(PROJECT_ID)
+            storage.settle_hydrogen_free_request(next_event, 0)
+
     def test_unknown_provider_usage_blocks_known_tpm_budget_and_settles_once(self):
         with patch("storage.connect", self.connect):
             event = storage.reserve_hydrogen_free_request(
