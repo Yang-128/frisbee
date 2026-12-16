@@ -965,7 +965,6 @@ def chat(request: ChatRequest):
             raise HTTPException(status_code=404, detail="Conversation not found")
         messages = _build_execution_messages(updated)
 
-        start_execution(run_id, request.conversation_id)
     except BaseException:
         if retry_reservation is not None:
             retry_reservation.release()
@@ -2278,7 +2277,7 @@ def chat(request: ChatRequest):
                 retry_reservation.release()
 
     try:
-        return StreamingResponse(
+        response = StreamingResponse(
             generate(),
             media_type="text/plain",
             headers={
@@ -2292,6 +2291,8 @@ def chat(request: ChatRequest):
                 if retry_reservation is not None else None
             ),
         )
+        start_execution(run_id, request.conversation_id)
+        return response
     except BaseException:
         if retry_reservation is not None:
             retry_reservation.release()
