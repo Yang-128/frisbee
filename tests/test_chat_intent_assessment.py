@@ -433,6 +433,152 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             return [chunk async for chunk in response.body_iterator]
         return asyncio.run(collect())
 
+    def _run_storage_backed_chat(
+        self,
+        *,
+        retry_without_saving,
+        response_text=None,
+        provider_error=None,
+        completion_side_effect=None,
+        disconnect_after_first_chunk=False,
+    ):
+        captured = {}
+        completion = SimpleNamespace(
+            usage=None,
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(content=response_text, tool_calls=[])
+            )],
+        )
+
+        def create(**arguments):
+            captured["arguments"] = arguments
+            if provider_error is not None:
+                raise provider_error
+            return SimpleNamespace(headers={}, parse=lambda: completion)
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    with_raw_response=SimpleNamespace(create=create)
+                )
+            )
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                storage, "DB_PATH", Path(directory) / "retry-output-policy.sqlite3",
+            ):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                if retry_without_saving:
+                    storage.save_message(
+                        conversation_id, "user", "Persisted request.",
+                        project_key="frisbee",
+                    )
+
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message="Persisted request.",
+                    provider="groq",
+                    model="selected-model",
+                    retry_without_saving=retry_without_saving,
+                )
+                original_complete = storage.complete_retry_reservation
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(
+                        chat, "get_provider_client", return_value=fake_client,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_all_tool_definitions", return_value=[],
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "select_initial_tools",
+                        side_effect=lambda message, definitions, **kwargs: (
+                            list(definitions), "full",
+                        ),
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "validate_images", return_value=[],
+                    ))
+                    stack.enter_context(patch.object(chat, "save_provider_headers"))
+                    stack.enter_context(patch.object(chat, "record_provider_request"))
+                    stack.enter_context(patch.object(chat, "record_usage"))
+                    stack.enter_context(patch.object(chat, "record_turn_usage"))
+                    stack.enter_context(patch.object(
+                        chat, "get_conversation", wraps=storage.get_conversation,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_latest_user_message",
+                        wraps=storage.get_latest_user_message,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_conversation_for_retry",
+                        wraps=storage.get_conversation_for_retry,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "reserve_retry_snapshot",
+                        wraps=storage.reserve_retry_snapshot,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "start_execution", wraps=storage.start_execution,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "append_execution_event",
+                        wraps=storage.append_execution_event,
+                    ))
+                    if completion_side_effect is not None:
+                        stack.enter_context(patch.object(
+                            storage, "complete_retry_reservation",
+                            side_effect=lambda *args, **kwargs: completion_side_effect(
+                                original_complete, *args, **kwargs,
+                            ),
+                        ))
+                    stack.enter_context(patch("builtins.open"))
+
+                    response = chat.chat(request)
+                    run_id = response.headers["X-Run-ID"]
+
+                    stream_error = None
+                    try:
+                        if disconnect_after_first_chunk:
+                            async def first_chunk_then_disconnect():
+                                iterator = response.body_iterator
+                                chunks = []
+                                try:
+                                    chunks.append(await iterator.__anext__())
+                                finally:
+                                    await iterator.aclose()
+                                    if response.background is not None:
+                                        await response.background()
+                                return chunks
+
+                            chunks = asyncio.run(first_chunk_then_disconnect())
+                        else:
+                            chunks = self._consume_stream(response)
+                    except Exception as error:
+                        chunks = []
+                        stream_error = error
+
+                    stored = storage.get_conversation(
+                        conversation_id, include_project_metadata=True,
+                    )
+                    execution = storage.get_execution(run_id)
+                    with storage.connect() as db:
+                        reservation_count = db.execute(
+                            """SELECT COUNT(*) FROM retry_reservations
+                               WHERE conversation_id = ?""",
+                            (conversation_id,),
+                        ).fetchone()[0]
+
+        return {
+            "captured": captured,
+            "chunks": chunks,
+            "stream_error": stream_error,
+            "messages": stored["messages"],
+            "execution": execution,
+            "reservation_count": reservation_count,
+        }
+
     def _streaming_chat_patches(self, fake_client, tool_definitions=None):
         tool_definitions = tool_definitions or []
         return (
@@ -837,6 +983,157 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             [item["project_key"] for item in stored["messages"]],
             ["frisbee", "frisbee", "frisbee"],
         )
+
+    def test_retry_empty_final_content_is_a_persisted_execution_failure(self):
+        for response_text in (None, "", " \t\n"):
+            with self.subTest(response_text=repr(response_text)):
+                result = self._run_storage_backed_chat(
+                    retry_without_saving=True,
+                    response_text=response_text,
+                )
+
+                self.assertIsNone(result["stream_error"])
+                rendered = "".join(result["chunks"])
+                self.assertIn("empty response", rendered.lower())
+                self.assertEqual(
+                    [item["role"] for item in result["messages"]],
+                    ["user", "assistant"],
+                )
+                self.assertIn(
+                    "empty response", result["messages"][-1]["content"].lower(),
+                )
+                run = result["execution"]["run"]
+                event_kinds = [event["kind"] for event in result["execution"]["events"]]
+                self.assertEqual(run["status"], "failed")
+                self.assertIn("run_failed", event_kinds)
+                self.assertNotIn("run_completed", event_kinds)
+                self.assertEqual(result["reservation_count"], 0)
+
+    def test_retry_nonempty_final_content_is_persisted_as_success(self):
+        result = self._run_storage_backed_chat(
+            retry_without_saving=True,
+            response_text="A valid retry answer.",
+        )
+
+        self.assertIsNone(result["stream_error"])
+        self.assertEqual("".join(result["chunks"]), "A valid retry answer.")
+        self.assertEqual(
+            [(item["role"], item["content"]) for item in result["messages"]],
+            [
+                ("user", "Persisted request."),
+                ("assistant", "A valid retry answer."),
+            ],
+        )
+        event_kinds = [event["kind"] for event in result["execution"]["events"]]
+        self.assertEqual(result["execution"]["run"]["status"], "completed")
+        self.assertIn("run_completed", event_kinds)
+        self.assertNotIn("run_failed", event_kinds)
+        self.assertEqual(result["reservation_count"], 0)
+
+    def test_retry_provider_failure_before_content_is_persisted_as_failure(self):
+        result = self._run_storage_backed_chat(
+            retry_without_saving=True,
+            provider_error=RuntimeError("simulated provider failure before content"),
+        )
+
+        self.assertIsNone(result["stream_error"])
+        self.assertIn("simulated provider failure", "".join(result["chunks"]))
+        self.assertEqual(
+            [item["role"] for item in result["messages"]],
+            ["user", "assistant"],
+        )
+        self.assertIn(
+            "simulated provider failure",
+            result["messages"][-1]["content"].lower(),
+        )
+        event_kinds = [event["kind"] for event in result["execution"]["events"]]
+        self.assertEqual(result["execution"]["run"]["status"], "failed")
+        self.assertIn("run_failed", event_kinds)
+        self.assertNotIn("run_completed", event_kinds)
+        self.assertEqual(result["reservation_count"], 0)
+
+    def test_retry_partial_answer_then_persistence_error_is_completed_as_failure(self):
+        attempts = {"count": 0}
+
+        def fail_first_complete(original, token, conversation_id, content, *, project_key=None):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RuntimeError("injected transient assistant persistence failure")
+            return original(
+                token, conversation_id, content, project_key=project_key,
+            )
+
+        result = self._run_storage_backed_chat(
+            retry_without_saving=True,
+            response_text="Partial provider answer.",
+            completion_side_effect=fail_first_complete,
+        )
+
+        self.assertIsNone(result["stream_error"])
+        self.assertEqual(attempts["count"], 2)
+        self.assertIn("Partial provider answer.", result["messages"][-1]["content"])
+        self.assertIn("[Error:", result["messages"][-1]["content"])
+        event_kinds = [event["kind"] for event in result["execution"]["events"]]
+        self.assertEqual(result["execution"]["run"]["status"], "failed")
+        self.assertIn("run_failed", event_kinds)
+        self.assertNotIn("run_completed", event_kinds)
+        self.assertEqual(result["reservation_count"], 0)
+
+    def test_retry_error_persistence_failure_is_propagated_not_suppressed(self):
+        def fail_every_complete(original, token, conversation_id, content, *, project_key=None):
+            raise RuntimeError("injected permanent assistant persistence failure")
+
+        result = self._run_storage_backed_chat(
+            retry_without_saving=True,
+            response_text="Provider answer.",
+            completion_side_effect=fail_every_complete,
+        )
+
+        self.assertIsInstance(result["stream_error"], RuntimeError)
+        self.assertIn("permanent assistant persistence failure", str(result["stream_error"]))
+        self.assertEqual(
+            [item["role"] for item in result["messages"]],
+            ["user"],
+        )
+        event_kinds = [event["kind"] for event in result["execution"]["events"]]
+        self.assertEqual(result["execution"]["run"]["status"], "failed")
+        self.assertIn("run_failed", event_kinds)
+        self.assertNotIn("run_completed", event_kinds)
+        # Generator-finally cleanup releases the still-active reservation, but
+        # the persistence failure is observable rather than silently swallowed.
+        self.assertEqual(result["reservation_count"], 0)
+
+    def test_ordinary_chat_empty_response_keeps_existing_persistence_behavior(self):
+        result = self._run_storage_backed_chat(
+            retry_without_saving=False,
+            response_text=" \t\n",
+        )
+
+        self.assertIsNone(result["stream_error"])
+        self.assertEqual(result["chunks"], [])
+        self.assertEqual(
+            [item["role"] for item in result["messages"]],
+            ["user"],
+        )
+        event_kinds = [event["kind"] for event in result["execution"]["events"]]
+        self.assertEqual(result["execution"]["run"]["status"], "completed")
+        self.assertIn("run_completed", event_kinds)
+        self.assertNotIn("run_failed", event_kinds)
+
+    def test_retry_disconnect_after_first_chunk_keeps_atomic_persist_and_cleanup_idempotent(self):
+        answer = "A retry answer long enough to span several output chunks. " * 3
+        result = self._run_storage_backed_chat(
+            retry_without_saving=True,
+            response_text=answer,
+            disconnect_after_first_chunk=True,
+        )
+
+        self.assertIsNone(result["stream_error"])
+        self.assertEqual(len(result["chunks"]), 1)
+        self.assertTrue(answer.startswith(result["chunks"][0]))
+        self.assertEqual(result["messages"][-1]["content"], answer)
+        self.assertEqual(result["execution"]["run"]["status"], "completed")
+        self.assertEqual(result["reservation_count"], 0)
 
     def test_retry_rejects_concurrent_newer_project_message_before_provider_call(self):
         message_a = {
