@@ -1,6 +1,7 @@
 """Security tests for Gemini 4 Hydrogen Free Tier developer selection."""
 import threading
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -210,6 +211,20 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(HTTPException, "restricted to the eligible Gemini"):
             _validate_start(body, allow_hydrogen_free=True)
+
+
+    def test_isolated_workspace_discloses_free_tier_boundary_with_current_branding(self):
+        html = (Path(__file__).resolve().parents[1] / "static" / "coding.html").read_text()
+        self.assertIn("<title>Frisbee — Developer Workspace</title>", html)
+        self.assertIn("<code>Yang-128/frisbee</code>", html)
+        self.assertNotIn("Yang-128/my-ai-agent", html)
+        self.assertNotIn("Back to chat", html)
+        disclosure = html.index("Gemini 4 Hydrogen is Free Tier only in this isolated loopback developer service.")
+        approval = html.index('id="approved"')
+        self.assertLess(disclosure, approval)
+        self.assertIn("no Cloud Billing association or prepayment", html)
+        self.assertIn("professional or business development", html)
+        self.assertIn("Paid Hydrogen and paid fallback are not enabled.", html)
 
 
 if __name__ == "__main__":
