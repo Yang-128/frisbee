@@ -587,9 +587,10 @@ class RetryReservation:
         return completed
 
     def release(self):
-        token, self.token = self.token, None
+        token = self.token
         if token:
             release_retry_reservation(token)
+            self.token = None
 
     def __del__(self):
         try:
