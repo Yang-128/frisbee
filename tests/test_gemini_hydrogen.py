@@ -540,6 +540,35 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         )
         self.assertEqual(verifier.call_count, 2)
 
+    def test_quota_exhaustion_between_decode_hops_preserves_cursor_without_second_dispatch(self):
+        hop1 = completed_interaction(
+            "interaction-hop-1", status="requires_continuation",
+            input_tokens=15, output_tokens=7,
+            continuation_token="decode-cursor-hop-1",
+        )
+        sdk = SimpleNamespace(interactions=SimpleNamespace(
+            create=Mock(return_value=[text_delta("partial"), stream_event(hop1)])
+        ))
+        adapter = adapter_for(sdk)
+        with (
+            patch("storage.reserve_hydrogen_free_request",
+                  side_effect=["quota-event-hop-1", ValueError("RPM exhausted")]) as reserve,
+            patch("storage.settle_hydrogen_free_request") as settle,
+        ):
+            with self.assertRaises(HydrogenFreeTierError) as caught:
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Generate from the public fixture."},
+                ], TOOLS)
+
+        self.assertEqual(caught.exception.status_code, 429)
+        self.assertEqual(sdk.interactions.create.call_count, 1)
+        self.assertEqual(reserve.call_count, 2)
+        settle.assert_called_once_with("quota-event-hop-1", 15)
+        self.assertEqual(adapter.interaction_id, "interaction-hop-1")
+        self.assertEqual(adapter.continuation_token, "decode-cursor-hop-1")
+        self.assertTrue(adapter._continuation_pending)
+
     def test_interrupted_continuation_is_saved_and_resumed_without_replaying_input(self):
         class ContinuationInterruptedError(Exception):
             interaction_id = "interaction-partial"
