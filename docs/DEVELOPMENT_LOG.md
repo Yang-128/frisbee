@@ -1,3 +1,11 @@
+## 2026-12-15 — Make retry completion and reservation cleanup atomic (PR #169)
+
+- Added `RetryReservation.complete_assistant_message()` and `storage.complete_retry_reservation()` to append a retry's assistant response and delete its reservation inside one SQLite `BEGIN IMMEDIATE` transaction. The reservation is removed before the insert so existing mutation triggers permit the assistant row, but SQLite's write lock prevents another writer from inserting a newer user turn between those operations. An insert failure rolls the transaction back and retains the reservation.
+- Successful retries now commit their assistant response before yielding completed output. Error responses use the same atomic completion path. Ordinary non-retry chat persistence remains on its existing path.
+- Explicit setup cleanup now covers preference loading, workflow activation, execution-message construction and execution startup. Response-construction failures release explicitly; the streaming generator and response background task provide idempotent cleanup when streaming terminates or is cancelled.
+- Added real-SQLite regressions for assistant-before-next-user ordering and rollback retention after an injected assistant-insert failure. Added a chat-level next-writer interleaving regression and failure injection for pre-stream setup and response-construction boundaries.
+- Validation and generated-index regeneration are pending on the exact candidate head; no approval or merge is requested.
+
 ## 2026-12-14 — Replace CAST-based message reads and reserve retry snapshots (PR #169)
 
 - Replaced workplace-memory CAST/substr chunking and both title-migration CAST prefixes with an incrementally readable `messages.content_bytes` BLOB mirror. SQLite triggers maintain the mirror for new content and content updates; startup backfills legacy TEXT rows without rebuilding the messages table. Readers inspect storage classes and incrementally validate strict UTF-8 through `Connection.blobopen()` reads capped at 8,192 bytes before admitting complete bodies. Legacy BLOB values, malformed UTF-8, missing mirrors and unsupported database encodings fail closed. Title migrations read no more than 512 bytes from the mirror.
