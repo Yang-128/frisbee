@@ -1500,7 +1500,7 @@ def get_latest_execution(conversation_id, after_seq=0):
 
 def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
                                   rpm_limit=None, input_tpm_limit=None, rpd_limit=None):
-    """Persist one Hydrogen Free Tier request and enforce known project dashboard limits."""
+    """Persist a Hydrogen request; enforce dashboard limits and conservative unknown-RPM pacing."""
     if not isinstance(project_id, str) or not project_id.strip():
         raise ValueError("A verified Gemini project ID is required for quota accounting.")
     if model_id != "gemini-4-hydrogen":
@@ -1545,8 +1545,17 @@ def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
                 COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS daily_requests
             FROM hydrogen_free_quota_events WHERE project_id = ? AND model_id = ?
         """, (minute_start, minute_start, minute_start, day_start, project_id, model_id)).fetchone()
-        if rpm_limit is not None and row["rpm_requests"] >= rpm_limit:
-            raise ValueError("The configured Gemini Hydrogen RPM limit is exhausted.")
+        # When the dashboard RPM is unknown, enforce a conservative local
+        # one-request-per-rolling-minute pacing guard. This is client policy,
+        # not a claim about Google's actual project quota.
+        effective_rpm_limit = rpm_limit if rpm_limit is not None else 1
+        if row["rpm_requests"] >= effective_rpm_limit:
+            message = (
+                "The configured Gemini Hydrogen RPM limit is exhausted."
+                if rpm_limit is not None
+                else "The conservative unknown-RPM one-request-per-minute pacing guard is active."
+            )
+            raise ValueError(message)
         if rpd_limit is not None and row["daily_requests"] >= rpd_limit:
             raise ValueError("The configured Gemini Hydrogen RPD limit is exhausted.")
         if input_tpm_limit is not None:
