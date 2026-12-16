@@ -62,28 +62,28 @@
 - **L160** Rolling usage event table/query: `ON usage_events(created_at);`
 - **L162** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
 - **L163** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
-- **L1143** Daily quota persistence: `def record_usage(`
-- **L1165** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L1177** Daily quota table/query: `usage_daily.requests_limit`
-- **L1181** Daily quota table/query: `usage_daily.requests_remaining`
-- **L1185** Daily quota table/query: `usage_daily.requests_reset`
-- **L1189** Daily quota table/query: `usage_daily.tokens_limit`
-- **L1191** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
-- **L1195** Daily quota table/query: `usage_daily.next_replenishment_at`
-- **L1206** Rolling request event persistence: `def record_provider_request(`
-- **L1220** Rolling usage event table/query: `INSERT INTO usage_events (`
-- **L1240** Daily quota table/query: `FROM usage_daily`
+- **L1204** Daily quota persistence: `def record_usage(`
+- **L1226** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1238** Daily quota table/query: `usage_daily.requests_limit`
+- **L1242** Daily quota table/query: `usage_daily.requests_remaining`
+- **L1246** Daily quota table/query: `usage_daily.requests_reset`
+- **L1311** Daily quota table/query: `usage_daily.tokens_limit`
+- **L1252** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
+- **L1256** Daily quota table/query: `usage_daily.next_replenishment_at`
+- **L1267** Rolling request event persistence: `def record_provider_request(`
+- **L1281** Rolling usage event table/query: `INSERT INTO usage_events (`
+- **L1301** Daily quota table/query: `FROM usage_daily`
 - **L1250** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L1269** Daily and rolling usage aggregation: `def get_daily_usage():`
-- **L1294** Daily quota table/query: `FROM usage_daily AS u`
-- **L1312** Rolling usage event table/query: `FROM usage_events`
-- **L1319** Rolling usage event table/query: `FROM usage_events`
-- **L1331** Rolling usage event table/query: `FROM usage_events`
-- **L1509** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
-- **L1515** Turn statistics table/query: `INSERT INTO usage_turns (`
-- **L1526** Turn statistics aggregation: `def get_turn_usage():`
-- **L1547** Rolling usage event table/query: `FROM usage_events`
-- **L1562** Turn statistics table/query: `FROM usage_turns AS t`
+- **L1330** Daily and rolling usage aggregation: `def get_daily_usage():`
+- **L1355** Daily quota table/query: `FROM usage_daily AS u`
+- **L1373** Rolling usage event table/query: `FROM usage_events`
+- **L1380** Rolling usage event table/query: `FROM usage_events`
+- **L1392** Rolling usage event table/query: `FROM usage_events`
+- **L1570** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
+- **L1576** Turn statistics table/query: `INSERT INTO usage_turns (`
+- **L1587** Turn statistics aggregation: `def get_turn_usage():`
+- **L1608** Rolling usage event table/query: `FROM usage_events`
+- **L1623** Turn statistics table/query: `FROM usage_turns AS t`
 
 ### Usage styling — `static/style.css`
 
@@ -143,6 +143,6 @@
 ## Project-scoped workplace memory
 
 - **Composer association:** `static/index.html` and `static/app.js` expose a default-off one-turn checkbox; `chat.py` validates and propagates the key to saved user and assistant messages.
-- **Persistence and retrieval:** `storage.py` maintains an incrementally readable `messages.content_bytes` BLOB mirror, strictly validates storage class and UTF-8 through `Connection.blobopen()` reads of at most 8,192 bytes before full-body materialization, and applies the same validation boundary to ordinary conversation, retry and project transcript readers. Startup title migrations consume only a 512-byte mirror prefix. Project-memory retrieval enforces exact project-key and permitted-role filters in SQL, the exact four-column body projection, and the 500-row/250,000-character budgets. `chat.py` revalidates and reserves retry snapshots under `BEGIN IMMEDIATE`; database triggers block concurrent message/attachment/project mutations through provider dispatch. The reservation is process-scoped and requires a single application process per shared SQLite database. `workplace_memory.py` omits conversation-level title/activity metadata and redacts complete message content before excerpt clipping with a case-insensitive line-oriented PGP armor state machine. Strict standalone private/secret key and subkey delimiters are separated from broader malformed-header candidates; recognizable missing, truncated, embedded, punctuated, suffixed, or split-line private openers fail closed from the affected physical line. Nested/ambiguous armor and malformed, mismatched, premature, repeated, orphan, or missing footer structures fail closed. Post-footer prose, quotations, and Markdown examples containing BEGIN PGP are not structural boundaries; only independently validated complete public/private armor establishes one. Valid standalone public armor and unambiguous safe context are preserved. This is bounded delimiter sanitization, not arbitrary-secret detection.
+- **Persistence and retrieval:** `storage.py` maintains an incrementally readable `messages.content_bytes` BLOB mirror, strictly validates storage class and UTF-8 through `Connection.blobopen()` reads of at most 8,192 bytes before full-body materialization, and applies the same validation boundary to ordinary conversation, retry and project transcript readers. Startup title migrations consume only a 512-byte mirror prefix. Project-memory retrieval enforces exact project-key and permitted-role filters in SQL, the exact four-column body projection, and the 500-row/250,000-character budgets. `chat.py` revalidates and reserves retry snapshots under `BEGIN IMMEDIATE`; database triggers block concurrent message/attachment/project mutations through provider dispatch. Retry completion appends the assistant response and deletes the reservation in one `BEGIN IMMEDIATE` transaction, preventing a new user turn from interleaving between release and response persistence; insertion failure rolls back and retains the reservation. Pre-stream failures and streaming termination have explicit idempotent cleanup. This process-scoped reservation requires a single application process per shared SQLite database. `workplace_memory.py` omits conversation-level title/activity metadata and redacts complete message content before excerpt clipping with a case-insensitive line-oriented PGP armor state machine. Strict standalone private/secret key and subkey delimiters are separated from broader malformed-header candidates; recognizable missing, truncated, embedded, punctuated, suffixed, or split-line private openers fail closed from the affected physical line. Nested/ambiguous armor and malformed, mismatched, premature, repeated, orphan, or missing footer structures fail closed. Post-footer prose, quotations, and Markdown examples containing BEGIN PGP are not structural boundaries; only independently validated complete public/private armor establishes one. Valid standalone public armor and unambiguous safe context are preserved. This is bounded delimiter sanitization, not arbitrary-secret detection.
 - **Coding-mode opt-in:** `static/coding.html` and `static/coding.js` send an independent default-off run option; `coding_routes.py`, `coding_chain.py`, and `coding_agent.py` carry bounded, explicitly untrusted historical context to the model.
 - **Regression coverage:** `tests/test_storage_project_memory.py`, `tests/test_workplace_memory.py`, `tests/test_workplace_memory_security.py`, `tests/test_chat_intent_assessment.py`, and `tests/test_project_memory_ui.py` cover storage projection, mixed-scope body/title/timestamp isolation, retry attachment snapshot reuse, retrieval, redaction, and opt-in boundaries.
