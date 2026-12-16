@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from coding_chain import (
     SUPPORTED, authorize, catalog, free_candidates, hydrogen_free_candidate, run_chain,
 )
-from coding_routes import StartApprovalRequest, _validate_start, authorize_start
+from coding_routes import StartApprovalRequest, _start_snapshot, _validate_start, authorize_start
 from gemini_hydrogen_free import ProjectVerification
 from providers import is_developer_only_model
 from terminal_runner import CodingError
