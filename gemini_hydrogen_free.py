@@ -804,23 +804,43 @@ class GeminiHydrogenFreeAdapter:
                     kwargs["continuation_token"] = token
             except HydrogenFreeTierError:
                 if quota_event:
-                    try:
-                        if dispatch_started:
-                            settle_hydrogen_free_request(quota_event, None)
-                        else:
+                    if dispatch_started:
+                        interrupted_usage = (
+                            hop_input if hop_usage_seen and hop_usage_known else None
+                        )
+                        try:
+                            settle_hydrogen_free_request(quota_event, interrupted_usage)
+                        except Exception:
+                            if interrupted_usage is not None:
+                                try:
+                                    settle_hydrogen_free_request(quota_event, None)
+                                except Exception:
+                                    pass
+                    else:
+                        try:
                             release_hydrogen_free_request(quota_event)
-                    except Exception:
-                        pass
+                        except Exception:
+                            pass
                 raise
             except Exception as exc:
                 if quota_event:
-                    try:
-                        if dispatch_started:
-                            settle_hydrogen_free_request(quota_event, None)
-                        else:
+                    if dispatch_started:
+                        interrupted_usage = (
+                            hop_input if hop_usage_seen and hop_usage_known else None
+                        )
+                        try:
+                            settle_hydrogen_free_request(quota_event, interrupted_usage)
+                        except Exception:
+                            if interrupted_usage is not None:
+                                try:
+                                    settle_hydrogen_free_request(quota_event, None)
+                                except Exception:
+                                    pass
+                    else:
+                        try:
                             release_hydrogen_free_request(quota_event)
-                    except Exception:
-                        pass
+                        except Exception:
+                            pass
 
                 status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
                 if status is None:

@@ -1237,6 +1237,57 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         self.assertEqual(adapter.interaction_id, "interaction-mid")
         self.assertEqual(adapter.continuation_token, "cursor-mid")
 
+    def test_concurrent_adapters_share_atomic_project_rolling_window(self):
+        barrier = threading.Barrier(2)
+        sdks = []
+        adapters = []
+        for index in range(2):
+            interaction = completed_interaction(
+                f"interaction-concurrent-{index}", output_text="Concurrent result."
+            )
+            sdk = SimpleNamespace(interactions=SimpleNamespace(
+                create=Mock(return_value=[stream_event(interaction)])
+            ))
+            sdks.append(sdk)
+            adapters.append(GeminiHydrogenFreeAdapter(
+                "fixture-key", client=sdk, verifier=lambda _key: VERIFIED,
+                initial_verification=VERIFIED, pace=lambda _seconds: None,
+                public_source_verifier=lambda: (barrier.wait(timeout=5), True)[1],
+            ))
+
+        def attempt(adapter):
+            try:
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Compete for the project request window."},
+                ], TOOLS)
+                return "dispatched"
+            except HydrogenFreeTierError as error:
+                return error.status_code
+
+        with (
+            patch("storage.connect", self.connect),
+            patch("storage.dispatch_hydrogen_free_request", self.dispatch_real),
+            patch.dict(os.environ, {
+                "GEMINI_HYDROGEN_FREE_RPM": "",
+                "GEMINI_HYDROGEN_FREE_INPUT_TPM": "",
+                "GEMINI_HYDROGEN_FREE_RPD": "",
+            }),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            results = list(executor.map(attempt, adapters))
+
+        self.assertEqual(results.count("dispatched"), 1)
+        self.assertEqual(results.count(429), 1)
+        self.assertEqual(sum(sdk.interactions.create.call_count for sdk in sdks), 1)
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT reservation_status, input_tokens FROM hydrogen_free_quota_events"
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["reservation_status"], "settled")
+        self.assertEqual(rows[0]["input_tokens"], 12)
+
     def test_sdk_and_public_source_checks_precede_reservation_and_dispatch(self):
         events = []
         interaction = completed_interaction("interaction-order", output_text="Ordered.")
@@ -1292,7 +1343,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         ))
         adapter = adapter_for(sdk, public_source_verifier=checker)
         with (
-            patch("storage.reserve_hydrogen_free_request", return_value="reservation"),
+            patch("storage.reserve_hydrogen_free_request", return_value="reservation") as reserve,
             patch("storage.settle_hydrogen_free_request"),
             patch("storage.release_hydrogen_free_request") as release,
         ):

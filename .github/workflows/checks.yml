@@ -28,6 +28,14 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_project_memory_ui.py' -v
       - name: Check Coding Mode frontend syntax
         run: node --check static/coding.js
+      - name: Run focused Hydrogen quota and continuation tests
+        run: python -m unittest discover -s tests -p 'test_gemini_hydrogen.py' -v
+      - name: Run focused SQLite storage tests
+        run: python -m unittest discover -s tests -p 'test_storage.py' -v
+      - name: Check PR diff whitespace
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          git diff --check origin/main...HEAD
       - name: Check source and run unit tests
         run: python scripts/check.py
 
