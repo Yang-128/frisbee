@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0d1118">
-  <title>My AI Agent — Developer Workspace</title>
+  <title>Frisbee — Developer Workspace</title>
   <style>
     :root{color-scheme:dark;--bg:#0b0f16;--panel:#121a26;--raised:#172334;--line:rgba(132,153,184,.18);--text:#f0f3fa;--muted:#91a0b5;--accent:#b8a7ff;--green:#7ad8b4}
     *{box-sizing:border-box}
@@ -25,8 +25,6 @@
     .brand-copy small{color:#718198;font-size:8px;font-weight:700;letter-spacing:.15em}
     .header-actions{display:flex;align-items:center;gap:14px}
     .workspace-label{color:#7f90a6;font-size:10px;font-weight:650;letter-spacing:.08em;text-transform:uppercase}
-    .back-link{display:inline-flex;align-items:center;gap:7px;min-height:35px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:rgba(126,146,177,.07);color:#c4cfdf;font-size:10px;font-weight:600;text-decoration:none}
-    .back-link:hover{border-color:rgba(184,167,255,.35);background:rgba(184,167,255,.08)}
     .page-content{padding-top:38px}
     .page-intro{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin:0 0 29px}
     .eyebrow,.step-label{display:inline-block;color:#8e9db2;font-size:9px;font-weight:750;letter-spacing:.16em;text-transform:uppercase}
@@ -104,18 +102,18 @@
     .version{overflow-wrap:anywhere;color:#8899af;font:9px ui-monospace,monospace}
     @media(max-width:900px){.coding-shell{padding-left:22px;padding-right:22px}.workspace-grid{grid-template-columns:minmax(230px,280px) minmax(0,1fr);gap:13px}.panel{padding:17px}.advanced-panel{padding:0}}
     @media(max-width:720px){.coding-shell{padding:0 13px 35px}.app-header{min-height:64px}.workspace-label{display:none}.header-actions{gap:7px}.page-content{padding-top:26px}.page-intro{display:block;margin-bottom:20px}.environment-pill{margin-top:15px}.workspace-grid{grid-template-columns:minmax(0,1fr);gap:13px}.coding-rail{order:0}.coding-workspace{order:1}.field-grid{grid-template-columns:minmax(0,1fr)}.panel{padding:17px;border-radius:14px}.advanced-panel{padding:0}.advanced-content{padding:15px 17px 18px}.session-actions{grid-template-columns:1fr 1fr}}
-    @media(max-width:400px){.brand-copy small{font-size:7px}.back-link{padding:0 8px;font-size:9px}.session-actions{grid-template-columns:1fr}}
+    @media(max-width:400px){.brand-copy small{font-size:7px}.session-actions{grid-template-columns:1fr}}
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important}}
   </style>
 </head>
 <body>
   <div class="coding-shell">
     <header class="app-header">
-      <a href="/" class="brand-link">
+      <div class="brand-link" aria-label="Frisbee">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2.8 14.5 9.5 21.2 12 14.5 14.5 12 21.2 9.5 14.5 2.8 12 9.5 9.5 12 2.8Z"/></svg></span>
-        <span class="brand-copy">My AI Agent<small>PERSONAL AI WORKSPACE</small></span>
-      </a>
-      <div class="header-actions"><span class="workspace-label">Developer workspace</span><a href="/" class="back-link">← <span>Back to chat</span></a></div>
+        <span class="brand-copy">Frisbee<small>PERSONAL AI WORKSPACE</small></span>
+      </div>
+      <div class="header-actions"><span class="workspace-label">Loopback-only developer service</span></div>
     </header>
 
     <main class="page-content">
@@ -132,7 +130,7 @@
         <aside class="coding-rail">
           <section class="panel" id="github-connection">
             <div class="panel-heading"><span class="step-label">GITHUB ACCESS</span><h2>Connect repository</h2></div>
-            <p class="muted-note">Connect a fine-grained token scoped to <code>Yang-128/my-ai-agent</code>. It is stored in macOS Keychain.</p>
+            <p class="muted-note">Connect a fine-grained token scoped to <code>Yang-128/frisbee</code>. It is stored in macOS Keychain.</p>
             <label class="field">GitHub fine-grained token<input id="github-token" type="password" autocomplete="off" spellcheck="false"></label>
             <div class="session-actions"><button id="github-connect" type="button">Connect GitHub</button><button id="github-disconnect" type="button">Disconnect</button></div>
             <p id="github-status" role="status">Checking connection…</p>
@@ -212,17 +210,17 @@
           </section>
 
           <details class="panel advanced-panel" id="api-development">
-            <summary><span class="step-label">OPTIONAL / ADVANCED</span><h2>Autonomous API development</h2><p class="muted-note">Experimental. External web development remains the recommended workflow. Review account billing before enabling an API run.</p></summary>
+            <summary><span class="step-label">OPTIONAL / ADVANCED</span><h2>Autonomous API development</h2><p class="muted-note">Experimental. External web development remains the recommended workflow. Gemini 4 Hydrogen is available only through its separate Free Tier developer route; paid Hydrogen and paid fallback are not enabled.</p></summary>
             <div class="advanced-content">
               <p>Default: Gemini 3.5 Flash-Lite.</p>
-              <p class="muted-note">Gemini 4 Hydrogen is restricted to this isolated developer Coding Mode. Free Tier data may be used to improve Google products and may be reviewed by humans. Do not submit personal, sensitive, confidential, or secret-bearing content. Only reviewed public, explicitly cleared source is eligible.</p>
+              <p class="muted-note">Gemini 4 Hydrogen is Free Tier only in this isolated loopback developer service. The selected project must be verified in AI Studio, have no Cloud Billing association or prepayment, and be used only by an eligible adult for professional or business development. Google may use Free Tier data to improve its products and human reviewers may inspect submissions. Do not submit personal, sensitive, confidential, or secret-bearing content. Only reviewed, explicitly cleared public repository snapshots are eligible. Paid Hydrogen and paid fallback are not enabled.</p>
               <button id="discover" type="button">Load API models and saved sessions</button>
               <div id="models" hidden><p>Fallback order:</p>
                 <label class="field">First model<select id="model-1"></select></label><label class="field">Fallback model<select id="model-2"></select></label><label class="field">Final fallback model<select id="model-3"></select></label>
               </div>
               <label class="check-line"><input type="checkbox" id="use-github-source" checked><span>Use an authenticated GitHub source snapshot when connected.</span></label>
               <label class="check-line"><input type="checkbox" id="include-workplace-memory"><span>Include relevant, explicitly project-associated workplace memory in this run.</span></label>
-              <label class="check-line"><input id="approved" type="checkbox"><span>I reviewed the issue and source and confirm they contain no sensitive, personal, confidential, or secret-bearing data. I approve this developer task being sent to the selected API; I understand Google may use Free Tier data to improve products and human reviewers may inspect it. Nothing is applied or published without separate approval.</span></label>
+              <label class="check-line"><input id="approved" type="checkbox"><span>I reviewed the issue and source, confirm they contain no sensitive, personal, confidential, or secret-bearing data, and approve sending this task and its reviewed source to the selected provider. Nothing is applied or published without separate approval.</span></label>
               <p>Only selected committed text is sent. Local edits, credentials, and runtime files are excluded. Check source for secrets before starting.</p>
               <div class="advanced-actions"><button id="start" type="button">Fix or resume issue</button><button id="stop" type="button" disabled>Stop</button></div>
               <p id="status" role="status">Ready. Start the dedicated local coding server and build the worker image first.</p>
