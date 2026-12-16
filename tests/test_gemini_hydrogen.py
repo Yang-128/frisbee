@@ -3,6 +3,10 @@ import os
 import sqlite3
 import threading
 import tempfile
+import multiprocessing
+import time
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import unittest
 import httpx
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +20,14 @@ from gemini_hydrogen_free import (
     safe_tool_result, verify_project,
 )
 import storage
+
+
+def _dispatch_hydrogen_and_exit(database, event_id):
+    storage.DB_PATH = database
+    storage.dispatch_hydrogen_free_request(
+        event_id, rpm_limit=100, input_tpm_limit=100, rpd_limit=100,
+    )
+    os._exit(0)
 
 
 PROJECT_ID = "frisbee-hydrogen-free"
@@ -99,6 +111,15 @@ def stream_event(interaction):
     return SimpleNamespace(event_type="interaction.completed", interaction=interaction)
 
 
+def status_update(interaction_id, status="in_progress", continuation_token=None,
+                  event_id=None, usage=None):
+    return SimpleNamespace(
+        event_type="interaction.status_update", interaction_id=interaction_id,
+        status=status, continuation_token=continuation_token,
+        event_id=event_id, usage=usage,
+    )
+
+
 def text_delta(value):
     return SimpleNamespace(
         event_type="step.delta", step_id="text-step",
@@ -127,12 +148,316 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
         self.directory.cleanup()
 
     def connect(self):
-        db = sqlite3.connect(self.database)
+        db = sqlite3.connect(self.database, timeout=10)
         db.row_factory = sqlite3.Row
         return db
 
+    def dispatch(self, event, **limits):
+        storage.dispatch_hydrogen_free_request(event, **limits)
+
     def test_hydrogen_has_no_invented_static_quota(self):
         self.assertIsNone(storage.get_gemini_limits("gemini-4-hydrogen"))
+
+    def test_legacy_quota_schema_migrates_atomically_without_losing_events(self):
+        with self.connect() as db:
+            db.execute("""
+                CREATE TABLE hydrogen_free_quota_events (
+                    event_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    input_tokens INTEGER,
+                    estimated_input_tokens INTEGER,
+                    created_at TEXT NOT NULL,
+                    settled_at TEXT
+                )
+            """)
+            db.execute("""
+                INSERT INTO hydrogen_free_quota_events
+                    (event_id, project_id, input_tokens, estimated_input_tokens,
+                     created_at, settled_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                "a" * 32, "legacy-project", 14, 20,
+                datetime.now(timezone.utc).isoformat(),
+                datetime.now(timezone.utc).isoformat(),
+            ))
+            db.execute("""
+                INSERT INTO hydrogen_free_quota_events
+                    (event_id, project_id, input_tokens, estimated_input_tokens,
+                     created_at, settled_at)
+                VALUES (?, ?, NULL, ?, ?, NULL)
+            """, (
+                "b" * 32, "legacy-project", 20,
+                datetime.now(timezone.utc).isoformat(),
+            ))
+
+        with patch("storage.connect", self.connect):
+            storage.init_hydrogen_free_quota_schema()
+            storage.init_hydrogen_free_quota_schema()
+
+        with self.connect() as db:
+            rows = {
+                row["event_id"]: dict(row)
+                for row in db.execute(
+                    "SELECT * FROM hydrogen_free_quota_events ORDER BY event_id"
+                )
+            }
+            columns = {row["name"] for row in db.execute(
+                "PRAGMA table_info(hydrogen_free_quota_events)"
+            )}
+            indexes = {row["name"] for row in db.execute(
+                "PRAGMA index_list(hydrogen_free_quota_events)"
+            )}
+            version = db.execute(
+                "SELECT version FROM hydrogen_free_quota_schema_version WHERE singleton=1"
+            ).fetchone()["version"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows["a" * 32]["reservation_status"], "settled")
+        # A legacy pending row has no durable dispatch marker and may have
+        # been charged before the old process crashed: never trust its estimate.
+        self.assertEqual(rows["b" * 32]["reservation_status"], "unknown")
+        self.assertEqual(rows["b" * 32]["dispatch_started_at"],
+                         rows["b" * 32]["created_at"])
+        self.assertTrue({
+            "model_id", "estimated_input_tokens", "settled_at",
+            "dispatch_started_at", "reservation_status",
+        }.issubset(columns))
+        self.assertIn("idx_hydrogen_free_quota_project_time", indexes)
+        self.assertIn("idx_hydrogen_free_quota_project_state", indexes)
+        self.assertEqual(version, storage.HYDROGEN_QUOTA_SCHEMA_VERSION)
+
+        with patch("storage.connect", self.connect):
+            with self.assertRaisesRegex(ValueError, "usage is unknown"):
+                storage.reserve_hydrogen_free_request(
+                    "legacy-project", estimated_input_tokens=76,
+                    rpm_limit=100, input_tpm_limit=100,
+                )
+
+    def test_partial_failed_migration_rolls_back_schema_changes(self):
+        with self.connect() as db:
+            db.execute("""
+                CREATE TABLE hydrogen_free_quota_events (
+                    event_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    input_tokens INTEGER
+                )
+            """)
+        with patch("storage.connect", self.connect):
+            with self.assertRaisesRegex(RuntimeError, "missing required columns"):
+                storage.init_hydrogen_free_quota_schema()
+        with self.connect() as db:
+            columns = {row["name"] for row in db.execute(
+                "PRAGMA table_info(hydrogen_free_quota_events)"
+            )}
+            meta_exists = db.execute("""
+                SELECT 1 FROM sqlite_master
+                 WHERE type='table' AND name='hydrogen_free_quota_schema_version'
+            """).fetchone()
+        self.assertEqual(columns, {"event_id", "project_id", "input_tokens"})
+        self.assertIsNone(meta_exists)
+
+    def test_concurrent_first_use_migrations_are_serialized_across_connections(self):
+        def initialize(_):
+            storage.init_hydrogen_free_quota_schema()
+            return True
+        with patch("storage.connect", self.connect):
+            with ThreadPoolExecutor(max_workers=8) as executor:
+                self.assertEqual(list(executor.map(initialize, range(8))), [True] * 8)
+            barrier = threading.Barrier(2)
+            def reserve(_):
+                barrier.wait()
+                try:
+                    return storage.reserve_hydrogen_free_request(
+                        PROJECT_ID, estimated_input_tokens=20, rpm_limit=1,
+                        input_tpm_limit=100,
+                    )
+                except ValueError:
+                    return None
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(executor.map(reserve, range(2)))
+        self.assertEqual(sum(item is not None for item in results), 1)
+        with self.connect() as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM hydrogen_free_quota_events"
+            ).fetchone()[0], 1)
+
+    def test_process_exit_after_dispatch_keeps_persistent_unknown_reservation(self):
+        with patch("storage.connect", self.connect):
+            event = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=20, rpm_limit=100,
+                input_tpm_limit=100, rpd_limit=100,
+            )
+        process = multiprocessing.get_context("fork").Process(
+            target=_dispatch_hydrogen_and_exit, args=(self.database, event),
+        )
+        process.start()
+        process.join(timeout=10)
+        self.assertFalse(process.is_alive())
+        self.assertEqual(process.exitcode, 0)
+        # The child exits without settlement. The new process sees a durable
+        # dispatched row, not a live reservation whose estimate is trusted.
+        with patch("storage.connect", self.connect):
+            with self.assertRaisesRegex(ValueError, "usage is unknown"):
+                storage.reserve_hydrogen_free_request(
+                    PROJECT_ID, estimated_input_tokens=76, rpm_limit=100,
+                    input_tpm_limit=100,
+                )
+
+    def test_stale_pre_dispatch_reservation_is_retired_and_cannot_dispatch(self):
+        start = datetime(2026, 1, 4, 12, 0, 0, tzinfo=timezone.utc)
+        expired = start + timedelta(minutes=11)
+        with (
+            patch("storage.connect", self.connect),
+            patch("storage._utc_datetime", side_effect=[start, expired]),
+        ):
+            event = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=20, rpm_limit=100,
+                input_tpm_limit=100,
+            )
+            with self.assertRaisesRegex(ValueError, "expired before provider dispatch"):
+                storage.dispatch_hydrogen_free_request(
+                    event, rpm_limit=100, input_tpm_limit=100,
+                )
+        # A later reservation safely reclaims a row that never crossed the
+        # durable dispatch boundary. The stale row cannot be dispatched.
+        with (
+            patch("storage.connect", self.connect),
+            patch("storage._utc_datetime", return_value=expired + timedelta(seconds=1)),
+        ):
+            replacement = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=20, rpm_limit=100,
+                input_tpm_limit=100,
+            )
+        self.assertNotEqual(event, replacement)
+        with self.connect() as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM hydrogen_free_quota_events WHERE event_id=?",
+                (event,),
+            ).fetchone())
+
+    def test_pre_dispatch_reservation_can_still_be_released(self):
+        with patch("storage.connect", self.connect):
+            event = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=20, rpm_limit=100,
+                input_tpm_limit=100,
+            )
+            storage.release_hydrogen_free_request(event)
+            next_event = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=20, rpm_limit=100,
+                input_tpm_limit=100,
+            )
+            self.assertNotEqual(event, next_event)
+
+    def test_dispatch_timestamp_not_preflight_timestamp_controls_rolling_window(self):
+        start = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
+        dispatch_at = start + timedelta(seconds=65)
+        next_at = dispatch_at + timedelta(seconds=59)
+        with (
+            patch("storage.connect", self.connect),
+            patch("storage._utc_datetime", side_effect=[start, dispatch_at, next_at]),
+        ):
+            event = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=20, rpm_limit=1,
+                input_tpm_limit=100,
+            )
+            storage.dispatch_hydrogen_free_request(event, rpm_limit=1,
+                                                    input_tpm_limit=100)
+            with self.connect() as db:
+                created_at = db.execute(
+                    "SELECT created_at FROM hydrogen_free_quota_events WHERE event_id=?",
+                    (event,),
+                ).fetchone()["created_at"]
+            self.assertEqual(created_at, dispatch_at.isoformat())
+            # The earlier reservation time is already >2 minutes old, but the
+            # actual provider dispatch was only 59 seconds ago.
+            with self.assertRaisesRegex(ValueError, "RPM"):
+                storage.reserve_hydrogen_free_request(
+                    PROJECT_ID, estimated_input_tokens=1, rpm_limit=1,
+                    input_tpm_limit=100,
+                )
+
+    def test_dispatch_after_pacific_midnight_is_attributed_to_new_quota_day(self):
+        before_midnight = datetime(2026, 12, 16, 7, 59, 30, tzinfo=timezone.utc)
+        after_midnight = datetime(2026, 12, 16, 8, 0, 10, tzinfo=timezone.utc)
+        with (
+            patch("storage.connect", self.connect),
+            patch("storage._utc_datetime", side_effect=[
+                before_midnight, after_midnight, after_midnight + timedelta(seconds=1),
+            ]),
+        ):
+            event = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=20, rpm_limit=100,
+                input_tpm_limit=100, rpd_limit=1,
+            )
+            storage.dispatch_hydrogen_free_request(
+                event, rpm_limit=100, input_tpm_limit=100, rpd_limit=1,
+            )
+            with self.connect() as db:
+                row = db.execute(
+                    "SELECT created_at FROM hydrogen_free_quota_events WHERE event_id=?",
+                    (event,),
+                ).fetchone()
+            dispatch_time = datetime.fromisoformat(row["created_at"])
+            self.assertEqual(
+                dispatch_time.astimezone(ZoneInfo("America/Los_Angeles")).date().isoformat(),
+                "2026-12-16",
+            )
+            with self.assertRaisesRegex(ValueError, "RPD"):
+                storage.reserve_hydrogen_free_request(
+                    PROJECT_ID, estimated_input_tokens=1, rpm_limit=100,
+                    input_tpm_limit=100, rpd_limit=1,
+                )
+
+    def test_writer_lock_delay_is_included_before_reservation_clock_capture(self):
+        with patch("storage.connect", self.connect):
+            storage.init_hydrogen_free_quota_schema()
+        writer = self.connect()
+        writer.execute("BEGIN IMMEDIATE")
+        captured = datetime(2026, 1, 3, 12, 0, 0, tzinfo=timezone.utc)
+        clock = Mock(return_value=captured)
+        with patch("storage.connect", self.connect), patch("storage._utc_datetime", clock):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    storage.reserve_hydrogen_free_request,
+                    PROJECT_ID, estimated_input_tokens=10,
+                    rpm_limit=10, input_tpm_limit=100,
+                )
+                time.sleep(0.1)
+                self.assertFalse(clock.called)
+                writer.commit()
+                event = future.result(timeout=10)
+        writer.close()
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT created_at FROM hydrogen_free_quota_events WHERE event_id=?",
+                (event,),
+            ).fetchone()
+        self.assertEqual(row["created_at"], captured.isoformat())
+
+    def test_unknown_usage_can_be_resolved_once_by_later_authoritative_settlement(self):
+        with patch("storage.connect", self.connect):
+            event = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=20, rpm_limit=100,
+                input_tpm_limit=100,
+            )
+            self.dispatch(event, rpm_limit=100, input_tpm_limit=100)
+            storage.settle_hydrogen_free_request(event, None)
+            with self.assertRaisesRegex(ValueError, "usage is unknown"):
+                storage.reserve_hydrogen_free_request(
+                    PROJECT_ID, estimated_input_tokens=1, rpm_limit=100,
+                    input_tpm_limit=100,
+                )
+            storage.settle_hydrogen_free_request(event, 25)
+            allowed = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=75, rpm_limit=100,
+                input_tpm_limit=100,
+            )
+            with self.assertRaisesRegex(ValueError, "budget would be exceeded"):
+                storage.reserve_hydrogen_free_request(
+                    PROJECT_ID, estimated_input_tokens=76, rpm_limit=100,
+                    input_tpm_limit=100,
+                )
+            with self.assertRaisesRegex(ValueError, "already settled"):
+                storage.settle_hydrogen_free_request(event, 25)
 
     def test_quota_ledger_rejects_non_hydrogen_model_ids(self):
         with patch("storage.connect", self.connect):
@@ -153,6 +478,8 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
             other = storage.reserve_hydrogen_free_request(
                 "another-project", rpm_limit=1, rpd_limit=1,
             )
+            self.dispatch(first, rpm_limit=1, rpd_limit=10)
+            self.dispatch(other, rpm_limit=1, rpd_limit=1)
             storage.settle_hydrogen_free_request(first, 0)
             storage.settle_hydrogen_free_request(other, 0)
             with self.assertRaisesRegex(ValueError, "RPD"):
@@ -163,12 +490,14 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
     def test_unknown_rpm_uses_atomic_project_scoped_rolling_minute_pacing(self):
         with patch("storage.connect", self.connect):
             first = storage.reserve_hydrogen_free_request(PROJECT_ID)
+            self.dispatch(first)
             storage.settle_hydrogen_free_request(first, 0)
             with self.assertRaisesRegex(ValueError, "unknown-RPM"):
                 storage.reserve_hydrogen_free_request(PROJECT_ID)
 
             # The local conservative pace is per Cloud project, not global.
             other = storage.reserve_hydrogen_free_request("another-project")
+            self.dispatch(other)
             storage.settle_hydrogen_free_request(other, 0)
 
             # Once the rolling one-minute window has elapsed, the project
@@ -179,6 +508,7 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
                     ("2000-01-01T00:00:00+00:00", first),
                 )
             next_event = storage.reserve_hydrogen_free_request(PROJECT_ID)
+            self.dispatch(next_event)
             storage.settle_hydrogen_free_request(next_event, 0)
 
     def test_unknown_rpm_reservation_is_atomic_across_concurrent_runs(self):
@@ -206,6 +536,7 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
                 PROJECT_ID, estimated_input_tokens=20,
                 rpm_limit=100, input_tpm_limit=100,
             )
+            self.dispatch(event, rpm_limit=100, input_tpm_limit=100)
             storage.settle_hydrogen_free_request(event, None)
             with self.assertRaisesRegex(ValueError, "unknown"):
                 storage.reserve_hydrogen_free_request(
@@ -214,6 +545,12 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
                 )
             with self.assertRaisesRegex(ValueError, "already settled"):
                 storage.settle_hydrogen_free_request(event, None)
+            storage.settle_hydrogen_free_request(event, 25)
+            resolved = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=75,
+                rpm_limit=100, input_tpm_limit=100,
+            )
+            self.assertIsInstance(resolved, str)
 
     def test_provider_reported_input_usage_is_counted_against_tpm(self):
         with patch("storage.connect", self.connect):
@@ -221,11 +558,13 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
                 PROJECT_ID, estimated_input_tokens=80,
                 rpm_limit=100, input_tpm_limit=100,
             )
+            self.dispatch(event, rpm_limit=100, input_tpm_limit=100)
             storage.settle_hydrogen_free_request(event, 60)
             next_event = storage.reserve_hydrogen_free_request(
                 PROJECT_ID, estimated_input_tokens=40,
                 rpm_limit=100, input_tpm_limit=100,
             )
+            self.dispatch(next_event, rpm_limit=100, input_tpm_limit=100)
             storage.settle_hydrogen_free_request(next_event, 40)
             with self.assertRaisesRegex(ValueError, "TPM"):
                 storage.reserve_hydrogen_free_request(
@@ -238,6 +577,13 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.database = os.path.join(self.directory.name, "quota.sqlite3")
+        self.dispatch_real = storage.dispatch_hydrogen_free_request
+        self.dispatch_mock = patch("storage.dispatch_hydrogen_free_request")
+        self.dispatch_mock.start()
+        self.addCleanup(self.dispatch_mock.stop)
+
+    def dispatch(self, event, **limits):
+        return self.dispatch_real(event, **limits)
 
     def tearDown(self):
         self.directory.cleanup()
@@ -703,8 +1049,13 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         )
 
         def interrupted_stream():
+            # This v3.9.0 mid-stream status update is a newer decode checkpoint.
+            yield status_update(
+                "interaction-mid-hop", "in_progress", "newer-cursor-token",
+                event_id="event-log-cursor-not-used",
+            )
             yield text_delta("partial output from the next HTTP hop")
-            raise httpx.ReadTimeout("stream interrupted after the prior completed hop")
+            raise httpx.ReadTimeout("stream interrupted after the latest status update")
 
         final = completed_interaction("interaction-final", output_text="Recovered.")
         sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
@@ -723,8 +1074,9 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                     {"role": "user", "content": "Continue the task."},
                 ], TOOLS)
             self.assertEqual(caught.exception.status_code, 503)
-            self.assertEqual(adapter.interaction_id, "interaction-partial")
-            self.assertEqual(adapter.continuation_token, "cursor-token")
+            self.assertEqual(adapter.interaction_id, "interaction-mid-hop")
+            self.assertEqual(adapter.continuation_token, "newer-cursor-token")
+            self.assertFalse(hasattr(adapter, "event_id"))
             self.assertIsNotNone(adapter.interaction_created_at)
             self.assertTrue(adapter._continuation_pending)
             self.assertEqual(sdk.interactions.create.call_count, 2)
@@ -732,6 +1084,10 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                                 for call in sdk.interactions.create.call_args_list))
             self.assertEqual(reserve.call_count, 2)
             self.assertEqual(settle.call_count, 2)
+            self.assertEqual(
+                [call.args for call in settle.call_args_list],
+                [("quota-event", 18), ("quota-event", None)],
+            )
             resumed = GeminiHydrogenFreeAdapter(
                 "fixture-key", previous_interaction_id=adapter.interaction_id,
                 continuation_token=adapter.continuation_token,
@@ -743,10 +1099,168 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 {"role": "user", "content": "Verified workspace checkpoint context."},
             ], TOOLS)
         kwargs = sdk.interactions.create.call_args.kwargs
-        self.assertEqual(kwargs["previous_interaction_id"], "interaction-partial")
-        self.assertEqual(kwargs["continuation_token"], "cursor-token")
+        self.assertEqual(kwargs["previous_interaction_id"], "interaction-mid-hop")
+        self.assertEqual(kwargs["continuation_token"], "newer-cursor-token")
         self.assertNotIn("input", kwargs)
         self.assertEqual(result.choices[0].message.content, "Recovered.")
+
+    def test_status_update_cursor_validation_preserves_latest_valid_checkpoint(self):
+        first = completed_interaction(
+            "interaction-first", status="requires_continuation",
+            input_tokens=18, output_tokens=9, continuation_token="cursor-first",
+        )
+        invalid_updates = [
+            status_update(None, "in_progress", "new-token"),
+            status_update("interaction-new", "in_progress", ""),
+            status_update("interaction-new", "in_progress", 123),
+            status_update("interaction-new", "in_progress", "x" * 8193),
+            status_update("interaction-new", "in_progress", "bad\x1f-token"),
+            status_update("interaction-new", "not-a-sdk-status", "new-token"),
+            status_update("interaction-new", {}, "new-token"),
+        ]
+        for invalid in invalid_updates:
+            def interrupted(update=invalid):
+                yield update
+                raise httpx.ReadTimeout("disconnect after malformed status update")
+            sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
+                [stream_event(first)], interrupted(),
+            ])))
+            adapter = adapter_for(sdk)
+            with (
+                patch("storage.reserve_hydrogen_free_request", return_value="quota-event"),
+                patch("storage.settle_hydrogen_free_request"),
+            ):
+                with self.assertRaises(HydrogenFreeTierError):
+                    adapter.create(MODEL_ID, [
+                        {"role": "system", "content": "System"},
+                        {"role": "user", "content": "Recover the safe cursor."},
+                    ], TOOLS)
+            with self.subTest(update=invalid):
+                self.assertEqual(adapter.interaction_id, "interaction-first")
+                self.assertEqual(adapter.continuation_token, "cursor-first")
+                self.assertTrue(adapter._continuation_pending)
+
+        def stale_after_new_valid():
+            yield status_update(
+                "interaction-newest", "in_progress", "cursor-newest",
+                event_id="opaque-event-id",
+            )
+            yield status_update(
+                "interaction-older", "in_progress", "bad\x7f-token",
+            )
+            raise httpx.ReadTimeout("disconnect after stale malformed cursor")
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
+            [stream_event(first)], stale_after_new_valid(),
+        ])))
+        adapter = adapter_for(sdk)
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="quota-event"),
+            patch("storage.settle_hydrogen_free_request"),
+        ):
+            with self.assertRaises(HydrogenFreeTierError):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Keep the newest valid cursor."},
+                ], TOOLS)
+        self.assertEqual(adapter.interaction_id, "interaction-newest")
+        self.assertEqual(adapter.continuation_token, "cursor-newest")
+
+    def test_delayed_authenticated_source_revalidation_precedes_dispatch_timestamp(self):
+        start = datetime(2026, 1, 5, 12, 0, 0, tzinfo=timezone.utc)
+        verification_finished = start + timedelta(seconds=75)
+        source_events = []
+        clock_calls = []
+
+        def current_time():
+            clock_calls.append(True)
+            return verification_finished + timedelta(seconds=len(clock_calls) - 1)
+
+        interaction = completed_interaction("interaction-delayed-check", output_text="Verified.")
+        sdk = SimpleNamespace(interactions=SimpleNamespace(
+            create=Mock(return_value=[stream_event(interaction)])
+        ))
+        adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", client=sdk, verifier=lambda _key: VERIFIED,
+            initial_verification=VERIFIED, pace=lambda _seconds: None,
+            public_source_verifier=lambda: source_events.append("authenticated-public-source") or True,
+        )
+        with (
+            patch("storage.connect", self.connect),
+            patch("storage._utc_datetime", side_effect=current_time),
+            patch("storage.dispatch_hydrogen_free_request", self.dispatch_real),
+        ):
+            adapter.create(MODEL_ID, [
+                {"role": "system", "content": "System"},
+                {"role": "user", "content": "Wait for source verification before reserving."},
+            ], TOOLS)
+        self.assertEqual(source_events, ["authenticated-public-source"])
+        self.assertEqual(len(clock_calls), 2)
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT created_at, reservation_status FROM hydrogen_free_quota_events"
+            ).fetchone()
+        self.assertEqual(
+            row["created_at"],
+            (verification_finished + timedelta(seconds=1)).isoformat(),
+        )
+        self.assertEqual(row["reservation_status"], "settled")
+
+    def test_stream_status_update_usage_is_used_when_interrupted_hop_reports_it(self):
+        first = completed_interaction(
+            "interaction-first", status="requires_continuation",
+            input_tokens=10, output_tokens=4, continuation_token="cursor-first",
+        )
+        usage = SimpleNamespace(total_input_tokens=22, total_output_tokens=6)
+        def interrupted():
+            yield status_update(
+                "interaction-mid", "in_progress", "cursor-mid",
+                usage=usage,
+            )
+            raise httpx.ReadTimeout("disconnect with usage metadata")
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
+            [stream_event(first)], interrupted(),
+        ])))
+        adapter = adapter_for(sdk)
+        with (
+            patch("storage.reserve_hydrogen_free_request", side_effect=["quota-first", "quota-mid"]),
+            patch("storage.settle_hydrogen_free_request") as settle,
+        ):
+            with self.assertRaises(HydrogenFreeTierError):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Read usage from status updates."},
+                ], TOOLS)
+        self.assertEqual(
+            [call.args for call in settle.call_args_list],
+            [("quota-first", 10), ("quota-mid", 22)],
+        )
+        self.assertEqual(adapter.interaction_id, "interaction-mid")
+        self.assertEqual(adapter.continuation_token, "cursor-mid")
+
+    def test_sdk_and_public_source_checks_precede_reservation_and_dispatch(self):
+        events = []
+        interaction = completed_interaction("interaction-order", output_text="Ordered.")
+        sdk = SimpleNamespace(interactions=SimpleNamespace(
+            create=Mock(side_effect=lambda **_kwargs: events.append("provider") or [stream_event(interaction)])
+        ))
+        adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", verifier=lambda _key: VERIFIED,
+            initial_verification=VERIFIED, pace=lambda _seconds: None,
+            public_source_verifier=lambda: events.append("source") or True,
+        )
+        adapter._sdk = Mock(side_effect=lambda: events.append("sdk") or sdk)
+        with (
+            patch("storage.reserve_hydrogen_free_request",
+                  side_effect=lambda *_args, **_kwargs: events.append("reserve") or "ordered-event"),
+            patch("storage.dispatch_hydrogen_free_request",
+                  side_effect=lambda *_args, **_kwargs: events.append("dispatch")),
+            patch("storage.settle_hydrogen_free_request"),
+        ):
+            adapter.create(MODEL_ID, [
+                {"role": "system", "content": "System"},
+                {"role": "user", "content": "Verify order."},
+            ], TOOLS)
+        self.assertEqual(events, ["sdk", "source", "reserve", "dispatch", "provider"])
 
     def test_visibility_revoked_after_start_authorization_blocks_first_inference(self):
         sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[])))
@@ -763,8 +1277,8 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                     {"role": "user", "content": "Approved public snapshot task."},
                 ], TOOLS)
         sdk.interactions.create.assert_not_called()
-        reserve.assert_called_once()
-        release.assert_called_once_with("reservation")
+        reserve.assert_not_called()
+        release.assert_not_called()
         settle.assert_not_called()
 
     def test_visibility_is_rechecked_before_every_continuation_http_hop(self):
@@ -792,7 +1306,8 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         self.assertEqual(adapter.interaction_id, "interaction-first")
         self.assertEqual(adapter.continuation_token, "cursor-first")
         self.assertTrue(adapter._continuation_pending)
-        release.assert_called_once_with("reservation")
+        release.assert_not_called()
+        self.assertEqual(reserve.call_count, 1)
 
     def test_input_tpm_reservation_blocks_95_plus_20_and_allows_80_plus_20(self):
         with patch("storage.connect", self.connect):
@@ -800,6 +1315,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 PROJECT_ID, estimated_input_tokens=95,
                 rpm_limit=100, input_tpm_limit=100,
             )
+            self.dispatch(used, rpm_limit=100, input_tpm_limit=100)
             storage.settle_hydrogen_free_request(used, 95)
             with self.assertRaisesRegex(ValueError, "budget would be exceeded"):
                 storage.reserve_hydrogen_free_request(
@@ -811,11 +1327,13 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 "boundary-project", estimated_input_tokens=80,
                 rpm_limit=100, input_tpm_limit=100,
             )
+            self.dispatch(exact, rpm_limit=100, input_tpm_limit=100)
             storage.settle_hydrogen_free_request(exact, 80)
             boundary = storage.reserve_hydrogen_free_request(
                 "boundary-project", estimated_input_tokens=20,
                 rpm_limit=100, input_tpm_limit=100,
             )
+            self.dispatch(boundary, rpm_limit=100, input_tpm_limit=100)
             storage.settle_hydrogen_free_request(boundary, 20)
 
     def test_concurrent_input_tpm_reservations_cannot_oversubscribe_budget(self):
@@ -824,6 +1342,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 PROJECT_ID, estimated_input_tokens=80,
                 rpm_limit=100, input_tpm_limit=100,
             )
+            self.dispatch(existing, rpm_limit=100, input_tpm_limit=100)
             storage.settle_hydrogen_free_request(existing, 80)
             barrier = threading.Barrier(2)
 
@@ -849,17 +1368,20 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 "lower-project", estimated_input_tokens=20,
                 rpm_limit=100, input_tpm_limit=100,
             )
+            self.dispatch(lower, rpm_limit=100, input_tpm_limit=100)
             storage.settle_hydrogen_free_request(lower, 10)
             allowed = storage.reserve_hydrogen_free_request(
                 "lower-project", estimated_input_tokens=90,
                 rpm_limit=100, input_tpm_limit=100,
             )
+            self.dispatch(allowed, rpm_limit=100, input_tpm_limit=100)
             storage.settle_hydrogen_free_request(allowed, 90)
 
             higher = storage.reserve_hydrogen_free_request(
                 "higher-project", estimated_input_tokens=20,
                 rpm_limit=100, input_tpm_limit=100,
             )
+            self.dispatch(higher, rpm_limit=100, input_tpm_limit=100)
             storage.settle_hydrogen_free_request(higher, 25)
             with self.assertRaisesRegex(ValueError, "budget would be exceeded"):
                 storage.reserve_hydrogen_free_request(
@@ -888,12 +1410,17 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                         raise sqlite3.OperationalError("simulated settlement failure")
                     return self.db.execute(sql, params)
 
+            self.dispatch(event, rpm_limit=100, input_tpm_limit=100)
             with patch("storage.connect", FailingConnection):
                 with self.assertRaises(sqlite3.OperationalError):
-                    storage.settle_hydrogen_free_request(event, 10)
-            with self.assertRaisesRegex(ValueError, "budget would be exceeded"):
+                    storage.settle_hydrogen_free_request(event, 25)
+                with self.assertRaises(sqlite3.OperationalError):
+                    storage.settle_hydrogen_free_request(event, None)
+            # Restoring SQLite does not convert the dispatched estimate into
+            # known usage: the durable dispatch state remains TPM-unknown.
+            with self.assertRaisesRegex(ValueError, "usage is unknown"):
                 storage.reserve_hydrogen_free_request(
-                    "failure-project", estimated_input_tokens=21,
+                    "failure-project", estimated_input_tokens=76,
                     rpm_limit=100, input_tpm_limit=100,
                 )
 

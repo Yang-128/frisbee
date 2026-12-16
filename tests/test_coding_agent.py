@@ -190,6 +190,67 @@ class CodingTests(unittest.TestCase):
                             for c in client.chat.completions.create.call_args_list))
         usage.assert_called_with(40, 20, final=True)
 
+    def test_hydrogen_resume_keeps_checkpointed_workspace_edit_without_replaying_tool(self):
+        before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
+        interrupted = RuntimeError("stream interrupted after workspace edit")
+        interrupted.status_code = 503
+        first_client = Mock()
+        first_client.create.side_effect = [
+            completion(
+                {"path": "chat.py", "old": "False", "new": "True"},
+                tool="coding_replace",
+            ),
+            interrupted,
+        ]
+        first_workspace = FakeWorkspace(before, threading.Event())
+        saved = []
+        first = run_issue(
+            167, threading.Event(), Mock(),
+            fetch=lambda _: {"number": 167, "title": "Public fixture",
+                             "body": "Repair the public parser fixture."},
+            source=lambda: ("a" * 40, before),
+            workspace_factory=lambda *_: first_workspace,
+            client_factory=lambda: first_client, usage=Mock(),
+            pause=Mock(return_value=True), provider="gemini",
+            model="gemini-4-hydrogen", interval=0,
+            checkpoint=lambda revision, files, progress: saved.append(
+                (revision, dict(files), dict(progress))
+            ),
+        )
+        self.assertTrue(saved)
+        edit_checkpoint = next(
+            record for record in saved if record[2]["reason"] == "edit saved"
+        )
+        self.assertEqual(edit_checkpoint[1]["chat.py"], "return True\n")
+        self.assertEqual(
+            [operation for operation, _args in first_workspace.actions].count("replace"),
+            1,
+        )
+
+        # Restore exactly the host-side checkpoint after the interrupted hop.
+        # The provider continuation is not needed to preserve the completed edit.
+        restored_workspace = FakeWorkspace(edit_checkpoint[1], threading.Event())
+        resumed_client = Mock()
+        resumed_client.create.return_value = completion(text="Continue from checkpoint.")
+        resumed = run_issue(
+            167, threading.Event(), Mock(),
+            fetch=lambda _: {"number": 167, "title": "Public fixture",
+                             "body": "Repair the public parser fixture."},
+            source=lambda: ("a" * 40, before),
+            workspace_factory=lambda *_: restored_workspace,
+            client_factory=lambda: resumed_client, usage=Mock(),
+            pause=Mock(return_value=True), provider="gemini",
+            model="gemini-4-hydrogen", interval=0,
+            initial=edit_checkpoint[1], handoff=[edit_checkpoint[2]],
+        )
+        self.assertEqual(restored_workspace.files["chat.py"], "return True\n")
+        self.assertFalse(any(
+            operation in {"replace", "create_file"}
+            for operation, _args in restored_workspace.actions
+        ))
+        self.assertIn("+return True", resumed["patch"])
+        resumed_client.create.assert_called_once()
+
     def test_hydrogen_rejects_sensitive_function_arguments_before_host_or_activity_log(self):
         before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
         client = Mock()

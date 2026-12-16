@@ -319,6 +319,33 @@ def _plain(value):
     return value if isinstance(value, dict) else value
 
 
+_INTERACTION_STATUSES = frozenset({
+    "in_progress", "requires_action", "completed", "failed", "cancelled",
+    "incomplete", "budget_exceeded", "queued", "idle", "requires_continuation",
+})
+_MAX_INTERACTION_ID_LENGTH = 256
+_MAX_CONTINUATION_TOKEN_LENGTH = 8192
+
+
+def _valid_cursor_component(value, *, maximum):
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= maximum
+        and not any(ord(char) < 0x20 or 0x7f <= ord(char) <= 0x9f for char in value)
+    )
+
+
+def _validated_continuation_cursor(interaction_id, token):
+    """Validate the paired provider cursor without interpreting its contents."""
+    if not _valid_cursor_component(
+            interaction_id, maximum=_MAX_INTERACTION_ID_LENGTH):
+        return None
+    if not _valid_cursor_component(
+            token, maximum=_MAX_CONTINUATION_TOKEN_LENGTH):
+        return None
+    return interaction_id, token
+
+
 class CompatMessage:
     def __init__(self, content, calls):
         self.content, self.tool_calls = content or None, calls
@@ -542,8 +569,8 @@ class GeminiHydrogenFreeAdapter:
 
         try:
             from storage import (
-                reserve_hydrogen_free_request, settle_hydrogen_free_request,
-                release_hydrogen_free_request,
+                reserve_hydrogen_free_request, dispatch_hydrogen_free_request,
+                settle_hydrogen_free_request, release_hydrogen_free_request,
             )
         except Exception:
             raise HydrogenFreeTierError("The Free Tier quota ledger is unavailable; inference is blocked.") from None
@@ -586,6 +613,11 @@ class GeminiHydrogenFreeAdapter:
                 estimated_input_tokens = self._estimate_input_tokens(
                     messages, declarations, hop_kwargs,
                 )
+                # Finish local SDK setup and authenticated source revalidation before
+                # taking the final quota reservation. No slow preflight work may
+                # age the rolling-window timestamp.
+                sdk = self._sdk()
+                self._verify_public_source()
                 try:
                     quota_event = reserve_hydrogen_free_request(
                         project_id, model_id=MODEL_ID,
@@ -593,6 +625,13 @@ class GeminiHydrogenFreeAdapter:
                         rpm_limit=rpm_limit, input_tpm_limit=input_tpm_limit,
                         rpd_limit=rpd_limit,
                     )
+                    # This durable transaction moves the event timestamp to
+                    # the dispatch boundary and must commit before HTTP begins.
+                    dispatch_hydrogen_free_request(
+                        quota_event, rpm_limit=rpm_limit,
+                        input_tpm_limit=input_tpm_limit, rpd_limit=rpd_limit,
+                    )
+                    dispatch_started = True
                 except Exception:
                     error = HydrogenFreeTierError(
                         "The configured Free Tier quota is exhausted or cannot be verified."
@@ -600,9 +639,6 @@ class GeminiHydrogenFreeAdapter:
                     error.status_code = 429
                     raise error from None
 
-                sdk = self._sdk()
-                self._verify_public_source()
-                dispatch_started = True
                 stream = sdk.interactions.create(**hop_kwargs)
                 if hasattr(stream, "steps"):
                     candidate = stream
@@ -635,7 +671,47 @@ class GeminiHydrogenFreeAdapter:
                 else:
                     for event in stream:
                         event_type = _get(event, "event_type")
-                        if event_type == "step.delta":
+                        if event_type == "interaction.status_update":
+                            status_update = event
+                            update_status = _get(status_update, "status")
+                            update_id = _get(status_update, "interaction_id")
+                            update_token = _get(status_update, "continuation_token")
+                            if (not isinstance(update_status, str)
+                                    or update_status not in _INTERACTION_STATUSES):
+                                # Ignore malformed metadata; never overwrite a
+                                # previously verified resumable cursor.
+                                continue
+                            # event_id is deliberately not consumed: it resumes
+                            # the SSE event log, not the model decode. This host
+                            # integration resumes only from continuation_token.
+                            if update_token is not None:
+                                cursor_pair = _validated_continuation_cursor(
+                                    update_id, update_token,
+                                )
+                                if (cursor_pair is not None
+                                        and update_status in {"in_progress", "requires_continuation"}):
+                                    cursor, token = cursor_pair
+                                    created_at = datetime.now(timezone.utc).isoformat()
+                                    continuation = (cursor, token, created_at)
+                                    # Persist the newest valid pair on the adapter
+                                    # immediately, before consuming later events.
+                                    self.interaction_id = cursor
+                                    self.continuation_token = token
+                                    self.interaction_created_at = created_at
+                                    self._continuation_pending = True
+                            usage = _get(status_update, "usage")
+                            if usage is not None:
+                                input_value = _get(usage, "total_input_tokens")
+                                output_value = _get(usage, "total_output_tokens")
+                                if (type(input_value) is int and input_value >= 0
+                                        and type(output_value) is int and output_value >= 0):
+                                    hop_input, hop_output = input_value, output_value
+                                    hop_usage_seen = True
+                                    hop_usage_known = True
+                                else:
+                                    hop_usage_known = False
+                                    hop_usage_seen = False
+                        elif event_type == "step.delta":
                             delta = _get(event, "delta")
                             if _get(delta, "type") == "text":
                                 value = _get(delta, "text")
@@ -662,18 +738,34 @@ class GeminiHydrogenFreeAdapter:
                             output_value = _get(usage, "total_output_tokens") if usage is not None else None
                             if (type(input_value) is int and input_value >= 0
                                     and type(output_value) is int and output_value >= 0):
-                                hop_input += input_value
-                                hop_output += output_value
+                                # Usage metadata is a hop-level snapshot, not a delta.
+                                hop_input, hop_output = input_value, output_value
                                 hop_usage_seen = True
+                                hop_usage_known = True
                             else:
                                 hop_usage_known = False
                             status = _get(candidate, "status")
                             if status == "requires_continuation":
-                                continuation = (
+                                cursor_pair = _validated_continuation_cursor(
                                     _get(candidate, "id"),
                                     _get(candidate, "continuation_token"),
-                                    _get(candidate, "created"),
                                 )
+                                if cursor_pair is not None:
+                                    cursor, token = cursor_pair
+                                    created_at = _get(candidate, "created")
+                                    if not isinstance(created_at, str) or not created_at:
+                                        created_at = datetime.now(timezone.utc).isoformat()
+                                    continuation = (cursor, token, created_at)
+                                    self.interaction_id = cursor
+                                    self.continuation_token = token
+                                    self.interaction_created_at = created_at
+                                    self._continuation_pending = True
+                                elif continuation is None:
+                                    error = HydrogenFreeTierError(
+                                        "Gemini requested continuation without a valid resumable cursor."
+                                    )
+                                    error.status_code = 503
+                                    raise error
                             elif status in {"completed", "requires_action"}:
                                 interaction = candidate
                             else:
@@ -692,13 +784,14 @@ class GeminiHydrogenFreeAdapter:
 
                 if continuation is not None:
                     cursor, token, created_at = continuation
-                    if (not isinstance(cursor, str) or not cursor
-                            or not isinstance(token, str) or not token):
+                    cursor_pair = _validated_continuation_cursor(cursor, token)
+                    if cursor_pair is None:
                         error = HydrogenFreeTierError(
                             "Gemini requested continuation without a valid resumable cursor."
                         )
                         error.status_code = 503
                         raise error
+                    cursor, token = cursor_pair
                     self.interaction_id = cursor
                     self.continuation_token = token
                     self.interaction_created_at = (

@@ -87,7 +87,7 @@ def file_purpose(name):
         "scripts/build_coding_image.py": "Builds the isolated coding sandbox image.",
         "scripts/smoke_coding_sandbox.py": "Smoke tests the coding sandbox.",
         "school_timetable.py": "School timetable parsing and scheduling logic.",
-        "storage.py": "SQLite persistence for conversations, messages, and usage.",
+        "storage.py": "SQLite persistence for conversations, project memory, provider usage, and the transactional Hydrogen Free Tier quota ledger.",
         "task_approval.py": "Google Tasks proposal and approval handling.",
         "workflows.py": "Validated saved-workflow definitions and chat prompts.",
         "test_mcp.py": "MCP client/server smoke-test script.",
