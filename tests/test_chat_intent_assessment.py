@@ -439,6 +439,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         retry_without_saving,
         response_text=None,
         provider_error=None,
+        provider_error_after_first=False,
         completion_side_effect=None,
         disconnect_after_first_chunk=False,
         tool_call_first=False,
@@ -448,7 +449,9 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         def create(**arguments):
             captured["arguments"] = arguments
             captured["calls"] += 1
-            if provider_error is not None:
+            if provider_error is not None and (
+                not provider_error_after_first or captured["calls"] > 1
+            ):
                 raise provider_error
             if tool_call_first and captured["calls"] == 1:
                 call = SimpleNamespace(
@@ -1075,6 +1078,33 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertIn("tool_end", event_kinds)
         self.assertIn("run_completed", event_kinds)
         self.assertNotIn("run_failed", event_kinds)
+        self.assertEqual(result["reservation_count"], 0)
+
+    def test_retry_provider_failure_after_tool_result_persists_failure(self):
+        result = self._run_storage_backed_chat(
+            retry_without_saving=True,
+            provider_error=RuntimeError("provider failed after tool result"),
+            provider_error_after_first=True,
+            tool_call_first=True,
+        )
+
+        self.assertIsNone(result["stream_error"])
+        rendered = "".join(result["chunks"]).lower()
+        self.assertIn("provider failed after tool result", rendered)
+        self.assertEqual(
+            [item["role"] for item in result["messages"]],
+            ["user", "assistant"],
+        )
+        self.assertIn(
+            "provider failed after tool result",
+            result["messages"][-1]["content"].lower(),
+        )
+        event_kinds = [event["kind"] for event in result["execution"]["events"]]
+        self.assertEqual(result["execution"]["run"]["status"], "failed")
+        self.assertIn("tool_start", event_kinds)
+        self.assertIn("tool_end", event_kinds)
+        self.assertIn("run_failed", event_kinds)
+        self.assertNotIn("run_completed", event_kinds)
         self.assertEqual(result["reservation_count"], 0)
 
     def test_retry_nonempty_final_content_is_persisted_as_success(self):
