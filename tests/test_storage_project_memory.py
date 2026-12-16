@@ -1169,7 +1169,7 @@ class StorageProjectMemoryTests(unittest.TestCase):
                     [("user", "Retry target"), ("assistant", "Retry answer")],
                 )
 
-        def test_every_conversation_reader_rejects_legacy_blob_and_invalid_utf8(self):
+    def test_every_conversation_reader_rejects_legacy_blob_and_invalid_utf8(self):
         cases = (
             ("blob", sqlite3.Binary(b"A" * 200_000)),
             ("invalid-text", sqlite3.Binary(b"\xF0\x28\x8C\x28")),
