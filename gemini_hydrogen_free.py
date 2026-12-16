@@ -468,11 +468,18 @@ class GeminiHydrogenFreeAdapter:
         if project_id:
             def limit(name):
                 raw = os.getenv(name, "").strip()
-                try:
-                    number = int(raw) if raw else None
-                except ValueError:
-                    number = None
-                return number if number is not None and number > 0 else None
+                if not raw:
+                    return None
+                if not re.fullmatch(r"[0-9]+", raw):
+                    raise HydrogenFreeTierError(
+                        "A configured Free Tier quota limit is malformed; inference is blocked."
+                    )
+                number = int(raw)
+                if number <= 0:
+                    raise HydrogenFreeTierError(
+                        "A configured Free Tier quota limit must be positive; inference is blocked."
+                    )
+                return number
             try:
                 from storage import reserve_hydrogen_free_request
                 quota_event = reserve_hydrogen_free_request(
