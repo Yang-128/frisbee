@@ -2163,6 +2163,18 @@ def chat(request: ChatRequest):
             if daily_digest is not None and not proposal_parts:
                 full_reply = ensure_digest_coverage(full_reply, daily_digest)
 
+            # A retry succeeds only when it has a user-visible final answer or
+            # an application-generated approval/digest response. Tool-call
+            # messages are not final answers: they reach this point only after
+            # the tool loop and any final synthesis request have completed.
+            # Ordinary chat retains its existing empty-output behavior.
+            if retry_reservation is not None and (
+                not isinstance(full_reply, str) or not full_reply.strip()
+            ):
+                raise RuntimeError(
+                    "The provider returned an empty final response; retry was not completed."
+                )
+
             print(f"[CALENDAR DEBUG] Final reply ready ({len(full_reply)} characters).", flush=True)
 
             # For retries, append the assistant answer and release the
@@ -2251,14 +2263,23 @@ def chat(request: ChatRequest):
             error_reply = "\n\n[Error: " + format_provider_error(error) + "]"
             if not assistant_saved:
                 persisted_reply = full_reply + error_reply if full_reply else error_reply
-                try:
-                    if retry_reservation is not None:
-                        assistant_saved = retry_reservation.complete_assistant_message(
-                            request.conversation_id,
-                            persisted_reply,
-                            project_key=project_key_for_turn,
+                if retry_reservation is not None:
+                    # A failed retry must not conceal a failed error-message
+                    # commit. Let SQLite failures escape the stream; the
+                    # generator's finally then performs explicit reservation
+                    # cleanup while the execution remains marked failed.
+                    assistant_saved = retry_reservation.complete_assistant_message(
+                        request.conversation_id,
+                        persisted_reply,
+                        project_key=project_key_for_turn,
+                    )
+                    if not assistant_saved:
+                        raise RuntimeError(
+                            "The retry failure response could not be persisted; "
+                            "the reservation was not completed."
                         )
-                    else:
+                else:
+                    try:
                         save_message(
                             request.conversation_id,
                             "assistant",
@@ -2266,11 +2287,11 @@ def chat(request: ChatRequest):
                             project_key=project_key_for_turn,
                         )
                         assistant_saved = True
-                except Exception as save_error:
-                    print(
-                        f"Could not persist failed execution reply: {type(save_error).__name__}",
-                        flush=True,
-                    )
+                    except Exception as save_error:
+                        print(
+                            f"Could not persist failed execution reply: {type(save_error).__name__}",
+                            flush=True,
+                        )
             yield error_reply
         finally:
             if retry_reservation is not None:
