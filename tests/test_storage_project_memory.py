@@ -1056,7 +1056,120 @@ class StorageProjectMemoryTests(unittest.TestCase):
                     conversation_id, "user", "Allowed after release", project_key="frisbee",
                 )
 
-    def test_every_conversation_reader_rejects_legacy_blob_and_invalid_utf8(self):
+    def test_retry_completion_persists_assistant_before_releasing_for_next_turn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "retry-completion.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "Retry target", project_key="frisbee",
+                )
+                selected = storage.get_latest_user_message(conversation_id)
+                snapshot = storage.get_conversation_for_retry(
+                    conversation_id, selected["id"], project_key="frisbee",
+                )
+                reservation = storage.reserve_retry_snapshot(
+                    conversation_id, selected["id"], project_key="frisbee",
+                    expected_conversation=snapshot,
+                )
+                self.assertIsNotNone(reservation)
+
+                self.assertTrue(reservation.complete_assistant_message(
+                    conversation_id, "Retry answer", project_key="frisbee",
+                ))
+                self.assertIsNone(reservation.token)
+
+                # The next writer can proceed only after the assistant row has
+                # committed, so the logical transcript order remains stable.
+                storage.save_message(
+                    conversation_id, "user", "Newer user turn", project_key="frisbee",
+                )
+                stored = storage.get_conversation(
+                    conversation_id, include_project_metadata=True,
+                )
+                with storage.connect() as db:
+                    reservation_count = db.execute(
+                        "SELECT COUNT(*) FROM retry_reservations WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()[0]
+
+        self.assertEqual(
+            [(row["role"], row["content"]) for row in stored["messages"]],
+            [
+                ("user", "Retry target"),
+                ("assistant", "Retry answer"),
+                ("user", "Newer user turn"),
+            ],
+        )
+        self.assertEqual(
+            [row["project_key"] for row in stored["messages"]],
+            ["frisbee", "frisbee", "frisbee"],
+        )
+        self.assertEqual(reservation_count, 0)
+
+    def test_retry_completion_rolls_back_release_when_assistant_insert_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "retry-completion-rollback.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "Retry target", project_key="frisbee",
+                )
+                selected = storage.get_latest_user_message(conversation_id)
+                snapshot = storage.get_conversation_for_retry(
+                    conversation_id, selected["id"], project_key="frisbee",
+                )
+                reservation = storage.reserve_retry_snapshot(
+                    conversation_id, selected["id"], project_key="frisbee",
+                    expected_conversation=snapshot,
+                )
+                self.assertIsNotNone(reservation)
+
+                with storage.connect() as db:
+                    db.execute(
+                        """CREATE TRIGGER reject_retry_assistant
+                           BEFORE INSERT ON messages
+                           WHEN NEW.role = 'assistant'
+                           BEGIN
+                               SELECT RAISE(ABORT, 'injected assistant persistence failure');
+                           END"""
+                    )
+
+                with self.assertRaisesRegex(
+                    sqlite3.IntegrityError, "injected assistant persistence failure",
+                ):
+                    reservation.complete_assistant_message(
+                        conversation_id, "Retry answer", project_key="frisbee",
+                    )
+
+                self.assertIsNotNone(reservation.token)
+                with storage.connect() as db:
+                    reserved = db.execute(
+                        """SELECT COUNT(*) FROM retry_reservations
+                           WHERE token = ? AND owner_instance = ?""",
+                        (reservation.token, storage.PROCESS_INSTANCE_ID),
+                    ).fetchone()[0]
+                    assistant_count = db.execute(
+                        """SELECT COUNT(*) FROM messages
+                           WHERE conversation_id = ? AND role = 'assistant'""",
+                        (conversation_id,),
+                    ).fetchone()[0]
+                    db.execute("DROP TRIGGER reject_retry_assistant")
+
+                self.assertEqual(reserved, 1)
+                self.assertEqual(assistant_count, 0)
+                self.assertTrue(reservation.complete_assistant_message(
+                    conversation_id, "Retry answer", project_key="frisbee",
+                ))
+                stored = storage.get_conversation(conversation_id)
+                self.assertEqual(
+                    [(row["role"], row["content"]) for row in stored["messages"]],
+                    [("user", "Retry target"), ("assistant", "Retry answer")],
+                )
+
+        def test_every_conversation_reader_rejects_legacy_blob_and_invalid_utf8(self):
         cases = (
             ("blob", sqlite3.Binary(b"A" * 200_000)),
             ("invalid-text", sqlite3.Binary(b"\xF0\x28\x8C\x28")),
