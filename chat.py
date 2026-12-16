@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 from storage import (
@@ -2276,16 +2277,24 @@ def chat(request: ChatRequest):
             if retry_reservation is not None:
                 retry_reservation.release()
 
-    return StreamingResponse(
-        generate(),
-        media_type="text/plain",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "X-Run-ID": run_id,
-            "X-Progress-Protocol": "1",
-        },
-    )
+    try:
+        return StreamingResponse(
+                generate(),
+            media_type="text/plain",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "X-Run-ID": run_id,
+                "X-Progress-Protocol": "1",
+            },
+        )
+    except BaseException:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise
+col": "1",
+            },
+        )
 
 
 
