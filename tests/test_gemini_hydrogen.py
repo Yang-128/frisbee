@@ -80,10 +80,12 @@ def project_get(*, billing=None, project=None, key_parent=None, models=None):
 
 
 def completed_interaction(identifier, *, status="completed", steps=None,
-                          input_tokens=12, output_tokens=5, output_text=""):
+                          input_tokens=12, output_tokens=5, output_text="",
+                          continuation_token=None):
     return SimpleNamespace(
         id=identifier, status=status, created="2026-12-14T12:00:00Z",
         steps=steps or [], output_text=output_text,
+        continuation_token=continuation_token,
         usage=SimpleNamespace(
             total_input_tokens=input_tokens, total_output_tokens=output_tokens,
         ),
@@ -439,7 +441,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         kwargs = sdk.interactions.create.call_args.kwargs
         self.assertEqual(kwargs["model"], MODEL_ID)
         self.assertTrue(kwargs["stream"])
-        self.assertTrue(kwargs["automatic_continuation"])
+        self.assertFalse(kwargs["automatic_continuation"])
         self.assertTrue(kwargs["store"])
         self.assertIn("generation_config", kwargs)
         self.assertEqual(kwargs["generation_config"]["max_output_tokens"], 4096)
@@ -491,30 +493,52 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                          "The requested fixture was located.")
         self.assertEqual(adapter.interaction_id, "interaction-2")
 
-    def test_automatic_continuation_aggregates_usage_and_waits_for_terminal_event(self):
+    def test_host_managed_continuation_reserves_and_settles_each_hop(self):
         hop1 = completed_interaction(
-            "interaction-hop-1", status="requires_continuation", input_tokens=15, output_tokens=7,
+            "interaction-hop-1", status="requires_continuation", input_tokens=15,
+            output_tokens=7, continuation_token="decode-cursor-hop-1",
         )
         hop2 = completed_interaction(
             "interaction-hop-2", status="completed", input_tokens=25, output_tokens=11,
         )
-        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[
-            text_delta("first "), stream_event(hop1),
-            text_delta("second"), stream_event(hop2),
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
+            [text_delta("first "), stream_event(hop1)],
+            [text_delta("second"), stream_event(hop2)],
         ])))
-        adapter = adapter_for(sdk)
+        verifier = Mock(side_effect=[VERIFIED, VERIFIED])
+        adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", client=sdk, verifier=verifier,
+            initial_verification=VERIFIED,
+        )
         with (
-            patch("storage.reserve_hydrogen_free_request", return_value="quota-event"),
-            patch("storage.settle_hydrogen_free_request"),
+            patch("storage.reserve_hydrogen_free_request",
+                  side_effect=["quota-event-hop-1", "quota-event-hop-2"]) as reserve,
+            patch("storage.settle_hydrogen_free_request") as settle,
         ):
             result = adapter.create(MODEL_ID, [
                 {"role": "system", "content": "System"},
                 {"role": "user", "content": "Continue as needed."},
             ], TOOLS)
+
         self.assertEqual(result.choices[0].message.content, "first second")
         self.assertEqual(result.usage.prompt_tokens, 40)
         self.assertEqual(result.usage.completion_tokens, 18)
         self.assertEqual(adapter.interaction_id, "interaction-hop-2")
+        self.assertEqual(sdk.interactions.create.call_count, 2)
+        first_kwargs = sdk.interactions.create.call_args_list[0].kwargs
+        second_kwargs = sdk.interactions.create.call_args_list[1].kwargs
+        self.assertFalse(first_kwargs["automatic_continuation"])
+        self.assertIn("input", first_kwargs)
+        self.assertFalse(second_kwargs["automatic_continuation"])
+        self.assertEqual(second_kwargs["previous_interaction_id"], "interaction-hop-1")
+        self.assertEqual(second_kwargs["continuation_token"], "decode-cursor-hop-1")
+        self.assertNotIn("input", second_kwargs)
+        self.assertEqual(reserve.call_count, 2)
+        self.assertEqual(
+            [call.args for call in settle.call_args_list],
+            [("quota-event-hop-1", 15), ("quota-event-hop-2", 25)],
+        )
+        self.assertEqual(verifier.call_count, 2)
 
     def test_interrupted_continuation_is_saved_and_resumed_without_replaying_input(self):
         class ContinuationInterruptedError(Exception):
