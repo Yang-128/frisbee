@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -33,9 +35,7 @@ jobs:
       - name: Run focused SQLite storage tests
         run: python -m unittest discover -s tests -p 'test_storage.py' -v
       - name: Check PR diff whitespace
-        run: |
-          git fetch --no-tags --depth=1 origin main
-          git diff --check origin/main...HEAD
+        run: git diff --check origin/main...HEAD
       - name: Check source and run unit tests
         run: python scripts/check.py
 
