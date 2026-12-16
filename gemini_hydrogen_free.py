@@ -49,7 +49,37 @@ _PERSONAL_PATTERNS = tuple(re.compile(x, re.I) for x in (
 _SENSITIVE_PARTS = {
     ".env", ".ssh", ".aws", ".config", "keychain", "secrets", "credentials",
     "private", "personal", "userdata", "user-data", "uploads", "attachments",
+    "keys", "keystore", "creds",
 }
+_SENSITIVE_NAME_TOKENS = {
+    "credential", "credentials", "secret", "secrets", "private", "key",
+    "keys", "keystore", "creds", "password", "passwd", "token", "tokens",
+}
+
+
+def _is_sensitive_path(path):
+    normalized = path.replace("\\", "/")
+    if normalized.startswith("/") or "\x00" in normalized:
+        return True
+    components = normalized.casefold().split("/")
+    if any(component in {"", ".", ".."} for component in components):
+        return True
+    for component in components:
+        if component in _SENSITIVE_PARTS:
+            return True
+        stem = component.split(".", 1)[0]
+        tokens = {token for token in re.split(r"[-_.]+", stem) if token}
+        if tokens & _SENSITIVE_NAME_TOKENS:
+            return True
+        if re.search(
+            r"(?:^|[._-])(?:service[-_]account|account[-_]key|private[-_]key|"
+            r"signing[-_]key|access[-_]token|refresh[-_]token|api[-_]key)(?:$|[._-])",
+            component,
+        ):
+            return True
+        if component.startswith(("id_rsa", "id_ed25519", "id_ecdsa")):
+            return True
+    return False
 
 
 class HydrogenFreeTierError(RuntimeError):
@@ -90,8 +120,7 @@ def assert_safe_snapshot(files):
     for path, text in files.items():
         if not isinstance(path, str) or not isinstance(text, str):
             raise HydrogenFreeTierError("The Free Tier source snapshot contains invalid data.")
-        parts = {p.casefold() for p in path.replace("\\", "/").split("/")}
-        if parts & _SENSITIVE_PARTS or path.casefold().endswith((".pem", ".key", ".p12", ".pfx", ".env")):
+        if _is_sensitive_path(path) or path.casefold().endswith((".pem", ".key", ".p12", ".pfx", ".env")):
             raise HydrogenFreeTierError("The Free Tier source snapshot contains a sensitive path.")
         assert_safe_text(text, label=f"source file {path}")
         size = len(text.encode("utf-8"))
