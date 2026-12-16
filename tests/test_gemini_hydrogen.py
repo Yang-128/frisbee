@@ -386,6 +386,28 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 {"type": "code_execution", "name": "run_code"}
             ])
 
+    def test_preflight_project_verification_is_reused_but_rechecked_before_dispatch(self):
+        interaction = completed_interaction("interaction-preflight", output_text="Ready.")
+        sdk = SimpleNamespace(interactions=SimpleNamespace(
+            create=Mock(return_value=[stream_event(interaction)])
+        ))
+        verifier = Mock(return_value=VERIFIED)
+        adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", client=sdk, verifier=verifier,
+            initial_verification=VERIFIED,
+        )
+        verifier.assert_not_called()
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="quota-event"),
+            patch("storage.settle_hydrogen_free_request"),
+        ):
+            adapter.create(MODEL_ID, [
+                {"role": "system", "content": "System"},
+                {"role": "user", "content": "Run the public fixture task."},
+            ], TOOLS)
+        verifier.assert_called_once_with("fixture-key")
+        sdk.interactions.create.assert_called_once()
+
     def test_streaming_uses_hydrogen_function_tools_and_provider_usage(self):
         call = {
             "type": "function_call", "id": "call-1", "name": "coding_search",
