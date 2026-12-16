@@ -7,19 +7,33 @@ permissions:
 
 jobs:
   checks:
+    name: checks (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.11', '3.12']
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python-version }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Install project dependencies
         run: python -m pip install -r requirements-test.txt
+      - name: Check patch whitespace
+        run: git diff --check c502e1ef9055018518a49d4af5dfd88002194f90...HEAD
       - name: Run workplace-memory security regressions
         run: python -m unittest discover -s tests -p 'test_workplace_memory_security.py' -v
+      - name: Run retry and storage regressions
+        run: |
+          python -m unittest discover -s tests -p 'test_chat_intent_assessment.py' -v
+          python -m unittest discover -s tests -p 'test_storage_project_memory.py' -v
+          python -m unittest discover -s tests -p 'test_coding_chain.py' -v
+          python -m unittest discover -s tests -p 'test_workplace_memory.py' -v
       - name: Verify generated repository indexes
         run: |
           python scripts/generate_code_map.py

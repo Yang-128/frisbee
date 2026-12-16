@@ -2049,7 +2049,7 @@ async function sendMessage(text) {
   if ((!text.trim() && !pendingImages.length) || busy) return;
 
   const projectMemoryToggle = document.getElementById("project-memory-toggle");
-  const projectKey = projectMemoryToggle?.checked ? "my-ai-agent" : null;
+  const projectKey = projectMemoryToggle?.checked ? "frisbee" : null;
   // Consume the one-turn association before validation or setup can return.
   if (projectMemoryToggle) projectMemoryToggle.checked = false;
 

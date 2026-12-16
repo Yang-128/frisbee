@@ -11,12 +11,17 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 from storage import (
     get_conversation,
     get_latest_user_message,
+    get_conversation_for_retry,
     get_project_conversation,
+    reserve_retry_snapshot,
+    RetryReservationConflict,
+    StoredMessageContentError,
     save_message,
     record_usage,
     record_turn_usage,
@@ -201,7 +206,7 @@ class ChatRequest(BaseModel):
     images: list[str] = []
     retry_without_saving: bool = False
     document_path: str | None = None
-    project_key: Literal["my-ai-agent"] | None = None
+    project_key: Literal["frisbee"] | None = None
     workflow_run_id: str | None = None
 
 
@@ -583,34 +588,98 @@ def chat(request: ChatRequest):
     project_key_for_turn = request.project_key
     retry_user_message = None
     retry_matches_persisted_turn = False
+    retry_target_id = None
+    retry_reservation = None
     if request.retry_without_saving:
-        retry_user_message = get_latest_user_message(request.conversation_id)
-        if not retry_user_message:
+        try:
+            selected_retry_message = get_latest_user_message(request.conversation_id)
+        except StoredMessageContentError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="The persisted retry message is invalid or unreadable. Reload the conversation before retrying.",
+            ) from error
+        if not selected_retry_message:
             raise HTTPException(
                 status_code=409,
                 detail="There is no persisted user message to retry.",
             )
+        retry_target_id = selected_retry_message.get("id")
+        if type(retry_target_id) is not int or retry_target_id <= 0:
+            raise HTTPException(
+                status_code=409,
+                detail="The retry target could not be identified. Reload the conversation and retry.",
+            )
         retry_matches_persisted_turn = (
-            str(retry_user_message.get("content") or "").strip() == message
+            str(selected_retry_message.get("content") or "").strip() == message
         )
         # Edited, unsaved text is a replacement for this execution only; it
         # never inherits the persisted turn's project association.
         project_key_for_turn = (
-            retry_user_message.get("project_key")
+            selected_retry_message.get("project_key")
             if retry_matches_persisted_turn else None
         )
+        try:
+            conversation = get_conversation_for_retry(
+                request.conversation_id,
+                retry_target_id,
+                project_key=project_key_for_turn,
+            )
+        except StoredMessageContentError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="The persisted retry transcript contains invalid or unreadable content. Reload the conversation before retrying.",
+            ) from error
+        if not conversation:
+            raise HTTPException(
+                status_code=409,
+                detail="The retry target changed before its transcript was loaded. Reload and retry.",
+            )
 
-    if project_key_for_turn:
-        conversation = get_project_conversation(
-            request.conversation_id,
-            project_key_for_turn,
-            include_documents=request.retry_without_saving,
+        source_messages = conversation.get("messages", [])
+        latest_user_index = next(
+            (
+                index for index in range(len(source_messages) - 1, -1, -1)
+                if source_messages[index].get("role") == "user"
+            ),
+            None,
         )
+        if latest_user_index is None:
+            raise HTTPException(
+                status_code=409,
+                detail="There is no persisted user message to retry.",
+            )
+        retry_user_message = source_messages[latest_user_index]
+        if retry_user_message.get("id") != retry_target_id:
+            raise HTTPException(
+                status_code=409,
+                detail="The retry target changed before execution. Reload and retry.",
+            )
+        for field in ("content", "project_key", "images", "document"):
+            if retry_user_message.get(field) != selected_retry_message.get(field):
+                raise HTTPException(
+                    status_code=409,
+                    detail="The retry target changed before execution. Reload and retry.",
+                )
+    elif project_key_for_turn:
+        try:
+            conversation = get_project_conversation(
+                request.conversation_id,
+                project_key_for_turn,
+                include_documents=request.retry_without_saving,
+            )
+        except StoredMessageContentError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="The persisted project transcript contains invalid or unreadable content. Reload the conversation before continuing.",
+            ) from error
     else:
-        conversation = get_conversation(
-            request.conversation_id,
-            include_documents=request.retry_without_saving,
-        )
+        try:
+            conversation = get_conversation(request.conversation_id)
+        except StoredMessageContentError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="The persisted conversation contains invalid or unreadable content. Reload the conversation before continuing.",
+            ) from error
 
     if not conversation:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -677,188 +746,229 @@ def chat(request: ChatRequest):
         if document is None:
             document = persisted_document
 
-    if images:
-        from providers import get_available_models
-        available = get_available_models(request.provider)
-        model_info = next(
-            (item for item in available
-             if item["id"] == (request.model or get_provider_model(request.provider))),
-            None,
+
+    # Reserve immediately after snapshot/attachment verification. Image
+    # capability discovery can itself create provider clients or make
+    # catalogue requests, so stale retries must be rejected before it.
+    if request.retry_without_saving:
+        retry_reservation = reserve_retry_snapshot(
+            request.conversation_id,
+            retry_target_id,
+            project_key=project_key_for_turn,
+            expected_conversation=conversation,
         )
-        if not model_info or not model_info.get("capabilities", {}).get("image"):
+        if retry_reservation is None:
             raise HTTPException(
-                status_code=400,
-                detail="The selected model does not support image input. Please choose a vision-capable model.",
+                status_code=409,
+                detail="The retry target or conversation changed before provider execution. Reload and retry.",
             )
+    try:
+        if images:
+            from providers import get_available_models
+            available = get_available_models(request.provider)
+            model_info = next(
+                (item for item in available
+                 if item["id"] == (request.model or get_provider_model(request.provider))),
+                None,
+            )
+            if not model_info or not model_info.get("capabilities", {}).get("image"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="The selected model does not support image input. Please choose a vision-capable model.",
+                )
+
+    except Exception:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise
 
     try:
         client = get_provider_client(request.provider)
         selected_model = request.model or get_provider_model(request.provider)
     except ValueError as error:
+        if retry_reservation is not None:
+            retry_reservation.release()
         raise HTTPException(status_code=400, detail=str(error))
+    except Exception:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise
 
-    response_verbosity = load_preferences()["preferences"][
-        "response_verbosity"
-    ]
-    run_id = str(uuid.uuid4())
-    if workflow_run and not activate_workflow_run(
-        request.workflow_run_id,
-        request.conversation_id,
-        run_id,
-    ):
-        raise HTTPException(
-            409, "Workflow run changed before it could start. Reload and retry."
-        )
+    try:
+        response_verbosity = load_preferences()["preferences"][
+            "response_verbosity"
+        ]
+        run_id = str(uuid.uuid4())
+        if workflow_run and not activate_workflow_run(
+            request.workflow_run_id,
+            request.conversation_id,
+            run_id,
+        ):
+            raise HTTPException(
+                409, "Workflow run changed before it could start. Reload and retry."
+            )
 
-    # Assess before persisting the new turn so transcript recovery sees the
-    # previous assistant question as the latest message.
-    prior_history = conversation.get("messages", [])
-    intent_result = {"needs_clarification": False, "intent_type": "direct"}
-    if not request.retry_without_saving and not workflow_run:
-        try:
-            intent_result = assess_intent(message, prior_history)
-            if intent_result.get("intent_type") != "clarification_answer":
-                intent_result = assess_intent_with_model(
-                    message,
-                    prior_history,
-                    client,
-                    selected_model,
-                    document=document,
-                    has_images=bool(images),
+        # Assess before persisting the new turn so transcript recovery sees the
+        # previous assistant question as the latest message.
+        prior_history = conversation.get("messages", [])
+        intent_result = {"needs_clarification": False, "intent_type": "direct"}
+        if not request.retry_without_saving and not workflow_run:
+            try:
+                intent_result = assess_intent(message, prior_history)
+                if intent_result.get("intent_type") != "clarification_answer":
+                    intent_result = assess_intent_with_model(
+                        message,
+                        prior_history,
+                        client,
+                        selected_model,
+                        document=document,
+                        has_images=bool(images),
+                    )
+            except Exception as error:
+                # Assessment is advisory. Preserve the ordinary chat path on any
+                # provider, timeout, or malformed-response failure.
+                print(
+                    f"[INTENT ASSESSMENT] Failed open for {request.provider}/{selected_model}: "
+                    f"{type(error).__name__}: {error}",
+                    flush=True,
                 )
-        except Exception as error:
-            # Assessment is advisory. Preserve the ordinary chat path on any
-            # provider, timeout, or malformed-response failure.
-            print(
-                f"[INTENT ASSESSMENT] Failed open for {request.provider}/{selected_model}: "
-                f"{type(error).__name__}: {error}",
-                flush=True,
-            )
-            intent_result = {"needs_clarification": False, "intent_type": "direct"}
+                intent_result = {"needs_clarification": False, "intent_type": "direct"}
 
-    assessment_usage = intent_result.get("_usage")
-    assessment_input_tokens = 0
-    assessment_output_tokens = 0
-    if isinstance(assessment_usage, dict):
-        try:
-            assessment_input_tokens = max(0, int(assessment_usage.get("input_tokens", 0)))
-            assessment_output_tokens = max(0, int(assessment_usage.get("output_tokens", 0)))
-        except (TypeError, ValueError):
-            assessment_input_tokens = 0
-            assessment_output_tokens = 0
-
-        # Count the assessment request in the same provider and turn usage
-        # records as normal generation. Usage persistence must not block chat.
-        try:
-            record_usage(
-                request.provider,
-                selected_model,
-                tokens_used=assessment_input_tokens + assessment_output_tokens,
-            )
-        except Exception as error:
-            print(f"[INTENT ASSESSMENT] Usage update failed: {type(error).__name__}", flush=True)
-        try:
-            record_provider_request(
-                request.provider,
-                selected_model,
-                input_tokens=assessment_input_tokens,
-                output_tokens=assessment_output_tokens,
-            )
-        except Exception as error:
-            print(f"[INTENT ASSESSMENT] Request tracking failed: {type(error).__name__}", flush=True)
-
-    if not request.retry_without_saving:
-        save_message(
-            request.conversation_id,
-            "user",
-            message,
-            images=images,
-            document=document,
-            title=intent_result.get("title"),
-            project_key=request.project_key,
-        )
-
-    if intent_result.get("needs_clarification"):
-        clarification_reply = intent_result["question"].strip()
-        options = intent_result.get("options") or []
-        if options:
-            clarification_reply += "\nOptions: " + " / ".join(options)
-        save_message(
-            request.conversation_id,
-            "assistant",
-            clarification_reply,
-            project_key=project_key_for_turn,
-        )
-        # Clarification is a normal persisted assistant turn, not an execution.
+        assessment_usage = intent_result.get("_usage")
+        assessment_input_tokens = 0
+        assessment_output_tokens = 0
         if isinstance(assessment_usage, dict):
             try:
-                record_turn_usage(
+                assessment_input_tokens = max(0, int(assessment_usage.get("input_tokens", 0)))
+                assessment_output_tokens = max(0, int(assessment_usage.get("output_tokens", 0)))
+            except (TypeError, ValueError):
+                assessment_input_tokens = 0
+                assessment_output_tokens = 0
+
+            # Count the assessment request in the same provider and turn usage
+            # records as normal generation. Usage persistence must not block chat.
+            try:
+                record_usage(
                     request.provider,
                     selected_model,
-                    assessment_input_tokens,
-                    assessment_output_tokens,
+                    tokens_used=assessment_input_tokens + assessment_output_tokens,
                 )
             except Exception as error:
-                print(f"[INTENT ASSESSMENT] Turn usage update failed: {type(error).__name__}", flush=True)
-        return StreamingResponse(iter([clarification_reply]), media_type="text/plain")
+                print(f"[INTENT ASSESSMENT] Usage update failed: {type(error).__name__}", flush=True)
+            try:
+                record_provider_request(
+                    request.provider,
+                    selected_model,
+                    input_tokens=assessment_input_tokens,
+                    output_tokens=assessment_output_tokens,
+                )
+            except Exception as error:
+                print(f"[INTENT ASSESSMENT] Request tracking failed: {type(error).__name__}", flush=True)
 
-    clarification_context = intent_result.get("clarification_context")
-    if intent_result.get("intent_type") == "clarification_answer" and clarification_context:
-        original_request = clarification_context.get("original_request", "").strip()
-        answers = clarification_context.get("answers") or []
-        if original_request:
-            message = (
-                original_request
-                + "\n\nClarification answers (preserve all constraints):\n"
-                + "\n".join(f"- {answer}" for answer in answers)
+        if not request.retry_without_saving:
+            try:
+                save_message(
+                    request.conversation_id,
+                    "user",
+                    message,
+                    images=images,
+                    document=document,
+                    title=intent_result.get("title"),
+                    project_key=request.project_key,
+                )
+            except RetryReservationConflict as error:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This conversation is currently executing a retry. Reload and try again.",
+                ) from error
+
+        if intent_result.get("needs_clarification"):
+            clarification_reply = intent_result["question"].strip()
+            options = intent_result.get("options") or []
+            if options:
+                clarification_reply += "\nOptions: " + " / ".join(options)
+            save_message(
+                request.conversation_id,
+                "assistant",
+                clarification_reply,
+                project_key=project_key_for_turn,
+            )
+            # Clarification is a normal persisted assistant turn, not an execution.
+            if isinstance(assessment_usage, dict):
+                try:
+                    record_turn_usage(
+                        request.provider,
+                        selected_model,
+                        assessment_input_tokens,
+                        assessment_output_tokens,
+                    )
+                except Exception as error:
+                    print(f"[INTENT ASSESSMENT] Turn usage update failed: {type(error).__name__}", flush=True)
+            return StreamingResponse(iter([clarification_reply]), media_type="text/plain")
+
+        clarification_context = intent_result.get("clarification_context")
+        if intent_result.get("intent_type") == "clarification_answer" and clarification_context:
+            original_request = clarification_context.get("original_request", "").strip()
+            answers = clarification_context.get("answers") or []
+            if original_request:
+                message = (
+                    original_request
+                    + "\n\nClarification answers (preserve all constraints):\n"
+                    + "\n".join(f"- {answer}" for answer in answers)
+                )
+
+        # Project-scoped turns execute against the same filtered transcript used
+        # for intent assessment. Ordinary turns retain full conversation history.
+        if request.retry_without_saving:
+            source_messages = conversation.get("messages", [])
+            last_user_index = next(
+                (
+                    index for index in range(len(source_messages) - 1, -1, -1)
+                    if source_messages[index].get("role") == "user"
+                ),
+                None,
+            )
+            if (
+                last_user_index is None
+                or source_messages[last_user_index].get("id") != retry_target_id
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="The retry target changed before execution. Reload and retry.",
+                )
+            updated = {
+                **conversation,
+                "messages": [
+                    dict(item) for item in source_messages[:last_user_index + 1]
+                ],
+            }
+            retry_turn = updated["messages"][last_user_index]
+            retry_turn["content"] = message
+            retry_turn["images"] = images
+            retry_turn["document"] = document
+            if not retry_matches_persisted_turn:
+                retry_turn["project_key"] = None
+        elif project_key_for_turn:
+            updated = get_project_conversation(
+                request.conversation_id,
+                project_key_for_turn,
+                include_documents=True,
+            )
+        else:
+            # Load private attachment metadata only for execution. Public
+            # conversation reads deliberately omit document contents.
+            updated = get_conversation(
+                request.conversation_id, include_documents=True
             )
 
-    # Project-scoped turns execute against the same filtered transcript used
-    # for intent assessment. Ordinary turns retain full conversation history.
-    if request.retry_without_saving:
-        source_messages = conversation.get("messages", [])
-        last_user_index = next(
-            (
-                index for index in range(len(source_messages) - 1, -1, -1)
-                if source_messages[index].get("role") == "user"
-            ),
-            None,
-        )
-        if last_user_index is None:
-            raise HTTPException(
-                status_code=409,
-                detail="There is no persisted user message to retry.",
-            )
-        updated = {
-            **conversation,
-            "messages": [
-                dict(item) for item in source_messages[:last_user_index + 1]
-            ],
-        }
-        retry_turn = updated["messages"][-1]
-        retry_turn["content"] = message
-        retry_turn["images"] = images
-        retry_turn["document"] = document
-        if not retry_matches_persisted_turn:
-            retry_turn["project_key"] = None
-    elif project_key_for_turn:
-        updated = get_project_conversation(
-            request.conversation_id,
-            project_key_for_turn,
-            include_documents=True,
-        )
-    else:
-        # Load private attachment metadata only for execution. Public
-        # conversation reads deliberately omit document contents.
-        updated = get_conversation(
-            request.conversation_id, include_documents=True
-        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        messages = _build_execution_messages(updated)
 
-    if not updated:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    messages = _build_execution_messages(updated)
-
-    start_execution(run_id, request.conversation_id)
+    except BaseException:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise
 
     def generate():
         full_reply = ""
@@ -1308,6 +1418,10 @@ def chat(request: ChatRequest):
                     request_args["tool_choice"] = "auto"
 
                 try:
+                    if retry_reservation is not None and not retry_reservation.renew():
+                        raise RuntimeError(
+                            "The retry reservation expired before provider dispatch."
+                        )
                     response = client.chat.completions.with_raw_response.create(
                         **request_args
                     )
@@ -1928,6 +2042,10 @@ def chat(request: ChatRequest):
 
             if result is None and calendar_proposal is None and task_proposal is None:
                 try:
+                    if retry_reservation is not None and not retry_reservation.renew():
+                        raise RuntimeError(
+                            "The retry reservation expired before provider dispatch."
+                        )
                     response = client.chat.completions.with_raw_response.create(
                         model=selected_model,
                         messages=[system_message, *messages],
@@ -2045,11 +2163,44 @@ def chat(request: ChatRequest):
             if daily_digest is not None and not proposal_parts:
                 full_reply = ensure_digest_coverage(full_reply, daily_digest)
 
+            # A retry succeeds only when it has a user-visible final answer or
+            # an application-generated approval/digest response. Tool-call
+            # messages are not final answers: they reach this point only after
+            # the tool loop and any final synthesis request have completed.
+            # Ordinary chat retains its existing empty-output behavior.
+            if retry_reservation is not None and (
+                not isinstance(full_reply, str) or not full_reply.strip()
+            ):
+                raise RuntimeError(
+                    "The provider returned an empty response; retry was not completed."
+                )
+
             print(f"[CALENDAR DEBUG] Final reply ready ({len(full_reply)} characters).", flush=True)
 
-            for index in range(0, len(full_reply), 40):
-                yield full_reply[index:index + 40]
-            print("[CALENDAR DEBUG] Reply stream completed.", flush=True)
+            # For retries, append the assistant answer and release the
+            # reservation in one SQLite write transaction before exposing the
+            # completed response. This prevents a new user turn from landing
+            # between reservation release and assistant persistence.
+            if retry_reservation is not None:
+                if not retry_reservation.complete_assistant_message(
+                    request.conversation_id,
+                    full_reply,
+                    project_key=project_key_for_turn,
+                ):
+                    raise RuntimeError(
+                        "The retry reservation was lost before response persistence."
+                    )
+                assistant_saved = True
+
+            # A retry's generation is complete once its answer is durably
+            # persisted. Record that state before streaming bytes so a client
+            # disconnect during chunk delivery cannot leave a completed retry
+            # marked as running. Ordinary chat retains its original stream-
+            # then-persist order.
+            if retry_reservation is None:
+                for index in range(0, len(full_reply), 40):
+                    yield full_reply[index:index + 40]
+                print("[CALENDAR DEBUG] Reply stream completed.", flush=True)
 
             if has_turn_usage:
                 record_turn_usage(
@@ -2059,7 +2210,7 @@ def chat(request: ChatRequest):
                     turn_output_tokens,
                 )
 
-            if full_reply:
+            if full_reply and retry_reservation is None:
                 save_message(
                     request.conversation_id,
                     "assistant",
@@ -2081,6 +2232,11 @@ def chat(request: ChatRequest):
                 )
             if not pending_approval:
                 progress("run_completed", "completed", detail="Response ready")
+
+            if retry_reservation is not None:
+                for index in range(0, len(full_reply), 40):
+                    yield full_reply[index:index + 40]
+                print("[CALENDAR DEBUG] Reply stream completed.", flush=True)
 
         except Exception as error:
             if workflow_run:
@@ -2115,31 +2271,61 @@ def chat(request: ChatRequest):
             error_reply = "\n\n[Error: " + format_provider_error(error) + "]"
             if not assistant_saved:
                 persisted_reply = full_reply + error_reply if full_reply else error_reply
-                try:
-                    save_message(
+                if retry_reservation is not None:
+                    # A failed retry must not conceal a failed error-message
+                    # commit. Let SQLite failures escape the stream; the
+                    # generator's finally then performs explicit reservation
+                    # cleanup while the execution remains marked failed.
+                    assistant_saved = retry_reservation.complete_assistant_message(
                         request.conversation_id,
-                        "assistant",
                         persisted_reply,
                         project_key=project_key_for_turn,
                     )
-                    assistant_saved = True
-                except Exception as save_error:
-                    print(
-                        f"Could not persist failed execution reply: {type(save_error).__name__}",
-                        flush=True,
-                    )
+                    if not assistant_saved:
+                        raise RuntimeError(
+                            "The retry failure response could not be persisted; "
+                            "the reservation was not completed."
+                        )
+                else:
+                    try:
+                        save_message(
+                            request.conversation_id,
+                            "assistant",
+                            persisted_reply,
+                            project_key=project_key_for_turn,
+                        )
+                        assistant_saved = True
+                    except Exception as save_error:
+                        print(
+                            f"Could not persist failed execution reply: {type(save_error).__name__}",
+                            flush=True,
+                        )
             yield error_reply
+        finally:
+            if retry_reservation is not None:
+                retry_reservation.release()
 
-    return StreamingResponse(
-        generate(),
-        media_type="text/plain",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "X-Run-ID": run_id,
-            "X-Progress-Protocol": "1",
-        },
-    )
+    try:
+        response = StreamingResponse(
+            generate(),
+            media_type="text/plain",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "X-Run-ID": run_id,
+                "X-Progress-Protocol": "1",
+            },
+            background=(
+                BackgroundTask(retry_reservation.release)
+                if retry_reservation is not None else None
+            ),
+        )
+        start_execution(run_id, request.conversation_id)
+        return response
+    except BaseException:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise
 
 
 
