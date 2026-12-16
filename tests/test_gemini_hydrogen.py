@@ -109,6 +109,7 @@ def adapter_for(client, *, previous_interaction_id=None, continuation_token=None
         verifier=lambda _key: VERIFIED,
         previous_interaction_id=previous_interaction_id,
         continuation_token=continuation_token,
+        pace=lambda _seconds: None,
     )
 
 
@@ -396,7 +397,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         verifier = Mock(return_value=VERIFIED)
         adapter = GeminiHydrogenFreeAdapter(
             "fixture-key", client=sdk, verifier=verifier,
-            initial_verification=VERIFIED,
+            initial_verification=VERIFIED, pace=lambda _seconds: None,
         )
         verifier.assert_not_called()
         with (
@@ -539,6 +540,41 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             [("quota-event-hop-1", 15), ("quota-event-hop-2", 25)],
         )
         self.assertEqual(verifier.call_count, 2)
+
+    def test_decode_continuation_paces_each_hop_for_unknown_and_configured_rpm(self):
+        for rpm, expected_interval in (("", 60.0), ("20", 3.0)):
+            with self.subTest(rpm=rpm):
+                hop1 = completed_interaction(
+                    "interaction-hop-1", status="requires_continuation",
+                    input_tokens=15, output_tokens=7,
+                    continuation_token="decode-cursor-hop-1",
+                )
+                hop2 = completed_interaction(
+                    "interaction-hop-2", status="completed",
+                    input_tokens=25, output_tokens=11,
+                )
+                sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
+                    [text_delta("first "), stream_event(hop1)],
+                    [text_delta("second"), stream_event(hop2)],
+                ])))
+                verifier = Mock(side_effect=[VERIFIED, VERIFIED])
+                pace = Mock()
+                adapter = GeminiHydrogenFreeAdapter(
+                    "fixture-key", client=sdk, verifier=verifier,
+                    initial_verification=VERIFIED, pace=pace,
+                )
+                with (
+                    patch.dict(os.environ, {"GEMINI_HYDROGEN_FREE_RPM": rpm}),
+                    patch("storage.reserve_hydrogen_free_request",
+                          side_effect=["quota-event-hop-1", "quota-event-hop-2"]),
+                    patch("storage.settle_hydrogen_free_request"),
+                ):
+                    adapter.create(MODEL_ID, [
+                        {"role": "system", "content": "System"},
+                        {"role": "user", "content": "Continue at a safe request pace."},
+                    ], TOOLS)
+                pace.assert_called_once_with(expected_interval)
+                self.assertEqual(sdk.interactions.create.call_count, 2)
 
     def test_quota_exhaustion_between_decode_hops_preserves_cursor_without_second_dispatch(self):
         hop1 = completed_interaction(
