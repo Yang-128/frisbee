@@ -1,8 +1,10 @@
 """Offline security and API-contract tests for Gemini 4 Hydrogen Free Tier."""
 import os
 import sqlite3
+import threading
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -175,6 +177,25 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
                 )
             next_event = storage.reserve_hydrogen_free_request(PROJECT_ID)
             storage.settle_hydrogen_free_request(next_event, 0)
+
+    def test_unknown_rpm_reservation_is_atomic_across_concurrent_runs(self):
+        barrier = threading.Barrier(2)
+
+        def reserve():
+            barrier.wait()
+            try:
+                return ("reserved", storage.reserve_hydrogen_free_request(PROJECT_ID))
+            except ValueError as error:
+                return ("blocked", str(error))
+
+        with patch("storage.connect", self.connect):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(executor.map(lambda _index: reserve(), range(2)))
+
+        self.assertEqual(sum(result[0] == "reserved" for result in results), 1)
+        blocked = [result[1] for result in results if result[0] == "blocked"]
+        self.assertEqual(len(blocked), 1)
+        self.assertIn("unknown-RPM", blocked[0])
 
     def test_unknown_provider_usage_blocks_known_tpm_budget_and_settles_once(self):
         with patch("storage.connect", self.connect):
