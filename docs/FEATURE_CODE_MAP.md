@@ -157,16 +157,16 @@
 - **L99** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
 - **L117** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
 - **L135** Function argument and tool-output screening: `def safe_tool_result(value):`
-- **L208** API-key project identity, Cloud Billing and model verification: `def verify_project(api_key, *, access_token=None, http_get=None):`
-- **L313** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
-- **L363** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+- **L231** API-key project identity, Cloud Billing and model verification: `def verify_project(api_key, *, access_token=None, http_get=None):`
+- **L336** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L420** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
 
 ### Coding route authorization and data boundary — `coding_routes.py`
 
 - **L52** Dedicated application authorization: `def hydrogen_free_surface(request):`
 - **L283** Canonical model/surface/fallback/memory restrictions: `def _validate_start(body, *, allow_hydrogen_free=False):`
 - **L312** Public source and checkpoint sanitization: `def _start_snapshot(body):`
-- **L812** One-time server-side start authorization: `def authorize_start(request: Request, body: StartApprovalRequest):`
+- **L818** One-time server-side start authorization: `def authorize_start(request: Request, body: StartApprovalRequest):`
 
 ### Coding orchestration and recovery — `coding_chain.py`
 

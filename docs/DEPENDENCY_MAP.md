@@ -289,6 +289,7 @@
 - `coding_chain`
 - `coding_routes`
 - `gemini_hydrogen_free`
+- `github_coding`
 - `providers`
 - `terminal_runner`
 
