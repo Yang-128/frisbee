@@ -235,6 +235,18 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
 
 
 class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.database = os.path.join(self.directory.name, "quota.sqlite3")
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def connect(self):
+        db = sqlite3.connect(self.database, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
     def test_verified_api_key_project_and_unlinked_billing_are_required(self):
         with patch.dict(os.environ, environment(), clear=False):
             result = verify_project(
