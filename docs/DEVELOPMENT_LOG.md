@@ -1,3 +1,10 @@
+## 2026-12-15 — Synchronize Hydrogen Free Tier integration with main
+
+- Merged the seven commits from current `main` into `feature/coding-github-memory-bridge` using a normal two-parent merge commit `c66c70a3e3c9014331b8396c0a68d90b36687c5d`. The incoming changes were documentation-only: the Frisbee product README and its three new Development Log entries.
+- Preserved the updated Frisbee README verbatim. Reconciled the Development Log by retaining the three main-branch entries and the feature branch's full history while including the shared-base history only once. Follow-up documentation reconciliation commit: `7441ad531244dd76dce6b74f98bb6864c0306906`.
+- The merged branch is now 398 commits ahead and zero commits behind current `main`; GitHub reports the PR mergeable. The merge-head workflows passed. A final exact-head CI run is required after this synchronization log entry.
+- No application source, tests, provider behavior, or generated repository indexes were changed by the synchronization.
+
 ## 2026-12-13 — Simplify Frisbee's README tagline
 
 - Consolidated the three introductory brand lines into two: retained "Your AI. Your way. Your freedom." and combined the frisbee/tool metaphor with the human-creativity message as "AI is the frisbee. The game is yours to create."
