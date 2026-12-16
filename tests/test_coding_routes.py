@@ -67,11 +67,16 @@ class CodingRouteTests(unittest.TestCase):
         AUTHORIZATIONS.clear()
         CONSENT_INDEX.clear()
         self.source_snapshot = (self.revision, dict(self.files))
+        self.source_authorization = {
+            "repository": "Yang-128/frisbee", "revision": "a" * 40,
+            "snapshot_sha256": "c" * 64,
+        }
         self.start_state = {
             "source_kind": "local", "source_revision": self.revision,
             "source_version": snapshot_version(self.files),
             "checkpoint_workspace_version": None,
             "checkpoint_history_version": None,
+            "public_source_authorization": None,
         }
 
     def tearDown(self):
@@ -265,9 +270,12 @@ class CodingRouteTests(unittest.TestCase):
         )
         hydrogen = any(item.model == "gemini-4-hydrogen" for item in body.models)
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(hydrogen_free_surface=hydrogen)))
+        state = dict(self.start_state)
+        if hydrogen:
+            state["public_source_authorization"] = self.source_authorization
         with patch("coding_routes.local_request"), \
              patch("coding_routes._start_snapshot", return_value=(
-                 dict(self.start_state), self.source_snapshot, None
+                 state, self.source_snapshot, None
              )):
             result = authorize_start(request, body)
         return StartRequest(
@@ -281,9 +289,12 @@ class CodingRouteTests(unittest.TestCase):
         context = patch("coding_routes.threading.Thread") if thread_patch else patch("coding_routes.run_worker")
         hydrogen = any(item.model == "gemini-4-hydrogen" for item in body.models)
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(hydrogen_free_surface=hydrogen)))
+        state = dict(self.start_state)
+        if hydrogen:
+            state["public_source_authorization"] = self.source_authorization
         with patch("coding_routes.local_request"), \
              patch("coding_routes._start_snapshot", return_value=(
-                 dict(self.start_state), self.source_snapshot, None
+                 state, self.source_snapshot, None
              )), \
              context as worker:
             result = start(request, body)
@@ -395,6 +406,8 @@ class CodingRouteTests(unittest.TestCase):
             second = start(request, body)
         self.assertEqual(second["run_id"], first["run_id"])
         worker.assert_called_once()
+        thread_args = worker.call_args.kwargs["args"]
+        self.assertEqual(thread_args[-1], self.source_authorization)
 
     def test_concurrent_duplicate_start_requests_create_one_run(self):
         body = self.authorize_start_request()

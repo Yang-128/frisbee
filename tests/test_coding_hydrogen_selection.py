@@ -136,6 +136,127 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
                 use_github_source=False,
             )
 
+    def test_run_chain_requires_snapshot_bound_public_source_authorization(self):
+        with (
+            patch("github_coding.github_connected", return_value=True),
+            patch("github_coding.repository_is_public", return_value=True),
+        ):
+            with self.assertRaisesRegex(CodingError, "snapshot-bound public GitHub source"):
+                run_chain(
+                    167, threading.Event(), lambda *args, **kwargs: None,
+                    selections=[HYDROGEN],
+                    source=lambda: self.fail("Missing source authorization must fail before reading source"),
+                    use_github_source=True,
+                )
+
+    def test_run_chain_rejects_source_snapshot_substitution_before_issue_or_model_work(self):
+        revision = "a" * 40
+        files = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'safe'\n",
+            "scripts/check.py": "pass\n",
+        }
+        authorization = {
+            "repository": "Yang-128/frisbee", "revision": revision,
+            "snapshot_sha256": "0" * 64,
+        }
+        with (
+            patch("github_coding.github_connected", return_value=True),
+            patch("github_coding.repository_is_public", return_value=True),
+            patch("providers.provider_key", return_value="fixture-key"),
+            patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED),
+            patch("coding_chain.hydrogen_quota_info", return_value={"source": "unknown"}),
+        ):
+            with self.assertRaisesRegex(CodingError, "snapshot changed after authorization"):
+                run_chain(
+                    167, threading.Event(), lambda *args, **kwargs: None,
+                    selections=[HYDROGEN],
+                    source=lambda: (revision, files),
+                    use_github_source=True, source_authorization=authorization,
+                )
+
+    def test_incomplete_provider_cursor_recovers_from_private_workspace_checkpoint(self):
+        from github_coding import make_public_source_authorization
+
+        revision = "a" * 40
+        source_files = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'source'\n",
+            "scripts/check.py": "pass\n",
+        }
+        checkpoint_files = {
+            **source_files,
+            "chat.py": "def respond(): return 'already-applied host edit'\n",
+        }
+        checkpoint_id = "d" * 32
+        history = [{
+            "provider": "gemini",
+            "model": "gemini-4-hydrogen",
+            "summary": "A host edit was already applied and checkpointed.",
+            "recent_actions": [{
+                "operation": "replace", "path": "chat.py", "result": "changed",
+            }],
+            "provider_interaction_id": "interaction-before-interruption",
+            "provider_interaction_created_at": "not-a-timestamp",
+            "provider_continuation_token": "unusable-cursor",
+            "provider_continuation_pending": True,
+        }]
+        checkpoint = {
+            "id": checkpoint_id, "issue": 167, "revision": revision,
+            "files": checkpoint_files, "history": history,
+        }
+        authorization = make_public_source_authorization(revision, source_files)
+        observed = {}
+
+        class CapturingAdapter:
+            def __init__(self, api_key, **kwargs):
+                observed["api_key"] = api_key
+                observed["adapter_kwargs"] = kwargs
+
+        def stage(number, stop, emit, *, initial, handoff, client_factory, **kwargs):
+            observed["initial"] = initial
+            observed["handoff"] = handoff
+            client_factory()
+            return {"status": "review", "reason": "checkpoint recovery fixture", "patch": ""}
+
+        with (
+            patch("github_coding.github_connected", return_value=True),
+            patch("github_coding.repository_is_public", return_value=True),
+            patch("providers.provider_key", return_value="fixture-key"),
+            patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED),
+            patch("gemini_hydrogen_free.GeminiHydrogenFreeAdapter", CapturingAdapter),
+            patch("coding_chain.hydrogen_quota_info", return_value={"source": "unknown"}),
+            patch("coding_chain.fetch_issue", return_value={
+                "number": 167, "title": "Fixture issue", "body": "Resume from checkpoint.",
+            }),
+        ):
+            result = run_chain(
+                167, threading.Event(), lambda *_args, **_kwargs: None,
+                selections=[HYDROGEN], checkpoint_id=checkpoint_id,
+                store=SimpleNamespace(save=Mock()),
+                source=lambda: (revision, source_files),
+                stage=stage, interval_for=lambda *_args: 1.0,
+                use_github_source=True, authorized_checkpoint=checkpoint,
+                source_authorization=authorization,
+            )
+
+        self.assertEqual(result["status"], "review")
+        self.assertEqual(
+            observed["initial"]["chat.py"],
+            "def respond(): return 'already-applied host edit'\n",
+            "Recovery must initialize from the latest persisted workspace, not the original source.",
+        )
+        self.assertEqual(observed["handoff"][0]["summary"],
+                         "A host edit was already applied and checkpointed.")
+        self.assertNotIn("provider_interaction_id", observed["handoff"][0])
+        self.assertIsNone(observed["adapter_kwargs"]["previous_interaction_id"])
+        self.assertIsNone(observed["adapter_kwargs"]["continuation_token"])
+        self.assertEqual(
+            checkpoint["files"]["chat.py"],
+            "def respond(): return 'already-applied host edit'\n",
+            "Checkpoint recovery must not replay or roll back the completed host edit.",
+        )
+
     def test_sensitive_issue_text_is_rejected_before_source_retrieval(self):
         body = StartApprovalRequest(
             issue=167, approved=True, consent_id="f" * 32,

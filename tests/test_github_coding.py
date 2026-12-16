@@ -149,7 +149,11 @@ class GitHubBrokerTests(unittest.TestCase):
         def handler(request):
             path = request.url.path
             if path.endswith("/repos/" + github_coding.REPOSITORY):
-                return httpx.Response(200, json={"full_name": github_coding.REPOSITORY, "default_branch": "main"})
+                return httpx.Response(200, json={
+                    "full_name": github_coding.REPOSITORY,
+                    "private": False, "visibility": "public",
+                    "default_branch": "main",
+                })
             if path.endswith("/git/ref/heads/main"):
                 return httpx.Response(200, json={"object": {"sha": "a" * 40}})
             if path.endswith("/git/commits/" + "a" * 40):
@@ -169,6 +173,140 @@ class GitHubBrokerTests(unittest.TestCase):
         self.assertEqual(revision, "a" * 40)
         self.assertEqual(set(files), {"app.py", "chat.py", "scripts/check.py"})
         self.assertNotIn(".env", files)
+
+    def test_authenticated_repository_visibility_fails_closed_before_refs_trees_or_blobs(self):
+        cases = [
+            {"private": True, "visibility": "private"},
+            {"visibility": "public"},
+            {"private": "false", "visibility": "public"},
+            {"private": False},
+            {"private": False, "visibility": ["public"]},
+            {"private": None, "visibility": "public"},
+            {"private": True, "visibility": "public"},
+            {"private": False, "visibility": "private"},
+        ]
+        for visibility_fields in cases:
+            with self.subTest(metadata=visibility_fields):
+                requests = []
+                def handler(request):
+                    requests.append(request.url.path)
+                    return httpx.Response(200, json={
+                        "full_name": github_coding.REPOSITORY,
+                        "default_branch": "main",
+                        **visibility_fields,
+                    })
+                with github_coding.GitHubAPI(
+                    "x" * 40, transport=httpx.MockTransport(handler),
+                ) as api:
+                    with self.assertRaises(CodingError):
+                        github_coding.remote_source(api=api, require_public=True)
+                self.assertEqual(
+                    requests, ["/repos/" + github_coding.REPOSITORY],
+                    "Visibility failure must occur before any ref, tree or blob retrieval.",
+                )
+
+    def test_generic_repository_reader_preserves_verified_private_repo_support(self):
+        def handler(_request):
+            return httpx.Response(200, json={
+                "full_name": github_coding.REPOSITORY,
+                "private": True, "visibility": "private",
+                "default_branch": "main",
+            })
+        with github_coding.GitHubAPI(
+            "x" * 40, transport=httpx.MockTransport(handler),
+        ) as api:
+            repository = api.repository()
+            self.assertIs(repository["private"], True)
+            self.assertEqual(repository["visibility"], "private")
+            with self.assertRaises(CodingError):
+                api.public_repository()
+
+    def test_public_source_authorization_binds_exact_repository_revision_and_snapshot(self):
+        files = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'public'\n",
+            "scripts/check.py": "pass\n",
+        }
+        revision = "a" * 40
+        authorization = github_coding.make_public_source_authorization(revision, files)
+        self.assertTrue(github_coding.verify_public_source_authorization(
+            authorization, revision, files,
+        ))
+        with self.assertRaises(CodingError):
+            github_coding.verify_public_source_authorization(
+                authorization, revision, {**files, "chat.py": "changed\n"},
+            )
+        with self.assertRaises(CodingError):
+            github_coding.verify_public_source_authorization(
+                {**authorization, "repository": "attacker/frisbee"}, revision, files,
+            )
+        with self.assertRaises(CodingError):
+            github_coding.verify_public_source_authorization(
+                authorization, "b" * 40, files,
+            )
+
+    def test_dispatch_verification_rechecks_authenticated_visibility_and_pinned_commit(self):
+        files = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'public'\n",
+            "scripts/check.py": "pass\n",
+        }
+        revision = "a" * 40
+        authorization = github_coding.make_public_source_authorization(revision, files)
+
+        class CurrentRepository:
+            def __init__(self, private=False):
+                self.private = private
+                self.repository_calls = 0
+                self.commit_calls = []
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                return None
+            def repository(self):
+                return {
+                    "full_name": github_coding.REPOSITORY,
+                    "private": self.private,
+                    "visibility": "private" if self.private else "public",
+                }
+            def public_repository(self):
+                self.repository_calls += 1
+                repository = self.repository()
+                if repository["private"] is not False or repository["visibility"] != "public":
+                    raise CodingError("repository is not public")
+                return repository
+            def commit(self, sha):
+                self.commit_calls.append(sha)
+                return {"sha": revision}
+
+        current = CurrentRepository()
+        with (
+            patch("github_coding._saved_token", return_value="fresh-token"),
+            patch("github_coding.GitHubAPI", return_value=current),
+        ):
+            self.assertTrue(github_coding.verify_public_source_authorization(
+                authorization, revision, files, verify_host=True,
+            ))
+        self.assertEqual(current.repository_calls, 1)
+        self.assertEqual(current.commit_calls, [revision])
+
+        current_private = CurrentRepository(private=True)
+        with (
+            patch("github_coding._saved_token", return_value="fresh-token"),
+            patch("github_coding.GitHubAPI", return_value=current_private),
+            self.assertRaises(CodingError),
+        ):
+            github_coding.verify_public_source_authorization(
+                authorization, revision, files, verify_host=True,
+            )
+
+        with (
+            patch("github_coding._saved_token", return_value=None),
+            self.assertRaises(CodingError),
+        ):
+            github_coding.verify_public_source_authorization(
+                authorization, revision, files, verify_host=True,
+            )
 
     def publication(self, verification, *, issue=123, branch=None, parent=None):
         base = "a" * 40

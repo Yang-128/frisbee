@@ -153,7 +153,8 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
               store=None, source=None, stage=run_issue,
               validate=authorize, interval_for=model_interval, client=client_for,
               use_github_source=True, include_workplace_memory=False,
-              authorized_checkpoint=None, authorized_checkpoint_version=None):
+              authorized_checkpoint=None, authorized_checkpoint_version=None,
+              source_authorization=None):
     """Each stage starts fresh model context, but restores the same verified source."""
     store = store if store is not None else CheckpointStore()
     selections = selections or [{"provider": PROVIDER, "model": MODEL}]
@@ -171,6 +172,8 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
         from github_coding import github_connected, repository_is_public
         if not use_github_source or not github_connected() or not repository_is_public():
             raise CodingError("Gemini 4 Hydrogen Free Tier requires a connected, verified public GitHub repository snapshot.")
+        if not isinstance(source_authorization, dict):
+            raise CodingError("Gemini 4 Hydrogen Free Tier requires a start-authorized, snapshot-bound public GitHub source.")
         from gemini_hydrogen_free import verify_project
         verified = verify_project(provider_key("gemini"))
         if hydrogen_quota_info()["source"] != "unknown":
@@ -179,13 +182,21 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
         connected_github = use_github_source and github_connected()
         if use_github_source and not connected_github:
             emit("status", {"message": "GitHub is not connected; using the local committed source snapshot."})
-        source = remote_source if connected_github else committed_source
+        if connected_github and hydrogen_selected:
+            source = lambda: remote_source(require_public=True)
+        else:
+            source = remote_source if connected_github else committed_source
     if len(selections) > MAX_STAGES or len({(s["provider"], s["model"]) for s in selections}) != len(selections):
         raise CodingError("Select up to three distinct coding models.")
     if any(s["provider"] not in SUPPORTED for s in selections):
         raise CodingError("Unsupported coding provider.")
     revision, original = source()
+    source_snapshot_for_authorization = original
     if hydrogen_selected:
+        from github_coding import verify_public_source_authorization
+        verify_public_source_authorization(
+            source_authorization, revision, source_snapshot_for_authorization,
+        )
         from gemini_hydrogen_free import assert_safe_snapshot
         original = assert_safe_snapshot(original)
     identifier = checkpoint_id or uuid.uuid4().hex
@@ -292,10 +303,17 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
         def make_client():
             if hydrogen_selected:
                 from gemini_hydrogen_free import GeminiHydrogenFreeAdapter
-                return GeminiHydrogenFreeAdapter(provider_key("gemini"),
+                from github_coding import verify_public_source_authorization
+                return GeminiHydrogenFreeAdapter(
+                    provider_key("gemini"),
                     previous_interaction_id=interaction_id,
                     continuation_token=continuation_token,
-                    initial_verification=verified)
+                    initial_verification=verified,
+                    public_source_verifier=lambda: verify_public_source_authorization(
+                        source_authorization, revision, source_snapshot_for_authorization,
+                        verify_host=True,
+                    ),
+                )
             return client(provider)
 
         result = stage(number, stop, emit, source=lambda: (revision, original),

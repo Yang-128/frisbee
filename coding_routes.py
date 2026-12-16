@@ -313,6 +313,7 @@ def _start_snapshot(body):
     from providers import is_developer_only_model
     hydrogen_selected = any(is_developer_only_model(item.model) for item in body.models)
     source_kind = "github" if body.use_github_source and github_connected() else "local"
+    public_source_authorization = None
     if hydrogen_selected:
         from github_coding import repository_is_public
         from gemini_hydrogen_free import assert_safe_text
@@ -322,10 +323,12 @@ def _start_snapshot(body):
         _screen_hydrogen_value(assert_safe_text, issue.get("title", ""), label="issue title")
         _screen_hydrogen_value(assert_safe_text, issue.get("body", "") or "", label="issue description")
     source_reader = remote_source if source_kind == "github" else committed_source
-    revision, files = source_reader()
+    revision, files = source_reader(require_public=True) if hydrogen_selected else source_reader()
     if hydrogen_selected:
         from gemini_hydrogen_free import assert_safe_snapshot
+        from github_coding import make_public_source_authorization
         files = _screen_hydrogen_value(assert_safe_snapshot, files)
+        public_source_authorization = make_public_source_authorization(revision, files)
     checkpoint = None
     if body.checkpoint_id:
         checkpoint = CheckpointStore().read(body.checkpoint_id)
@@ -339,6 +342,7 @@ def _start_snapshot(body):
     state = {
         "source_kind": source_kind, "source_revision": revision,
         "source_version": snapshot_version(files),
+        "public_source_authorization": public_source_authorization,
         "checkpoint_workspace_version": snapshot_version(checkpoint["files"]) if checkpoint else None,
         "checkpoint_history_version": _fingerprint(checkpoint["history"]) if checkpoint else None,
     }
@@ -467,6 +471,7 @@ def run_worker(
     run_id, number, stop, models, checkpoint_id,
     use_github_source=True, include_workplace_memory=False,
     source_snapshot=None, authorized_checkpoint=None, authorized_checkpoint_version=None,
+    source_authorization=None,
 ):
     def emit(kind, payload):
         with LOCK:
@@ -481,7 +486,8 @@ def run_worker(
                            include_workplace_memory=include_workplace_memory,
                            source=(lambda: source_snapshot) if source_snapshot is not None else None,
                            authorized_checkpoint=authorized_checkpoint,
-                           authorized_checkpoint_version=authorized_checkpoint_version)
+                           authorized_checkpoint_version=authorized_checkpoint_version,
+                           source_authorization=source_authorization)
     except CodingCancelled:
         result = {"status": "cancelled", "message": "Coding run cancelled; no patch applied."}
     except CodingError as exc:
@@ -826,6 +832,7 @@ def authorize_start(request: Request, body: StartApprovalRequest):
                 "source_snapshot": source_snapshot,
                 "checkpoint": checkpoint,
                 "checkpoint_workspace_version": state["checkpoint_workspace_version"],
+                "source_authorization": state.get("public_source_authorization"),
             },
         )
         return {"authorization_id": authorization_id}
@@ -869,7 +876,7 @@ def start(request: Request, body: StartRequest):
             args=(run_id, body.issue, RUNS[run_id]["stop"], models, body.checkpoint_id,
                   body.use_github_source, body.include_workplace_memory,
                   data["source_snapshot"], data.get("checkpoint"),
-                  data.get("checkpoint_workspace_version")),
+                  data.get("checkpoint_workspace_version"), data.get("source_authorization")),
             daemon=True,
         )
         try:

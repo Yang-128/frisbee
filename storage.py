@@ -1499,8 +1499,12 @@ def get_latest_execution(conversation_id, after_seq=0):
 
 
 def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
-                                  rpm_limit=None, input_tpm_limit=None, rpd_limit=None):
-    """Persist a Hydrogen request; enforce dashboard limits and conservative unknown-RPM pacing."""
+                                  estimated_input_tokens=None, rpm_limit=None,
+                                  input_tpm_limit=None, rpd_limit=None):
+    """Atomically reserve estimated input usage and RPM/RPD before dispatch.
+
+    The estimate is local preflight data, not provider-reported usage.
+    """
     if not isinstance(project_id, str) or not project_id.strip():
         raise ValueError("A verified Gemini project ID is required for quota accounting.")
     if model_id != "gemini-4-hydrogen":
@@ -1508,6 +1512,11 @@ def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
     for value in (rpm_limit, input_tpm_limit, rpd_limit):
         if value is not None and (type(value) is not int or value <= 0):
             raise ValueError("Hydrogen quota values must be positive integers or unknown.")
+    if (estimated_input_tokens is not None
+            and (type(estimated_input_tokens) is not int or estimated_input_tokens < 0)):
+        raise ValueError("Hydrogen input estimates must be non-negative integers or unknown.")
+    if input_tpm_limit is not None and estimated_input_tokens is None:
+        raise ValueError("A local input estimate is required when a Hydrogen TPM limit is configured.")
 
     current = datetime.now(timezone.utc)
     minute_start = (current - timedelta(minutes=1)).isoformat()
@@ -1523,6 +1532,7 @@ def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
                 project_id TEXT NOT NULL,
                 model_id TEXT NOT NULL DEFAULT 'gemini-4-hydrogen',
                 input_tokens INTEGER,
+                estimated_input_tokens INTEGER,
                 created_at TEXT NOT NULL,
                 settled_at TEXT
             )
@@ -1532,6 +1542,8 @@ def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
             db.execute("ALTER TABLE hydrogen_free_quota_events ADD COLUMN model_id TEXT NOT NULL DEFAULT 'gemini-4-hydrogen'")
         if "settled_at" not in columns:
             db.execute("ALTER TABLE hydrogen_free_quota_events ADD COLUMN settled_at TEXT")
+        if "estimated_input_tokens" not in columns:
+            db.execute("ALTER TABLE hydrogen_free_quota_events ADD COLUMN estimated_input_tokens INTEGER")
         db.execute(
             "CREATE INDEX IF NOT EXISTS idx_hydrogen_free_quota_project_time "
             "ON hydrogen_free_quota_events(project_id, created_at)"
@@ -1540,8 +1552,10 @@ def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
         row = db.execute("""
             SELECT
                 COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS rpm_requests,
-                COALESCE(SUM(CASE WHEN created_at >= ? THEN COALESCE(input_tokens, 0) ELSE 0 END), 0) AS input_tokens,
-                COALESCE(SUM(CASE WHEN created_at >= ? AND input_tokens IS NULL THEN 1 ELSE 0 END), 0) AS unknown_input_requests,
+                COALESCE(SUM(CASE WHEN created_at >= ? THEN COALESCE(input_tokens, estimated_input_tokens, 0) ELSE 0 END), 0) AS input_tokens,
+                COALESCE(SUM(CASE WHEN created_at >= ? AND input_tokens IS NULL
+                    AND (estimated_input_tokens IS NULL OR settled_at IS NOT NULL)
+                    THEN 1 ELSE 0 END), 0) AS unknown_input_requests,
                 COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS daily_requests
             FROM hydrogen_free_quota_events WHERE project_id = ? AND model_id = ?
         """, (minute_start, minute_start, minute_start, day_start, project_id, model_id)).fetchone()
@@ -1561,14 +1575,15 @@ def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
         if input_tpm_limit is not None:
             if row["unknown_input_requests"]:
                 raise ValueError("Recent Gemini Hydrogen input usage is unknown; TPM availability cannot be verified.")
-            if row["input_tokens"] >= input_tpm_limit:
-                raise ValueError("The configured Gemini Hydrogen input TPM limit is exhausted.")
+            if row["input_tokens"] + estimated_input_tokens > input_tpm_limit:
+                raise ValueError("The configured Gemini Hydrogen input TPM budget would be exceeded by this request.")
         db.execute("""
             INSERT INTO hydrogen_free_quota_events(
-                event_id, project_id, model_id, input_tokens, created_at, settled_at
+                event_id, project_id, model_id, input_tokens,
+                estimated_input_tokens, created_at, settled_at
             )
-            VALUES (?, ?, ?, NULL, ?, NULL)
-        """, (event_id, project_id, model_id, current.isoformat()))
+            VALUES (?, ?, ?, NULL, ?, ?, NULL)
+        """, (event_id, project_id, model_id, estimated_input_tokens, current.isoformat()))
     return event_id
 
 
@@ -1584,5 +1599,18 @@ def settle_hydrogen_free_request(event_id, input_tokens):
                SET input_tokens = ?, settled_at = ?
              WHERE event_id = ? AND settled_at IS NULL
         """, (input_tokens, now(), event_id))
+        if result.rowcount != 1:
+            raise ValueError("Hydrogen quota reservation was missing or already settled.")
+
+
+def release_hydrogen_free_request(event_id):
+    """Remove only a reservation whose provider request was never dispatched."""
+    if not isinstance(event_id, str) or not re.fullmatch(r"[a-f0-9]{32}", event_id):
+        raise ValueError("Invalid Hydrogen quota reservation identifier.")
+    with connect() as db:
+        result = db.execute("""
+            DELETE FROM hydrogen_free_quota_events
+             WHERE event_id = ? AND settled_at IS NULL
+        """, (event_id,))
         if result.rowcount != 1:
             raise ValueError("Hydrogen quota reservation was missing or already settled.")

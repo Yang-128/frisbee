@@ -141,16 +141,20 @@ def safe_tool_result(value):
 
 
 def assert_safe_history(history):
-    """Screen task history while validating and preserving opaque local-only cursors.
+    """Screen task history and retain only structurally usable opaque cursors.
 
-    Provider continuation tokens are resume handles, not model context. They remain
-    in the mode-0600 application checkpoint, are validated separately and are
-    excluded from the generic secret scanner's serialization. All other history
-    content is screened before it can be accepted for a Free Tier resume.
+    Provider continuation tokens are local resume handles, not model context.
+    A malformed or incomplete cursor is discarded so the verified workspace
+    checkpoint can start a fresh interaction; unrelated history remains subject
+    to the usual DLP scan and is never silently discarded.
     """
     if not isinstance(history, list) or len(history) > 12:
         raise HydrogenFreeTierError("The Free Tier task history is invalid or exceeds its checkpoint bound.")
-    screened = []
+    screened, recovered = [], []
+    cursor_fields = (
+        "provider_interaction_id", "provider_interaction_created_at",
+        "provider_continuation_token", "provider_continuation_pending",
+    )
     for item in history:
         if not isinstance(item, dict):
             raise HydrogenFreeTierError("The Free Tier task history contains an invalid record.")
@@ -159,32 +163,51 @@ def assert_safe_history(history):
         created_at = safe_item.pop("provider_interaction_created_at", None)
         continuation = safe_item.pop("provider_continuation_token", None)
         continuation_pending = safe_item.pop("provider_continuation_pending", False)
+        cursor_valid = True
         if interaction_id is not None and (
             not isinstance(interaction_id, str) or not 1 <= len(interaction_id) <= 256
             or any(ord(char) < 32 or ord(char) == 127 for char in interaction_id)
         ):
-            raise HydrogenFreeTierError("The saved provider interaction cursor is invalid.")
+            cursor_valid = False
         if continuation is not None and (
             not isinstance(continuation, str) or not 1 <= len(continuation) <= 8192
             or any(ord(char) < 32 or ord(char) == 127 for char in continuation)
         ):
-            raise HydrogenFreeTierError("The saved provider continuation cursor is invalid.")
+            cursor_valid = False
         if created_at is not None:
             if not isinstance(created_at, str) or not created_at:
-                raise HydrogenFreeTierError("The saved interaction timestamp is invalid.")
-            try:
-                datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-            except ValueError:
-                raise HydrogenFreeTierError("The saved interaction timestamp is invalid.") from None
+                cursor_valid = False
+            else:
+                try:
+                    parsed_created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                    if parsed_created_at.tzinfo is None or parsed_created_at.utcoffset() is None:
+                        cursor_valid = False
+                except ValueError:
+                    cursor_valid = False
         if type(continuation_pending) is not bool:
-            raise HydrogenFreeTierError("The saved continuation state is invalid.")
-        if continuation_pending and (
+            cursor_valid = False
+        if continuation_pending is True and (
             not isinstance(interaction_id, str) or not isinstance(continuation, str)
             or not isinstance(created_at, str)
         ):
-            raise HydrogenFreeTierError("The saved continuation cursor is incomplete.")
-        screened.append(safe_item)
+            cursor_valid = False
+        if cursor_valid:
+            if "provider_interaction_id" in item:
+                safe_item["provider_interaction_id"] = interaction_id
+            if "provider_interaction_created_at" in item:
+                safe_item["provider_interaction_created_at"] = created_at
+            if "provider_continuation_token" in item:
+                safe_item["provider_continuation_token"] = continuation
+            if "provider_continuation_pending" in item:
+                safe_item["provider_continuation_pending"] = continuation_pending
+        # If cursor metadata is incomplete or malformed, omit all cursor
+        # fields as one unit. This deliberately selects checkpoint recovery.
+        safe_for_dlp = {key: value for key, value in safe_item.items()
+                        if key not in cursor_fields}
+        screened.append(safe_for_dlp)
+        recovered.append(safe_item)
     safe_tool_result(screened)
+    history[:] = recovered
     return history
 
 
@@ -314,10 +337,11 @@ class GeminiHydrogenFreeAdapter:
     """Host-controlled Interactions API with declared client-side function tools only."""
     def __init__(self, api_key, *, previous_interaction_id=None, continuation_token=None,
                  client=None, verifier=verify_project, initial_verification=None,
-                 pace=None):
+                 pace=None, public_source_verifier=None):
         self.api_key = api_key
         self._client, self._verifier = client, verifier
         self._pace = pace or time.sleep
+        self._public_source_verifier = public_source_verifier
         if initial_verification is None:
             initial_verification = self._verifier(api_key)
         initial_project_id = _get(initial_verification, "project_id")
@@ -359,6 +383,39 @@ class GeminiHydrogenFreeAdapter:
                 "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
             })
         return result
+
+    @staticmethod
+    def _estimate_input_tokens(messages, declarations, request_kwargs):
+        """Conservative local preflight estimate; never represented as Google-reported usage."""
+        try:
+            serialized = json.dumps(
+                {"messages": messages, "tools": declarations, "request": request_kwargs},
+                ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            ).encode("utf-8")
+        except (TypeError, ValueError, UnicodeError):
+            raise HydrogenFreeTierError(
+                "The Hydrogen request could not be safely estimated for input-TPM reservation."
+            ) from None
+        # Count each UTF-8 byte as at least one local token and add protocol
+        # headroom per message, tool and request field. This intentionally
+        # errs high; it is not a provider token count or billing record.
+        return len(serialized) + 128 * (len(messages) + len(declarations) + len(request_kwargs) + 1) + 64
+
+    def _verify_public_source(self):
+        if not callable(self._public_source_verifier):
+            raise HydrogenFreeTierError(
+                "The current public GitHub source cannot be reverified; Hydrogen inference is blocked."
+            )
+        try:
+            verified = self._public_source_verifier()
+        except Exception:
+            raise HydrogenFreeTierError(
+                "The current authenticated GitHub public-source verification failed; inference is blocked."
+            ) from None
+        if verified is not True:
+            raise HydrogenFreeTierError(
+                "The current authenticated GitHub public-source verification failed; inference is blocked."
+            )
 
     def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):
         """Create one streamed Interactions turn using host-declared client-side tools."""
@@ -484,7 +541,10 @@ class GeminiHydrogenFreeAdapter:
             return number
 
         try:
-            from storage import reserve_hydrogen_free_request, settle_hydrogen_free_request
+            from storage import (
+                reserve_hydrogen_free_request, settle_hydrogen_free_request,
+                release_hydrogen_free_request,
+            )
         except Exception:
             raise HydrogenFreeTierError("The Free Tier quota ledger is unavailable; inference is blocked.") from None
 
@@ -504,6 +564,7 @@ class GeminiHydrogenFreeAdapter:
         # each continuation hop explicitly.
         while interaction is None:
             quota_event = None
+            dispatch_started = False
             hop_input = hop_output = 0
             hop_usage_known = True
             hop_usage_seen = False
@@ -513,17 +574,24 @@ class GeminiHydrogenFreeAdapter:
                     # Continuation HTTP hops count as separate requests. Pace
                     # each hop even when the dashboard RPM value is unknown.
                     self._pace(hop_interval)
-                    latest_verification = self._verifier(self.api_key)
-                    latest_project_id = _get(latest_verification, "project_id")
-                    if latest_project_id != self._verified_project_id:
-                        raise HydrogenFreeTierError(
-                            "The verified Free Tier project identity changed between continuation hops."
-                        )
+                latest_verification = self._verifier(self.api_key)
+                latest_project_id = _get(latest_verification, "project_id")
+                if latest_project_id != self._verified_project_id:
+                    raise HydrogenFreeTierError(
+                        "The verified Free Tier project identity changed before inference dispatch."
+                    )
                 first_hop = False
+                hop_kwargs = dict(kwargs)
+                hop_kwargs["automatic_continuation"] = False
+                estimated_input_tokens = self._estimate_input_tokens(
+                    messages, declarations, hop_kwargs,
+                )
                 try:
                     quota_event = reserve_hydrogen_free_request(
-                        project_id, model_id=MODEL_ID, rpm_limit=rpm_limit,
-                        input_tpm_limit=input_tpm_limit, rpd_limit=rpd_limit,
+                        project_id, model_id=MODEL_ID,
+                        estimated_input_tokens=estimated_input_tokens,
+                        rpm_limit=rpm_limit, input_tpm_limit=input_tpm_limit,
+                        rpd_limit=rpd_limit,
                     )
                 except Exception:
                     error = HydrogenFreeTierError(
@@ -532,9 +600,10 @@ class GeminiHydrogenFreeAdapter:
                     error.status_code = 429
                     raise error from None
 
-                hop_kwargs = dict(kwargs)
-                hop_kwargs["automatic_continuation"] = False
-                stream = self._sdk().interactions.create(**hop_kwargs)
+                sdk = self._sdk()
+                self._verify_public_source()
+                dispatch_started = True
+                stream = sdk.interactions.create(**hop_kwargs)
                 if hasattr(stream, "steps"):
                     candidate = stream
                     usage = _get(candidate, "usage")
@@ -643,28 +712,24 @@ class GeminiHydrogenFreeAdapter:
             except HydrogenFreeTierError:
                 if quota_event:
                     try:
-                        settle_hydrogen_free_request(quota_event, None)
+                        if dispatch_started:
+                            settle_hydrogen_free_request(quota_event, None)
+                        else:
+                            release_hydrogen_free_request(quota_event)
                     except Exception:
                         pass
                 raise
             except Exception as exc:
                 if quota_event:
                     try:
-                        settle_hydrogen_free_request(quota_event, None)
+                        if dispatch_started:
+                            settle_hydrogen_free_request(quota_event, None)
+                        else:
+                            release_hydrogen_free_request(quota_event)
                     except Exception:
                         pass
-                if type(exc).__name__ == "ContinuationInterruptedError":
-                    cursor = _get(exc, "interaction_id")
-                    token = _get(exc, "continuation_token")
-                    if isinstance(cursor, str) and cursor and isinstance(token, str) and token:
-                        self.interaction_id = cursor
-                        self.continuation_token = token
-                        self.interaction_created_at = datetime.now(timezone.utc).isoformat()
-                        self._continuation_pending = True
 
                 status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-                if type(exc).__name__ == "ContinuationInterruptedError" and status is None:
-                    status = 503
                 if status is None:
                     status = _get(getattr(exc, "response", None), "status_code")
                 try:
@@ -684,9 +749,17 @@ class GeminiHydrogenFreeAdapter:
                 try:
                     settle_hydrogen_free_request(quota_event, hop_usage)
                 except Exception:
-                    raise HydrogenFreeTierError(
-                        "Provider response was received but quota settlement failed; further requests are blocked."
-                    ) from None
+                    # Best-effort persist unknown usage so future TPM-limited
+                    # reservations fail closed rather than trust an estimate.
+                    try:
+                        settle_hydrogen_free_request(quota_event, None)
+                    except Exception:
+                        pass
+                    error = HydrogenFreeTierError(
+                        "Provider response was received but quota settlement could not be verified; further requests are blocked."
+                    )
+                    error.status_code = 503
+                    raise error from None
             if hop_usage_seen:
                 input_total += hop_input
                 output_total += hop_output

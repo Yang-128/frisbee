@@ -4,6 +4,7 @@ import sqlite3
 import threading
 import tempfile
 import unittest
+import httpx
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -105,13 +106,15 @@ def text_delta(value):
     )
 
 
-def adapter_for(client, *, previous_interaction_id=None, continuation_token=None):
+def adapter_for(client, *, previous_interaction_id=None, continuation_token=None,
+                public_source_verifier=None):
     return GeminiHydrogenFreeAdapter(
         "fixture-key", client=client,
         verifier=lambda _key: VERIFIED,
         previous_interaction_id=previous_interaction_id,
         continuation_token=continuation_token,
         pace=lambda _seconds: None,
+        public_source_verifier=public_source_verifier or (lambda: True),
     )
 
 
@@ -200,12 +203,14 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
     def test_unknown_provider_usage_blocks_known_tpm_budget_and_settles_once(self):
         with patch("storage.connect", self.connect):
             event = storage.reserve_hydrogen_free_request(
-                PROJECT_ID, rpm_limit=100, input_tpm_limit=100,
+                PROJECT_ID, estimated_input_tokens=20,
+                rpm_limit=100, input_tpm_limit=100,
             )
             storage.settle_hydrogen_free_request(event, None)
             with self.assertRaisesRegex(ValueError, "unknown"):
                 storage.reserve_hydrogen_free_request(
-                    PROJECT_ID, rpm_limit=100, input_tpm_limit=100,
+                    PROJECT_ID, estimated_input_tokens=20,
+                    rpm_limit=100, input_tpm_limit=100,
                 )
             with self.assertRaisesRegex(ValueError, "already settled"):
                 storage.settle_hydrogen_free_request(event, None)
@@ -213,16 +218,19 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
     def test_provider_reported_input_usage_is_counted_against_tpm(self):
         with patch("storage.connect", self.connect):
             event = storage.reserve_hydrogen_free_request(
-                PROJECT_ID, rpm_limit=100, input_tpm_limit=100,
+                PROJECT_ID, estimated_input_tokens=80,
+                rpm_limit=100, input_tpm_limit=100,
             )
             storage.settle_hydrogen_free_request(event, 60)
             next_event = storage.reserve_hydrogen_free_request(
-                PROJECT_ID, rpm_limit=100, input_tpm_limit=100,
+                PROJECT_ID, estimated_input_tokens=40,
+                rpm_limit=100, input_tpm_limit=100,
             )
             storage.settle_hydrogen_free_request(next_event, 40)
             with self.assertRaisesRegex(ValueError, "TPM"):
                 storage.reserve_hydrogen_free_request(
-                    PROJECT_ID, rpm_limit=100, input_tpm_limit=100,
+                    PROJECT_ID, estimated_input_tokens=1,
+                    rpm_limit=100, input_tpm_limit=100,
                 )
 
 
@@ -401,7 +409,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         with self.assertRaises(HydrogenFreeTierError):
             assert_safe_history(history)
 
-    def test_checkpoint_history_rejects_incomplete_or_malformed_cursor(self):
+    def test_incomplete_or_malformed_cursor_is_discarded_for_checkpoint_recovery(self):
         invalid = [
             {"provider_interaction_id": "interaction-1",
              "provider_continuation_pending": True},
@@ -415,8 +423,10 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
              "provider_continuation_pending": 1},
         ]
         for item in invalid:
-            with self.subTest(item=item), self.assertRaises(HydrogenFreeTierError):
-                assert_safe_history([item])
+            with self.subTest(item=item):
+                history = [{"summary": "Checkpointed workspace state.", **item}]
+                self.assertIs(assert_safe_history(history), history)
+                self.assertEqual(history, [{"summary": "Checkpointed workspace state."}])
 
     def test_tool_output_is_screened_before_it_can_become_follow_up_context(self):
         self.assertEqual(safe_tool_result({"exit_code": 0, "stdout": "2 passed"}).find("2 passed") >= 0, True)
@@ -440,6 +450,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         adapter = GeminiHydrogenFreeAdapter(
             "fixture-key", client=sdk, verifier=verifier,
             initial_verification=VERIFIED, pace=lambda _seconds: None,
+            public_source_verifier=lambda: True,
         )
         verifier.assert_not_called()
         with (
@@ -450,8 +461,32 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 {"role": "system", "content": "System"},
                 {"role": "user", "content": "Run the public fixture task."},
             ], TOOLS)
-        verifier.assert_called_once_with("fixture-key")
+        self.assertEqual(verifier.call_count, 2)
         sdk.interactions.create.assert_called_once()
+
+    def test_input_estimate_is_reserved_before_dispatch_and_failure_blocks_provider(self):
+        interaction = completed_interaction("interaction-estimate", output_text="must not dispatch")
+        sdk = SimpleNamespace(interactions=SimpleNamespace(
+            create=Mock(return_value=[stream_event(interaction)])
+        ))
+        adapter = adapter_for(sdk)
+        with (
+            patch("storage.reserve_hydrogen_free_request",
+                  side_effect=ValueError("input TPM budget would be exceeded")) as reserve,
+            patch("storage.settle_hydrogen_free_request") as settle,
+            patch("storage.release_hydrogen_free_request") as release,
+        ):
+            with self.assertRaises(HydrogenFreeTierError):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System context"},
+                    {"role": "user", "content": "A request that must be reserved first."},
+                ], TOOLS)
+        estimate = reserve.call_args.kwargs.get("estimated_input_tokens")
+        self.assertIsInstance(estimate, int)
+        self.assertGreater(estimate, 0)
+        sdk.interactions.create.assert_not_called()
+        settle.assert_not_called()
+        release.assert_not_called()
 
     def test_streaming_uses_hydrogen_function_tools_and_provider_usage(self):
         call = {
@@ -548,10 +583,11 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             [text_delta("first "), stream_event(hop1)],
             [text_delta("second"), stream_event(hop2)],
         ])))
-        verifier = Mock(side_effect=[VERIFIED, VERIFIED])
+        verifier = Mock(side_effect=[VERIFIED, VERIFIED, VERIFIED])
         adapter = GeminiHydrogenFreeAdapter(
             "fixture-key", client=sdk, verifier=verifier,
             initial_verification=VERIFIED, pace=lambda _seconds: None,
+            public_source_verifier=lambda: True,
         )
         with (
             patch("storage.reserve_hydrogen_free_request",
@@ -581,7 +617,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             [call.args for call in settle.call_args_list],
             [("quota-event-hop-1", 15), ("quota-event-hop-2", 25)],
         )
-        self.assertEqual(verifier.call_count, 2)
+        self.assertEqual(verifier.call_count, 3)
 
     def test_decode_continuation_paces_each_hop_for_unknown_and_configured_rpm(self):
         for rpm, expected_interval in (("", 60.0), ("20", 3.0)):
@@ -599,11 +635,12 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                     [text_delta("first "), stream_event(hop1)],
                     [text_delta("second"), stream_event(hop2)],
                 ])))
-                verifier = Mock(side_effect=[VERIFIED, VERIFIED])
+                verifier = Mock(side_effect=[VERIFIED, VERIFIED, VERIFIED])
                 pace = Mock()
                 adapter = GeminiHydrogenFreeAdapter(
                     "fixture-key", client=sdk, verifier=verifier,
                     initial_verification=VERIFIED, pace=pace,
+                    public_source_verifier=lambda: True,
                 )
                 with (
                     patch.dict(os.environ, {"GEMINI_HYDROGEN_FREE_RPM": rpm}),
@@ -647,20 +684,26 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         self.assertEqual(adapter.continuation_token, "decode-cursor-hop-1")
         self.assertTrue(adapter._continuation_pending)
 
-    def test_interrupted_continuation_is_saved_and_resumed_without_replaying_input(self):
-        class ContinuationInterruptedError(Exception):
-            interaction_id = "interaction-partial"
-            continuation_token = "cursor-token"
+    def test_stream_interruption_after_valid_continuation_preserves_cursor_for_resume(self):
+        hop = completed_interaction(
+            "interaction-partial", status="requires_continuation",
+            input_tokens=18, output_tokens=9, continuation_token="cursor-token",
+        )
+
+        def interrupted_stream():
+            yield text_delta("partial output from the next HTTP hop")
+            raise httpx.ReadTimeout("stream interrupted after the prior completed hop")
 
         final = completed_interaction("interaction-final", output_text="Recovered.")
         sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
-            ContinuationInterruptedError("stream interrupted"),
+            [text_delta("first hop"), stream_event(hop)],
+            interrupted_stream(),
             [stream_event(final)],
         ])))
         adapter = adapter_for(sdk)
         with (
-            patch("storage.reserve_hydrogen_free_request", return_value="quota-event"),
-            patch("storage.settle_hydrogen_free_request"),
+            patch("storage.reserve_hydrogen_free_request", return_value="quota-event") as reserve,
+            patch("storage.settle_hydrogen_free_request") as settle,
         ):
             with self.assertRaises(HydrogenFreeTierError) as caught:
                 adapter.create(MODEL_ID, [
@@ -672,20 +715,175 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             self.assertEqual(adapter.continuation_token, "cursor-token")
             self.assertIsNotNone(adapter.interaction_created_at)
             self.assertTrue(adapter._continuation_pending)
+            self.assertEqual(sdk.interactions.create.call_count, 2)
+            self.assertTrue(all(call.kwargs["automatic_continuation"] is False
+                                for call in sdk.interactions.create.call_args_list))
+            self.assertEqual(reserve.call_count, 2)
+            self.assertEqual(settle.call_count, 2)
             resumed = GeminiHydrogenFreeAdapter(
                 "fixture-key", previous_interaction_id=adapter.interaction_id,
                 continuation_token=adapter.continuation_token,
                 client=sdk, verifier=lambda _key: VERIFIED,
+                public_source_verifier=lambda: True,
             )
             result = resumed.create(MODEL_ID, [
                 {"role": "system", "content": "System"},
-                {"role": "user", "content": "Checkpoint context."},
+                {"role": "user", "content": "Verified workspace checkpoint context."},
             ], TOOLS)
         kwargs = sdk.interactions.create.call_args.kwargs
         self.assertEqual(kwargs["previous_interaction_id"], "interaction-partial")
         self.assertEqual(kwargs["continuation_token"], "cursor-token")
         self.assertNotIn("input", kwargs)
         self.assertEqual(result.choices[0].message.content, "Recovered.")
+
+    def test_visibility_revoked_after_start_authorization_blocks_first_inference(self):
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[])))
+        checker = Mock(side_effect=HydrogenFreeTierError("repository is no longer public"))
+        adapter = adapter_for(sdk, public_source_verifier=checker)
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="reservation") as reserve,
+            patch("storage.release_hydrogen_free_request") as release,
+            patch("storage.settle_hydrogen_free_request") as settle,
+        ):
+            with self.assertRaises(HydrogenFreeTierError):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Approved public snapshot task."},
+                ], TOOLS)
+        sdk.interactions.create.assert_not_called()
+        reserve.assert_called_once()
+        release.assert_called_once_with("reservation")
+        settle.assert_not_called()
+
+    def test_visibility_is_rechecked_before_every_continuation_http_hop(self):
+        first = completed_interaction(
+            "interaction-first", status="requires_continuation",
+            input_tokens=15, output_tokens=7, continuation_token="cursor-first",
+        )
+        checker = Mock(side_effect=[True, False])
+        sdk = SimpleNamespace(interactions=SimpleNamespace(
+            create=Mock(return_value=[stream_event(first)])
+        ))
+        adapter = adapter_for(sdk, public_source_verifier=checker)
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="reservation"),
+            patch("storage.settle_hydrogen_free_request"),
+            patch("storage.release_hydrogen_free_request") as release,
+        ):
+            with self.assertRaises(HydrogenFreeTierError):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Continuation task."},
+                ], TOOLS)
+        self.assertEqual(checker.call_count, 2)
+        self.assertEqual(sdk.interactions.create.call_count, 1)
+        self.assertEqual(adapter.interaction_id, "interaction-first")
+        self.assertEqual(adapter.continuation_token, "cursor-first")
+        self.assertTrue(adapter._continuation_pending)
+        release.assert_called_once_with("reservation")
+
+    def test_input_tpm_reservation_blocks_95_plus_20_and_allows_80_plus_20(self):
+        with patch("storage.connect", self.connect):
+            used = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=95,
+                rpm_limit=100, input_tpm_limit=100,
+            )
+            storage.settle_hydrogen_free_request(used, 95)
+            with self.assertRaisesRegex(ValueError, "budget would be exceeded"):
+                storage.reserve_hydrogen_free_request(
+                    PROJECT_ID, estimated_input_tokens=20,
+                    rpm_limit=100, input_tpm_limit=100,
+                )
+
+            exact = storage.reserve_hydrogen_free_request(
+                "boundary-project", estimated_input_tokens=80,
+                rpm_limit=100, input_tpm_limit=100,
+            )
+            storage.settle_hydrogen_free_request(exact, 80)
+            boundary = storage.reserve_hydrogen_free_request(
+                "boundary-project", estimated_input_tokens=20,
+                rpm_limit=100, input_tpm_limit=100,
+            )
+            storage.settle_hydrogen_free_request(boundary, 20)
+
+    def test_concurrent_input_tpm_reservations_cannot_oversubscribe_budget(self):
+        with patch("storage.connect", self.connect):
+            existing = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=80,
+                rpm_limit=100, input_tpm_limit=100,
+            )
+            storage.settle_hydrogen_free_request(existing, 80)
+            barrier = threading.Barrier(2)
+
+            def reserve():
+                barrier.wait()
+                try:
+                    event = storage.reserve_hydrogen_free_request(
+                        PROJECT_ID, estimated_input_tokens=15,
+                        rpm_limit=100, input_tpm_limit=100,
+                    )
+                    return ("reserved", event)
+                except ValueError as error:
+                    return ("blocked", str(error))
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(executor.map(lambda _index: reserve(), range(2)))
+        self.assertEqual(sum(item[0] == "reserved" for item in results), 1)
+        self.assertEqual(sum(item[0] == "blocked" for item in results), 1)
+
+    def test_provider_usage_reconciles_below_and_above_estimates(self):
+        with patch("storage.connect", self.connect):
+            lower = storage.reserve_hydrogen_free_request(
+                "lower-project", estimated_input_tokens=20,
+                rpm_limit=100, input_tpm_limit=100,
+            )
+            storage.settle_hydrogen_free_request(lower, 10)
+            allowed = storage.reserve_hydrogen_free_request(
+                "lower-project", estimated_input_tokens=90,
+                rpm_limit=100, input_tpm_limit=100,
+            )
+            storage.settle_hydrogen_free_request(allowed, 90)
+
+            higher = storage.reserve_hydrogen_free_request(
+                "higher-project", estimated_input_tokens=20,
+                rpm_limit=100, input_tpm_limit=100,
+            )
+            storage.settle_hydrogen_free_request(higher, 25)
+            with self.assertRaisesRegex(ValueError, "budget would be exceeded"):
+                storage.reserve_hydrogen_free_request(
+                    "higher-project", estimated_input_tokens=76,
+                    rpm_limit=100, input_tpm_limit=100,
+                )
+
+    def test_failed_settlement_transaction_keeps_estimate_reserved(self):
+        with patch("storage.connect", self.connect):
+            event = storage.reserve_hydrogen_free_request(
+                "failure-project", estimated_input_tokens=80,
+                rpm_limit=100, input_tpm_limit=100,
+            )
+            real_connect = self.connect
+
+            class FailingConnection:
+                def __init__(self):
+                    self.db = real_connect()
+                def __enter__(self):
+                    self.db.__enter__()
+                    return self
+                def __exit__(self, *args):
+                    return self.db.__exit__(*args)
+                def execute(self, sql, params=()):
+                    if sql.lstrip().startswith("UPDATE hydrogen_free_quota_events"):
+                        raise sqlite3.OperationalError("simulated settlement failure")
+                    return self.db.execute(sql, params)
+
+            with patch("storage.connect", FailingConnection):
+                with self.assertRaises(sqlite3.OperationalError):
+                    storage.settle_hydrogen_free_request(event, 10)
+            with self.assertRaisesRegex(ValueError, "budget would be exceeded"):
+                storage.reserve_hydrogen_free_request(
+                    "failure-project", estimated_input_tokens=21,
+                    rpm_limit=100, input_tpm_limit=100,
+                )
 
     def test_stream_error_429_is_not_retried_or_reclassified(self):
         error_event = SimpleNamespace(

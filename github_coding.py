@@ -85,16 +85,33 @@ class GitHubAPI:
 
     def repository(self):
         value = self.request("GET", f"/repos/{REPOSITORY}", limit=500_000)
-        if value.get("full_name", "").casefold() != REPOSITORY.casefold():
+        if not isinstance(value, dict):
+            raise CodingError("GitHub returned malformed repository metadata.")
+        full_name = value.get("full_name")
+        if not isinstance(full_name, str) or full_name.casefold() != REPOSITORY.casefold():
             raise CodingError("GitHub returned an unexpected repository.")
+        private = value.get("private")
+        visibility = value.get("visibility")
+        expected_visibility = "private" if private is True else "public"
+        if (type(private) is not bool or not isinstance(visibility, str)
+                or visibility not in {"public", "private"}
+                or visibility != expected_visibility):
+            raise CodingError("GitHub returned missing, malformed or inconsistent repository visibility metadata.")
         branch = value.get("default_branch")
         if not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", branch):
             raise CodingError("GitHub returned an invalid default branch.")
         return {
-            "full_name": value["full_name"], "private": bool(value.get("private")),
+            "full_name": full_name, "private": private, "visibility": visibility,
             "default_branch": branch, "html_url": value.get("html_url", ""),
             "permissions": value.get("permissions") if isinstance(value.get("permissions"), dict) else {},
         }
+
+    def public_repository(self):
+        """Return authenticated repository metadata only if visibility is explicitly public."""
+        repo = self.repository()
+        if repo["private"] is not False or repo["visibility"] != "public":
+            raise CodingError("The authenticated GitHub repository is not verifiably public.")
+        return repo
 
     def ref(self, branch):
         if not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", branch):
@@ -258,19 +275,71 @@ def fetch_issue(number):
 
 
 def repository_is_public():
-    """Verify public visibility through the fixed GitHub API host."""
-    import httpx
-    response = httpx.get(
-        "https://api.github.com/repos/" + REPOSITORY,
-        headers={"Accept": "application/vnd.github+json"},
-        timeout=15, follow_redirects=False, trust_env=False,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    return isinstance(payload, dict) and payload.get("full_name") == REPOSITORY and payload.get("private") is False
+    """Best-effort anonymous preflight only; it never authorizes a Hydrogen dispatch."""
+    try:
+        response = httpx.get(
+            "https://api.github.com/repos/" + REPOSITORY,
+            headers={"Accept": "application/vnd.github+json"},
+            timeout=15, follow_redirects=False, trust_env=False,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        return (
+            isinstance(payload, dict)
+            and payload.get("full_name") == REPOSITORY
+            and type(payload.get("private")) is bool
+            and payload.get("private") is False
+            and payload.get("visibility") == "public"
+        )
+    except Exception:
+        return False
 
 
-def remote_source(revision=None, *, api=None):
+def _public_snapshot_digest(files):
+    snapshot = verified_snapshot(files)
+    canonical = json.dumps(
+        [[path, snapshot[path]] for path in sorted(snapshot)],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def make_public_source_authorization(revision, files):
+    if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40,64}", revision):
+        raise CodingError("The public GitHub source revision is invalid.")
+    return {
+        "repository": REPOSITORY,
+        "revision": revision,
+        "snapshot_sha256": _public_snapshot_digest(files),
+    }
+
+
+def verify_public_source_authorization(authorization, revision, files, *, verify_host=False):
+    """Validate the approved snapshot and optionally re-read authenticated host state."""
+    if (not isinstance(authorization, dict)
+            or set(authorization) != {"repository", "revision", "snapshot_sha256"}
+            or authorization.get("repository") != REPOSITORY
+            or authorization.get("revision") != revision
+            or not isinstance(authorization.get("snapshot_sha256"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", authorization["snapshot_sha256"])):
+        raise CodingError("The approved public GitHub source authorization is missing or malformed.")
+    if _public_snapshot_digest(files) != authorization["snapshot_sha256"]:
+        raise CodingError("The approved public GitHub source snapshot changed after authorization.")
+    if verify_host:
+        token = _saved_token()
+        if not token:
+            raise CodingError("GitHub authentication is unavailable; current public visibility cannot be verified.")
+        with GitHubAPI(token) as api:
+            repository = api.public_repository()
+            if repository.get("full_name", "").casefold() != REPOSITORY.casefold():
+                raise CodingError("The authenticated GitHub repository is no longer verifiably public.")
+            pinned_commit = api.commit(revision)
+            if pinned_commit.get("sha") != revision:
+                raise CodingError("GitHub did not confirm the exact authorized source commit.")
+    return True
+
+
+def remote_source(revision=None, *, api=None, require_public=False):
     """Read allowlisted UTF-8 blobs at one exact remote commit SHA."""
     token = _saved_token()
     if not token and api is None:
@@ -278,10 +347,12 @@ def remote_source(revision=None, *, api=None):
     owner_api = api or GitHubAPI(token)
     close_api = api is None
     try:
-        repo = owner_api.repository()
+        repo = owner_api.public_repository() if require_public else owner_api.repository()
         if revision is None:
             revision = owner_api.ref(repo["default_branch"])
         commit = owner_api.commit(revision)
+        if commit.get("sha") != revision:
+            raise CodingError("GitHub did not confirm the exact source commit.")
         files, total = {}, 0
         for entry in owner_api.tree(commit["tree"]["sha"]):
             path = entry.get("path")

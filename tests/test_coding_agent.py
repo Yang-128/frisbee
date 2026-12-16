@@ -14,6 +14,7 @@ class FakeWorkspace:
     def __init__(self, files, stop):
         self.files = dict(files)
         self.commands = []
+        self.actions = []
 
     def __enter__(self):
         return self
@@ -22,6 +23,7 @@ class FakeWorkspace:
         pass
 
     def action(self, operation, **args):
+        self.actions.append((operation, dict(args)))
         if operation == "read_file":
             return self.files[args["path"]]
         if operation == "replace":
@@ -282,6 +284,8 @@ class CodingTests(unittest.TestCase):
         self.assertEqual(result["usage"]["requests"], 2)
         self.assertEqual(result["usage"]["rate_retries"], 1)
         self.assertIn("+return True", result["patch"])
+        self.assertEqual([operation for operation, _args in workspace.actions].count("replace"), 1)
+        self.assertEqual(client.chat.completions.create.call_count, 3)
         self.assertTrue(any(c.args[1] == 65 for c in pause.call_args_list))
         self.assertEqual(before["chat.py"], "return False\n")
 
