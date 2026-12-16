@@ -374,7 +374,7 @@ class GeminiHydrogenFreeAdapter:
         declarations = self._tools(tools)
         allowed = {x["name"] for x in declarations}
         kwargs = {"model": MODEL_ID, "tools": declarations, "store": True,
-                  "stream": True, "automatic_continuation": True,
+                  "stream": True, "automatic_continuation": False,
                   "generation_config": {"max_output_tokens": max_tokens,
                                         "temperature": temperature}}
         new_messages = []
@@ -404,7 +404,6 @@ class GeminiHydrogenFreeAdapter:
         elif self._continuation_pending:
             kwargs["previous_interaction_id"] = self.interaction_id
             kwargs["continuation_token"] = self.continuation_token
-            self._continuation_pending = False
         else:
             if self._system_instruction:
                 kwargs["system_instruction"] = self._system_instruction
@@ -461,152 +460,232 @@ class GeminiHydrogenFreeAdapter:
             kwargs["previous_interaction_id"] = self.interaction_id
             kwargs["input"] = inputs
 
-        quota_event = None
         project_id = _get(verification, "project_id")
         if (not isinstance(project_id, str) or not project_id
                 or project_id != self._verified_project_id):
             raise HydrogenFreeTierError("The verified Free Tier project identity changed before dispatch.")
-        if project_id:
-            def limit(name):
-                raw = os.getenv(name, "").strip()
-                if not raw:
-                    return None
-                if not re.fullmatch(r"[0-9]+", raw):
-                    raise HydrogenFreeTierError(
-                        "A configured Free Tier quota limit is malformed; inference is blocked."
-                    )
-                number = int(raw)
-                if number <= 0:
-                    raise HydrogenFreeTierError(
-                        "A configured Free Tier quota limit must be positive; inference is blocked."
-                    )
-                return number
-            try:
-                from storage import reserve_hydrogen_free_request
-                quota_event = reserve_hydrogen_free_request(
-                    project_id, model_id=MODEL_ID,
-                    rpm_limit=limit("GEMINI_HYDROGEN_FREE_RPM"),
-                    input_tpm_limit=limit("GEMINI_HYDROGEN_FREE_INPUT_TPM"),
-                    rpd_limit=limit("GEMINI_HYDROGEN_FREE_RPD"),
+
+        def limit(name):
+            raw = os.getenv(name, "").strip()
+            if not raw:
+                return None
+            if not re.fullmatch(r"[0-9]+", raw):
+                raise HydrogenFreeTierError(
+                    "A configured Free Tier quota limit is malformed; inference is blocked."
                 )
-            except Exception:
-                error = HydrogenFreeTierError("The configured Free Tier quota is exhausted or cannot be verified.")
-                error.status_code = 429
-                raise error from None
+            number = int(raw)
+            if number <= 0:
+                raise HydrogenFreeTierError(
+                    "A configured Free Tier quota limit must be positive; inference is blocked."
+                )
+            return number
 
         try:
-            stream = self._sdk().interactions.create(**kwargs)
-            # The synchronous GenAI client returns a stream of typed Interactions
-            # events. Only a terminal completed event may authorize tool execution.
-            interaction = None
-            streamed_text = []
-            step_types = {}
-            input_total = output_total = 0
-            usage_known = True
-            usage_seen = False
-            if hasattr(stream, "steps"):
-                interaction = stream
-                usage = _get(interaction, "usage")
-                input_value = _get(usage, "total_input_tokens") if usage is not None else None
-                output_value = _get(usage, "total_output_tokens") if usage is not None else None
-                if type(input_value) is int and input_value >= 0 and type(output_value) is int and output_value >= 0:
-                    input_total, output_total, usage_seen = input_value, output_value, True
-                else:
-                    usage_known = False
-            else:
-                for event in stream:
-                    event_type = _get(event, "event_type")
-                    if event_type == "step.start":
-                        step = _plain(_get(event, "step"))
-                        if isinstance(step, dict):
-                            step_types[step.get("id")] = step.get("type")
-                    elif event_type == "step.delta":
-                        step_id = _get(event, "step_id")
-                        delta = _get(event, "delta")
-                        if _get(delta, "type") == "text":
-                            value = _get(delta, "text")
-                            if isinstance(value, str):
-                                streamed_text.append(value)
-                    elif event_type == "error":
-                        raw_error = _get(event, "error")
-                        status = _get(raw_error, "code") or _get(raw_error, "status_code")
-                        try:
-                            status = int(status)
-                        except (TypeError, ValueError):
-                            status = None
-                        error = HydrogenFreeTierError("Google returned an Interactions stream error; no automatic retry or paid fallback was attempted.")
-                        error.status_code = status
+            from storage import reserve_hydrogen_free_request, settle_hydrogen_free_request
+        except Exception:
+            raise HydrogenFreeTierError("The Free Tier quota ledger is unavailable; inference is blocked.") from None
+
+        rpm_limit = limit("GEMINI_HYDROGEN_FREE_RPM")
+        input_tpm_limit = limit("GEMINI_HYDROGEN_FREE_INPUT_TPM")
+        rpd_limit = limit("GEMINI_HYDROGEN_FREE_RPD")
+        streamed_text = []
+        input_total = output_total = 0
+        usage_known = True
+        usage_seen = False
+        interaction = None
+        first_hop = True
+
+        # The GenAI SDK's automatic continuation can issue multiple HTTP
+        # requests inside one stream. Disable it and reserve/settle quota for
+        # each continuation hop explicitly.
+        while interaction is None:
+            quota_event = None
+            hop_input = hop_output = 0
+            hop_usage_known = True
+            hop_usage_seen = False
+            continuation = None
+            try:
+                if not first_hop:
+                    latest_verification = self._verifier(self.api_key)
+                    latest_project_id = _get(latest_verification, "project_id")
+                    if latest_project_id != self._verified_project_id:
+                        raise HydrogenFreeTierError(
+                            "The verified Free Tier project identity changed between continuation hops."
+                        )
+                first_hop = False
+                try:
+                    quota_event = reserve_hydrogen_free_request(
+                        project_id, model_id=MODEL_ID, rpm_limit=rpm_limit,
+                        input_tpm_limit=input_tpm_limit, rpd_limit=rpd_limit,
+                    )
+                except Exception:
+                    error = HydrogenFreeTierError(
+                        "The configured Free Tier quota is exhausted or cannot be verified."
+                    )
+                    error.status_code = 429
+                    raise error from None
+
+                hop_kwargs = dict(kwargs)
+                hop_kwargs["automatic_continuation"] = False
+                stream = self._sdk().interactions.create(**hop_kwargs)
+                if hasattr(stream, "steps"):
+                    candidate = stream
+                    usage = _get(candidate, "usage")
+                    input_value = _get(usage, "total_input_tokens") if usage is not None else None
+                    output_value = _get(usage, "total_output_tokens") if usage is not None else None
+                    if (type(input_value) is int and input_value >= 0
+                            and type(output_value) is int and output_value >= 0):
+                        hop_input, hop_output, hop_usage_seen = input_value, output_value, True
+                    else:
+                        hop_usage_known = False
+                    status = _get(candidate, "status")
+                    if status == "requires_continuation":
+                        continuation = (
+                            _get(candidate, "id"),
+                            _get(candidate, "continuation_token"),
+                            _get(candidate, "created"),
+                        )
+                        partial = _get(candidate, "output_text")
+                        if isinstance(partial, str) and partial:
+                            streamed_text.append(partial)
+                    elif status in {"completed", "requires_action"}:
+                        interaction = candidate
+                    else:
+                        error = HydrogenFreeTierError(
+                            "Gemini returned an incomplete Interactions response; the task remains checkpointed."
+                        )
+                        error.status_code = 503
                         raise error
-                    elif event_type == "interaction.completed":
-                        candidate = _get(event, "interaction")
-                        if candidate is None:
-                            continue
-                        status = _get(candidate, "status")
-                        usage = _get(candidate, "usage")
-                        input_value = _get(usage, "total_input_tokens") if usage is not None else None
-                        output_value = _get(usage, "total_output_tokens") if usage is not None else None
-                        if type(input_value) is int and input_value >= 0 and type(output_value) is int and output_value >= 0:
-                            input_total += input_value
-                            output_total += output_value
-                            usage_seen = True
-                        else:
-                            usage_known = False
-                        if status != "requires_continuation":
-                            interaction = candidate
-            if interaction is None:
-                error = HydrogenFreeTierError("Gemini did not complete the Interactions stream; the task remains checkpointed.")
-                error.status_code = 503
-                raise error
-        except HydrogenFreeTierError:
-            if quota_event:
-                try:
-                    from storage import settle_hydrogen_free_request
-                    settle_hydrogen_free_request(quota_event, None)
-                except Exception:
-                    pass
-                quota_event = None
-            raise
-        except Exception as exc:
-            if quota_event:
-                try:
-                    from storage import settle_hydrogen_free_request
-                    settle_hydrogen_free_request(quota_event, None)
-                except Exception:
-                    pass
-                quota_event = None
-            if type(exc).__name__ == "ContinuationInterruptedError":
-                cursor = _get(exc, "interaction_id")
-                token = _get(exc, "continuation_token")
-                if isinstance(cursor, str) and cursor and isinstance(token, str) and token:
+                else:
+                    for event in stream:
+                        event_type = _get(event, "event_type")
+                        if event_type == "step.delta":
+                            delta = _get(event, "delta")
+                            if _get(delta, "type") == "text":
+                                value = _get(delta, "text")
+                                if isinstance(value, str):
+                                    streamed_text.append(value)
+                        elif event_type == "error":
+                            raw_error = _get(event, "error")
+                            status = _get(raw_error, "code") or _get(raw_error, "status_code")
+                            try:
+                                status = int(status)
+                            except (TypeError, ValueError):
+                                status = None
+                            error = HydrogenFreeTierError(
+                                "Google returned an Interactions stream error; no automatic retry or paid fallback was attempted."
+                            )
+                            error.status_code = status
+                            raise error
+                        elif event_type == "interaction.completed":
+                            candidate = _get(event, "interaction")
+                            if candidate is None:
+                                continue
+                            usage = _get(candidate, "usage")
+                            input_value = _get(usage, "total_input_tokens") if usage is not None else None
+                            output_value = _get(usage, "total_output_tokens") if usage is not None else None
+                            if (type(input_value) is int and input_value >= 0
+                                    and type(output_value) is int and output_value >= 0):
+                                hop_input += input_value
+                                hop_output += output_value
+                                hop_usage_seen = True
+                            else:
+                                hop_usage_known = False
+                            status = _get(candidate, "status")
+                            if status == "requires_continuation":
+                                continuation = (
+                                    _get(candidate, "id"),
+                                    _get(candidate, "continuation_token"),
+                                    _get(candidate, "created"),
+                                )
+                            elif status in {"completed", "requires_action"}:
+                                interaction = candidate
+                            else:
+                                error = HydrogenFreeTierError(
+                                    "Gemini returned an incomplete Interactions response; the task remains checkpointed."
+                                )
+                                error.status_code = 503
+                                raise error
+                            break
+                    if interaction is None and continuation is None:
+                        error = HydrogenFreeTierError(
+                            "Gemini did not complete an Interactions hop; the task remains checkpointed."
+                        )
+                        error.status_code = 503
+                        raise error
+
+                if continuation is not None:
+                    cursor, token, created_at = continuation
+                    if (not isinstance(cursor, str) or not cursor
+                            or not isinstance(token, str) or not token):
+                        error = HydrogenFreeTierError(
+                            "Gemini requested continuation without a valid resumable cursor."
+                        )
+                        error.status_code = 503
+                        raise error
                     self.interaction_id = cursor
                     self.continuation_token = token
-                    self.interaction_created_at = datetime.now(timezone.utc).isoformat()
+                    self.interaction_created_at = (
+                        created_at if isinstance(created_at, str) and created_at
+                        else datetime.now(timezone.utc).isoformat()
+                    )
                     self._continuation_pending = True
-            
-            status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-            if type(exc).__name__ == "ContinuationInterruptedError" and status is None:
-                status = 503
-            if status is None:
-                status = _get(getattr(exc, "response", None), "status_code")
-            try:
-                status = int(status)
-            except (TypeError, ValueError):
-                status = None
-            if status is None and isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
-                status = 503
-            error = HydrogenFreeTierError("The Gemini Hydrogen Free Tier request failed; no automatic retry or paid fallback was attempted.")
-            error.status_code = status
-            raise error from None
+                    kwargs.pop("input", None)
+                    kwargs["previous_interaction_id"] = cursor
+                    kwargs["continuation_token"] = token
+            except HydrogenFreeTierError:
+                if quota_event:
+                    try:
+                        settle_hydrogen_free_request(quota_event, None)
+                    except Exception:
+                        pass
+                raise
+            except Exception as exc:
+                if quota_event:
+                    try:
+                        settle_hydrogen_free_request(quota_event, None)
+                    except Exception:
+                        pass
+                if type(exc).__name__ == "ContinuationInterruptedError":
+                    cursor = _get(exc, "interaction_id")
+                    token = _get(exc, "continuation_token")
+                    if isinstance(cursor, str) and cursor and isinstance(token, str) and token:
+                        self.interaction_id = cursor
+                        self.continuation_token = token
+                        self.interaction_created_at = datetime.now(timezone.utc).isoformat()
+                        self._continuation_pending = True
 
-        incoming = input_total if usage_seen and usage_known else None
-        outgoing = output_total if usage_seen and usage_known else None
-        if quota_event:
-            try:
-                from storage import settle_hydrogen_free_request
-                settle_hydrogen_free_request(quota_event, incoming)
-            except Exception:
-                raise HydrogenFreeTierError("Provider response was received but quota settlement failed; further requests are blocked.") from None
-            quota_event = None
+                status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+                if type(exc).__name__ == "ContinuationInterruptedError" and status is None:
+                    status = 503
+                if status is None:
+                    status = _get(getattr(exc, "response", None), "status_code")
+                try:
+                    status = int(status)
+                except (TypeError, ValueError):
+                    status = None
+                if status is None and isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
+                    status = 503
+                error = HydrogenFreeTierError(
+                    "The Gemini Hydrogen Free Tier request failed; no automatic retry or paid fallback was attempted."
+                )
+                error.status_code = status
+                raise error from None
+
+            hop_usage = hop_input if hop_usage_seen and hop_usage_known else None
+            if quota_event:
+                try:
+                    settle_hydrogen_free_request(quota_event, hop_usage)
+                except Exception:
+                    raise HydrogenFreeTierError(
+                        "Provider response was received but quota settlement failed; further requests are blocked."
+                    ) from None
+            if hop_usage_seen:
+                input_total += hop_input
+                output_total += hop_output
+                usage_seen = True
+            if not hop_usage_known or not hop_usage_seen:
+                usage_known = False
 
         identifier = _get(interaction, "id")
         if not isinstance(identifier, str) or not identifier:
