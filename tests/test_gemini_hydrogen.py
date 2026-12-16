@@ -555,6 +555,23 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         settle.assert_called_once_with("quota-event", None)
         sdk.interactions.create.assert_called_once()
 
+    def test_malformed_explicit_quota_limits_fail_closed_before_provider_dispatch(self):
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock()))
+        adapter = adapter_for(sdk)
+        for configured_limit in ("not-a-number", "0", "-1"):
+            with self.subTest(configured_limit=configured_limit):
+                with (
+                    patch.dict(os.environ, {"GEMINI_HYDROGEN_FREE_RPM": configured_limit}),
+                    patch("storage.reserve_hydrogen_free_request") as reserve,
+                    self.assertRaises(HydrogenFreeTierError),
+                ):
+                    adapter.create(MODEL_ID, [
+                        {"role": "system", "content": "System"},
+                        {"role": "user", "content": "Do not dispatch with malformed quota settings."},
+                    ], TOOLS)
+                reserve.assert_not_called()
+                sdk.interactions.create.assert_not_called()
+
     def test_model_requested_function_arguments_are_screened_before_host_authorization(self):
         interaction = completed_interaction(
             "interaction-sensitive-call", status="requires_action",
