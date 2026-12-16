@@ -62,28 +62,28 @@
 - **L135** Rolling usage event table/query: `ON usage_events(created_at);`
 - **L137** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
 - **L138** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
-- **L548** Daily quota persistence: `def record_usage(`
-- **L570** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L582** Daily quota table/query: `usage_daily.requests_limit`
-- **L586** Daily quota table/query: `usage_daily.requests_remaining`
-- **L590** Daily quota table/query: `usage_daily.requests_reset`
-- **L594** Daily quota table/query: `usage_daily.tokens_limit`
-- **L596** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
-- **L600** Daily quota table/query: `usage_daily.next_replenishment_at`
-- **L611** Rolling request event persistence: `def record_provider_request(`
-- **L625** Rolling usage event table/query: `INSERT INTO usage_events (`
-- **L645** Daily quota table/query: `FROM usage_daily`
-- **L655** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L674** Daily and rolling usage aggregation: `def get_daily_usage():`
-- **L699** Daily quota table/query: `FROM usage_daily AS u`
-- **L717** Rolling usage event table/query: `FROM usage_events`
-- **L724** Rolling usage event table/query: `FROM usage_events`
-- **L736** Rolling usage event table/query: `FROM usage_events`
-- **L914** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
-- **L920** Turn statistics table/query: `INSERT INTO usage_turns (`
-- **L931** Turn statistics aggregation: `def get_turn_usage():`
-- **L952** Rolling usage event table/query: `FROM usage_events`
-- **L967** Turn statistics table/query: `FROM usage_turns AS t`
+- **L553** Daily quota persistence: `def record_usage(`
+- **L575** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L587** Daily quota table/query: `usage_daily.requests_limit`
+- **L591** Daily quota table/query: `usage_daily.requests_remaining`
+- **L595** Daily quota table/query: `usage_daily.requests_reset`
+- **L599** Daily quota table/query: `usage_daily.tokens_limit`
+- **L601** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
+- **L605** Daily quota table/query: `usage_daily.next_replenishment_at`
+- **L616** Rolling request event persistence: `def record_provider_request(`
+- **L630** Rolling usage event table/query: `INSERT INTO usage_events (`
+- **L650** Daily quota table/query: `FROM usage_daily`
+- **L660** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L679** Daily and rolling usage aggregation: `def get_daily_usage():`
+- **L704** Daily quota table/query: `FROM usage_daily AS u`
+- **L722** Rolling usage event table/query: `FROM usage_events`
+- **L729** Rolling usage event table/query: `FROM usage_events`
+- **L741** Rolling usage event table/query: `FROM usage_events`
+- **L919** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
+- **L925** Turn statistics table/query: `INSERT INTO usage_turns (`
+- **L936** Turn statistics aggregation: `def get_turn_usage():`
+- **L957** Rolling usage event table/query: `FROM usage_events`
+- **L972** Turn statistics table/query: `FROM usage_turns AS t`
 
 ### Usage styling — `static/style.css`
 
@@ -158,8 +158,8 @@
 - **L117** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
 - **L135** Function argument and tool-output screening: `def safe_tool_result(value):`
 - **L231** API-key project identity, Cloud Billing and model verification: `def verify_project(api_key, *, access_token=None, http_get=None):`
-- **L336** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
-- **L420** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+- **L363** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L447** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
 
 ### Coding route authorization and data boundary — `coding_routes.py`
 
