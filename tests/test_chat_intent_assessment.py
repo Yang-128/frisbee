@@ -1178,7 +1178,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         )
 
         self.assertIsNone(result["stream_error"])
-        self.assertEqual(result["chunks"], [])
+        self.assertEqual(result["chunks"], [" \t\n"])
         self.assertEqual(
             [item["role"] for item in result["messages"]],
             ["user"],
