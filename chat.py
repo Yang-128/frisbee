@@ -2172,7 +2172,7 @@ def chat(request: ChatRequest):
                 not isinstance(full_reply, str) or not full_reply.strip()
             ):
                 raise RuntimeError(
-                    "The provider returned an empty final response; retry was not completed."
+                    "The provider returned an empty response; retry was not completed."
                 )
 
             print(f"[CALENDAR DEBUG] Final reply ready ({len(full_reply)} characters).", flush=True)
