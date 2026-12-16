@@ -40,50 +40,50 @@
 
 ### Backend API and refresh — `app.py`
 
-- **L898** Usage route: `@app.get("/api/usage")`
-- **L899** Usage API handler: `def daily_usage():`
-- **L901** Storage interaction: `"daily": get_daily_usage(),`
-- **L902** Storage interaction: `"turns": get_turn_usage()`
-- **L905** OpenRouter quota lookup: `def refresh_openrouter_usage():`
-- **L918** Usage route: `@app.post("/api/usage/refresh")`
-- **L919** Provider refresh handler: `def refresh_usage():`
-- **L934** Storage interaction: `record_usage(`
-- **L958** Storage interaction: `record_usage(`
-- **L975** Storage interaction: `"usage": get_daily_usage(),`
-- **L976** Storage interaction: `"turns": get_turn_usage()`
-- **L980** Provider header parser: `def _int_header(headers, name):`
+- **L902** Usage route: `@app.get("/api/usage")`
+- **L903** Usage API handler: `def daily_usage():`
+- **L905** Storage interaction: `"daily": get_daily_usage(),`
+- **L906** Storage interaction: `"turns": get_turn_usage()`
+- **L909** OpenRouter quota lookup: `def refresh_openrouter_usage():`
+- **L922** Usage route: `@app.post("/api/usage/refresh")`
+- **L923** Provider refresh handler: `def refresh_usage():`
+- **L938** Storage interaction: `record_usage(`
+- **L962** Storage interaction: `record_usage(`
+- **L979** Storage interaction: `"usage": get_daily_usage(),`
+- **L980** Storage interaction: `"turns": get_turn_usage()`
+- **L984** Provider header parser: `def _int_header(headers, name):`
 
 ### Usage persistence and aggregation — `storage.py`
 
-- **L101** Daily quota table/query: `CREATE TABLE IF NOT EXISTS usage_daily (`
-- **L115** Turn statistics table/query: `CREATE TABLE IF NOT EXISTS usage_turns (`
-- **L126** Rolling usage event table/query: `CREATE TABLE IF NOT EXISTS usage_events (`
-- **L135** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_created`
-- **L136** Rolling usage event table/query: `ON usage_events(created_at);`
-- **L138** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
-- **L139** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
-- **L549** Daily quota persistence: `def record_usage(`
-- **L571** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L583** Daily quota table/query: `usage_daily.requests_limit`
-- **L587** Daily quota table/query: `usage_daily.requests_remaining`
-- **L591** Daily quota table/query: `usage_daily.requests_reset`
-- **L595** Daily quota table/query: `usage_daily.tokens_limit`
-- **L597** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
-- **L601** Daily quota table/query: `usage_daily.next_replenishment_at`
-- **L612** Rolling request event persistence: `def record_provider_request(`
-- **L626** Rolling usage event table/query: `INSERT INTO usage_events (`
-- **L646** Daily quota table/query: `FROM usage_daily`
-- **L656** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L675** Daily and rolling usage aggregation: `def get_daily_usage():`
-- **L700** Daily quota table/query: `FROM usage_daily AS u`
-- **L718** Rolling usage event table/query: `FROM usage_events`
-- **L725** Rolling usage event table/query: `FROM usage_events`
-- **L737** Rolling usage event table/query: `FROM usage_events`
-- **L915** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
-- **L921** Turn statistics table/query: `INSERT INTO usage_turns (`
-- **L932** Turn statistics aggregation: `def get_turn_usage():`
-- **L953** Rolling usage event table/query: `FROM usage_events`
-- **L968** Turn statistics table/query: `FROM usage_turns AS t`
+- **L100** Daily quota table/query: `CREATE TABLE IF NOT EXISTS usage_daily (`
+- **L114** Turn statistics table/query: `CREATE TABLE IF NOT EXISTS usage_turns (`
+- **L125** Rolling usage event table/query: `CREATE TABLE IF NOT EXISTS usage_events (`
+- **L134** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_created`
+- **L135** Rolling usage event table/query: `ON usage_events(created_at);`
+- **L137** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
+- **L138** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
+- **L548** Daily quota persistence: `def record_usage(`
+- **L570** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L582** Daily quota table/query: `usage_daily.requests_limit`
+- **L586** Daily quota table/query: `usage_daily.requests_remaining`
+- **L590** Daily quota table/query: `usage_daily.requests_reset`
+- **L594** Daily quota table/query: `usage_daily.tokens_limit`
+- **L596** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
+- **L600** Daily quota table/query: `usage_daily.next_replenishment_at`
+- **L611** Rolling request event persistence: `def record_provider_request(`
+- **L625** Rolling usage event table/query: `INSERT INTO usage_events (`
+- **L645** Daily quota table/query: `FROM usage_daily`
+- **L655** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L674** Daily and rolling usage aggregation: `def get_daily_usage():`
+- **L699** Daily quota table/query: `FROM usage_daily AS u`
+- **L717** Rolling usage event table/query: `FROM usage_events`
+- **L724** Rolling usage event table/query: `FROM usage_events`
+- **L736** Rolling usage event table/query: `FROM usage_events`
+- **L914** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
+- **L920** Turn statistics table/query: `INSERT INTO usage_turns (`
+- **L931** Turn statistics aggregation: `def get_turn_usage():`
+- **L952** Rolling usage event table/query: `FROM usage_events`
+- **L967** Turn statistics table/query: `FROM usage_turns AS t`
 
 ### Usage styling — `static/style.css`
 
@@ -146,3 +146,45 @@
 - **Persistence and retrieval:** `storage.py` adds an idempotent nullable `messages.project_key` migration and ID-only conversation enumeration plus a minimal per-conversation projection that excludes conversation title and update time; `workplace_memory.py` filters exact project-associated messages, omits conversation-level title/activity metadata, and redacts complete message content before excerpt clipping with a case-insensitive line-oriented PGP armor state machine. Strict standalone private/secret key and subkey delimiters are separated from broader malformed-header candidates; recognizable missing, truncated, embedded, punctuated, suffixed, or split-line private openers fail closed from the affected physical line. Nested/ambiguous armor and malformed, mismatched, premature, repeated, orphan, or missing footer structures fail closed. Post-footer prose, quotations, and Markdown examples containing BEGIN PGP are not structural boundaries; only independently validated complete public/private armor establishes one. Valid standalone public armor and unambiguous safe context are preserved. This is bounded delimiter sanitization, not arbitrary-secret detection.
 - **Coding-mode opt-in:** `static/coding.html` and `static/coding.js` send an independent default-off run option; `coding_routes.py`, `coding_chain.py`, and `coding_agent.py` carry bounded, explicitly untrusted historical context to the model.
 - **Regression coverage:** `tests/test_storage_project_memory.py`, `tests/test_workplace_memory.py`, `tests/test_workplace_memory_security.py`, `tests/test_chat_intent_assessment.py`, and `tests/test_project_memory_ui.py` cover storage projection, mixed-scope body/title/timestamp isolation, retry attachment snapshot reuse, retrieval, redaction, and opt-in boundaries.
+
+### Dedicated local application — `coding_app.py`
+
+- **L14** Server-only Free Tier developer-surface flag: `app.state.hydrogen_free_surface = True`
+- **L16** Coding-only router registration: `app.include_router(coding_router)`
+
+### Hydrogen Free Tier project and Interactions adapter — `gemini_hydrogen_free.py`
+
+- **L98** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
+- **L116** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
+- **L134** Function argument and tool-output screening: `def safe_tool_result(value):`
+- **L207** API-key project identity, Cloud Billing and model verification: `def verify_project(api_key, *, access_token=None, http_get=None):`
+- **L312** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L359** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+
+### Coding route authorization and data boundary — `coding_routes.py`
+
+- **L52** Dedicated application authorization: `def hydrogen_free_surface(request):`
+- **L283** Canonical model/surface/fallback/memory restrictions: `def _validate_start(body, *, allow_hydrogen_free=False):`
+- **L312** Public source and checkpoint sanitization: `def _start_snapshot(body):`
+- **L812** One-time server-side start authorization: `def authorize_start(request: Request, body: StartApprovalRequest):`
+
+### Coding orchestration and recovery — `coding_chain.py`
+
+- **L34** Verified Free Tier developer candidate: `def hydrogen_free_candidate():`
+- **L54** Project/model-specific quota values and unknown state: `def hydrogen_quota_info():`
+- **L104** Dispatch-time project and model revalidation: `def authorize(selection):`
+- **L149** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
+
+### Normal Chat exclusion — `chat.py`
+
+- **L553** Extension-assessment server-side Hydrogen denial: `def decide_extensions(request: ExtensionDecisionRequest):`
+- **L588** Normal Chat server-side Hydrogen denial: `def chat(request: ChatRequest):`
+
+## Gemini 4 Hydrogen Standard Free Tier
+
+- **Surface:** coding_app.py is the isolated local developer application. The standard Frisbee application keeps hydrogen_free_surface=False; the dedicated server alone sets it true. Hydrogen is not included in the general model catalog or /api/free-models.
+- **Identity:** providers.py classifies gemini-4-hydrogen as developer-only by canonical model identity, independent of provider-qualified aliases or :free suffixes.
+- **Eligibility:** gemini_hydrogen_free.py maps the Gemini API key to its Cloud project, verifies project identity and disabled Cloud Billing, checks model availability, and requires exact-project operator attestations for AI Studio Free Tier/no-prepayment because no authoritative public API exposes those states.
+- **Data boundary:** Hydrogen uses a verified public GitHub source snapshot only. Issue text, source, checkpoints, model function arguments and host tool results are screened before Interactions serialization; workplace memory is rejected.
+- **Execution:** the official GenAI Interactions adapter declares host-side functions only; coding_agent.py validates and executes them in the existing Docker workspace. Provider interaction/continuation IDs are cursors, not task authority.
+- **Quota and recovery:** storage.py tracks project-scoped requests and provider-reported input usage; RPM/TPM/RPD remain unknown unless explicitly supplied from the AI Studio dashboard. 429/503/network failures checkpoint and suspend without retry or provider fallback.
