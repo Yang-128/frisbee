@@ -793,177 +793,182 @@ def chat(request: ChatRequest):
             retry_reservation.release()
         raise
 
-    response_verbosity = load_preferences()["preferences"][
-        "response_verbosity"
-    ]
-    run_id = str(uuid.uuid4())
-    if workflow_run and not activate_workflow_run(
-        request.workflow_run_id,
-        request.conversation_id,
-        run_id,
-    ):
-        raise HTTPException(
-            409, "Workflow run changed before it could start. Reload and retry."
-        )
-
-    # Assess before persisting the new turn so transcript recovery sees the
-    # previous assistant question as the latest message.
-    prior_history = conversation.get("messages", [])
-    intent_result = {"needs_clarification": False, "intent_type": "direct"}
-    if not request.retry_without_saving and not workflow_run:
-        try:
-            intent_result = assess_intent(message, prior_history)
-            if intent_result.get("intent_type") != "clarification_answer":
-                intent_result = assess_intent_with_model(
-                    message,
-                    prior_history,
-                    client,
-                    selected_model,
-                    document=document,
-                    has_images=bool(images),
-                )
-        except Exception as error:
-            # Assessment is advisory. Preserve the ordinary chat path on any
-            # provider, timeout, or malformed-response failure.
-            print(
-                f"[INTENT ASSESSMENT] Failed open for {request.provider}/{selected_model}: "
-                f"{type(error).__name__}: {error}",
-                flush=True,
-            )
-            intent_result = {"needs_clarification": False, "intent_type": "direct"}
-
-    assessment_usage = intent_result.get("_usage")
-    assessment_input_tokens = 0
-    assessment_output_tokens = 0
-    if isinstance(assessment_usage, dict):
-        try:
-            assessment_input_tokens = max(0, int(assessment_usage.get("input_tokens", 0)))
-            assessment_output_tokens = max(0, int(assessment_usage.get("output_tokens", 0)))
-        except (TypeError, ValueError):
-            assessment_input_tokens = 0
-            assessment_output_tokens = 0
-
-        # Count the assessment request in the same provider and turn usage
-        # records as normal generation. Usage persistence must not block chat.
-        try:
-            record_usage(
-                request.provider,
-                selected_model,
-                tokens_used=assessment_input_tokens + assessment_output_tokens,
-            )
-        except Exception as error:
-            print(f"[INTENT ASSESSMENT] Usage update failed: {type(error).__name__}", flush=True)
-        try:
-            record_provider_request(
-                request.provider,
-                selected_model,
-                input_tokens=assessment_input_tokens,
-                output_tokens=assessment_output_tokens,
-            )
-        except Exception as error:
-            print(f"[INTENT ASSESSMENT] Request tracking failed: {type(error).__name__}", flush=True)
-
-    if not request.retry_without_saving:
-        try:
-            save_message(
-                request.conversation_id,
-                "user",
-                message,
-                images=images,
-                document=document,
-                title=intent_result.get("title"),
-                project_key=request.project_key,
-            )
-        except RetryReservationConflict as error:
-            raise HTTPException(
-                status_code=409,
-                detail="This conversation is currently executing a retry. Reload and try again.",
-            ) from error
-
-    if intent_result.get("needs_clarification"):
-        clarification_reply = intent_result["question"].strip()
-        options = intent_result.get("options") or []
-        if options:
-            clarification_reply += "\nOptions: " + " / ".join(options)
-        save_message(
+    try:
+        response_verbosity = load_preferences()["preferences"][
+            "response_verbosity"
+        ]
+        run_id = str(uuid.uuid4())
+        if workflow_run and not activate_workflow_run(
+            request.workflow_run_id,
             request.conversation_id,
-            "assistant",
-            clarification_reply,
-            project_key=project_key_for_turn,
-        )
-        # Clarification is a normal persisted assistant turn, not an execution.
-        if isinstance(assessment_usage, dict):
-            try:
-                record_turn_usage(
-                    request.provider,
-                    selected_model,
-                    assessment_input_tokens,
-                    assessment_output_tokens,
-                )
-            except Exception as error:
-                print(f"[INTENT ASSESSMENT] Turn usage update failed: {type(error).__name__}", flush=True)
-        return StreamingResponse(iter([clarification_reply]), media_type="text/plain")
-
-    clarification_context = intent_result.get("clarification_context")
-    if intent_result.get("intent_type") == "clarification_answer" and clarification_context:
-        original_request = clarification_context.get("original_request", "").strip()
-        answers = clarification_context.get("answers") or []
-        if original_request:
-            message = (
-                original_request
-                + "\n\nClarification answers (preserve all constraints):\n"
-                + "\n".join(f"- {answer}" for answer in answers)
-            )
-
-    # Project-scoped turns execute against the same filtered transcript used
-    # for intent assessment. Ordinary turns retain full conversation history.
-    if request.retry_without_saving:
-        source_messages = conversation.get("messages", [])
-        last_user_index = next(
-            (
-                index for index in range(len(source_messages) - 1, -1, -1)
-                if source_messages[index].get("role") == "user"
-            ),
-            None,
-        )
-        if (
-            last_user_index is None
-            or source_messages[last_user_index].get("id") != retry_target_id
+            run_id,
         ):
             raise HTTPException(
-                status_code=409,
-                detail="The retry target changed before execution. Reload and retry.",
+                409, "Workflow run changed before it could start. Reload and retry."
             )
-        updated = {
-            **conversation,
-            "messages": [
-                dict(item) for item in source_messages[:last_user_index + 1]
-            ],
-        }
-        retry_turn = updated["messages"][last_user_index]
-        retry_turn["content"] = message
-        retry_turn["images"] = images
-        retry_turn["document"] = document
-        if not retry_matches_persisted_turn:
-            retry_turn["project_key"] = None
-    elif project_key_for_turn:
-        updated = get_project_conversation(
-            request.conversation_id,
-            project_key_for_turn,
-            include_documents=True,
-        )
-    else:
-        # Load private attachment metadata only for execution. Public
-        # conversation reads deliberately omit document contents.
-        updated = get_conversation(
-            request.conversation_id, include_documents=True
-        )
 
-    if not updated:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    messages = _build_execution_messages(updated)
+        # Assess before persisting the new turn so transcript recovery sees the
+        # previous assistant question as the latest message.
+        prior_history = conversation.get("messages", [])
+        intent_result = {"needs_clarification": False, "intent_type": "direct"}
+        if not request.retry_without_saving and not workflow_run:
+            try:
+                intent_result = assess_intent(message, prior_history)
+                if intent_result.get("intent_type") != "clarification_answer":
+                    intent_result = assess_intent_with_model(
+                        message,
+                        prior_history,
+                        client,
+                        selected_model,
+                        document=document,
+                        has_images=bool(images),
+                    )
+            except Exception as error:
+                # Assessment is advisory. Preserve the ordinary chat path on any
+                # provider, timeout, or malformed-response failure.
+                print(
+                    f"[INTENT ASSESSMENT] Failed open for {request.provider}/{selected_model}: "
+                    f"{type(error).__name__}: {error}",
+                    flush=True,
+                )
+                intent_result = {"needs_clarification": False, "intent_type": "direct"}
 
-    start_execution(run_id, request.conversation_id)
+        assessment_usage = intent_result.get("_usage")
+        assessment_input_tokens = 0
+        assessment_output_tokens = 0
+        if isinstance(assessment_usage, dict):
+            try:
+                assessment_input_tokens = max(0, int(assessment_usage.get("input_tokens", 0)))
+                assessment_output_tokens = max(0, int(assessment_usage.get("output_tokens", 0)))
+            except (TypeError, ValueError):
+                assessment_input_tokens = 0
+                assessment_output_tokens = 0
+
+            # Count the assessment request in the same provider and turn usage
+            # records as normal generation. Usage persistence must not block chat.
+            try:
+                record_usage(
+                    request.provider,
+                    selected_model,
+                    tokens_used=assessment_input_tokens + assessment_output_tokens,
+                )
+            except Exception as error:
+                print(f"[INTENT ASSESSMENT] Usage update failed: {type(error).__name__}", flush=True)
+            try:
+                record_provider_request(
+                    request.provider,
+                    selected_model,
+                    input_tokens=assessment_input_tokens,
+                    output_tokens=assessment_output_tokens,
+                )
+            except Exception as error:
+                print(f"[INTENT ASSESSMENT] Request tracking failed: {type(error).__name__}", flush=True)
+
+        if not request.retry_without_saving:
+            try:
+                save_message(
+                    request.conversation_id,
+                    "user",
+                    message,
+                    images=images,
+                    document=document,
+                    title=intent_result.get("title"),
+                    project_key=request.project_key,
+                )
+            except RetryReservationConflict as error:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This conversation is currently executing a retry. Reload and try again.",
+                ) from error
+
+        if intent_result.get("needs_clarification"):
+            clarification_reply = intent_result["question"].strip()
+            options = intent_result.get("options") or []
+            if options:
+                clarification_reply += "\nOptions: " + " / ".join(options)
+            save_message(
+                request.conversation_id,
+                "assistant",
+                clarification_reply,
+                project_key=project_key_for_turn,
+            )
+            # Clarification is a normal persisted assistant turn, not an execution.
+            if isinstance(assessment_usage, dict):
+                try:
+                    record_turn_usage(
+                        request.provider,
+                        selected_model,
+                        assessment_input_tokens,
+                        assessment_output_tokens,
+                    )
+                except Exception as error:
+                    print(f"[INTENT ASSESSMENT] Turn usage update failed: {type(error).__name__}", flush=True)
+            return StreamingResponse(iter([clarification_reply]), media_type="text/plain")
+
+        clarification_context = intent_result.get("clarification_context")
+        if intent_result.get("intent_type") == "clarification_answer" and clarification_context:
+            original_request = clarification_context.get("original_request", "").strip()
+            answers = clarification_context.get("answers") or []
+            if original_request:
+                message = (
+                    original_request
+                    + "\n\nClarification answers (preserve all constraints):\n"
+                    + "\n".join(f"- {answer}" for answer in answers)
+                )
+
+        # Project-scoped turns execute against the same filtered transcript used
+        # for intent assessment. Ordinary turns retain full conversation history.
+        if request.retry_without_saving:
+            source_messages = conversation.get("messages", [])
+            last_user_index = next(
+                (
+                    index for index in range(len(source_messages) - 1, -1, -1)
+                    if source_messages[index].get("role") == "user"
+                ),
+                None,
+            )
+            if (
+                last_user_index is None
+                or source_messages[last_user_index].get("id") != retry_target_id
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="The retry target changed before execution. Reload and retry.",
+                )
+            updated = {
+                **conversation,
+                "messages": [
+                    dict(item) for item in source_messages[:last_user_index + 1]
+                ],
+            }
+            retry_turn = updated["messages"][last_user_index]
+            retry_turn["content"] = message
+            retry_turn["images"] = images
+            retry_turn["document"] = document
+            if not retry_matches_persisted_turn:
+                retry_turn["project_key"] = None
+        elif project_key_for_turn:
+            updated = get_project_conversation(
+                request.conversation_id,
+                project_key_for_turn,
+                include_documents=True,
+            )
+        else:
+            # Load private attachment metadata only for execution. Public
+            # conversation reads deliberately omit document contents.
+            updated = get_conversation(
+                request.conversation_id, include_documents=True
+            )
+
+        if not updated:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        messages = _build_execution_messages(updated)
+
+        start_execution(run_id, request.conversation_id)
+    except BaseException:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise
 
     def generate():
         full_reply = ""
@@ -2160,10 +2165,23 @@ def chat(request: ChatRequest):
 
             print(f"[CALENDAR DEBUG] Final reply ready ({len(full_reply)} characters).", flush=True)
 
-            # No more provider requests will use this snapshot. Release before
-            # yielding and persisting the assistant response.
+            # For retries, append the assistant answer and release the
+            # reservation in one SQLite write transaction before exposing the
+            # completed response. This prevents a new user turn from landing
+            # between reservation release and assistant persistence.
             if retry_reservation is not None:
-                retry_reservation.release()
+                if full_reply:
+                    if not retry_reservation.complete_assistant_message(
+                        request.conversation_id,
+                        full_reply,
+                        project_key=project_key_for_turn,
+                    ):
+                        raise RuntimeError(
+                            "The retry reservation was lost before response persistence."
+                        )
+                    assistant_saved = True
+                else:
+                    retry_reservation.release()
 
             for index in range(0, len(full_reply), 40):
                 yield full_reply[index:index + 40]
@@ -2177,7 +2195,7 @@ def chat(request: ChatRequest):
                     turn_output_tokens,
                 )
 
-            if full_reply:
+            if full_reply and retry_reservation is None:
                 save_message(
                     request.conversation_id,
                     "assistant",
@@ -2201,8 +2219,6 @@ def chat(request: ChatRequest):
                 progress("run_completed", "completed", detail="Response ready")
 
         except Exception as error:
-            if retry_reservation is not None:
-                retry_reservation.release()
             if workflow_run:
                 update_workflow_run(
                     request.workflow_run_id,
@@ -2236,13 +2252,20 @@ def chat(request: ChatRequest):
             if not assistant_saved:
                 persisted_reply = full_reply + error_reply if full_reply else error_reply
                 try:
-                    save_message(
-                        request.conversation_id,
-                        "assistant",
-                        persisted_reply,
-                        project_key=project_key_for_turn,
-                    )
-                    assistant_saved = True
+                    if retry_reservation is not None:
+                        assistant_saved = retry_reservation.complete_assistant_message(
+                            request.conversation_id,
+                            persisted_reply,
+                            project_key=project_key_for_turn,
+                        )
+                    else:
+                        save_message(
+                            request.conversation_id,
+                            "assistant",
+                            persisted_reply,
+                            project_key=project_key_for_turn,
+                        )
+                        assistant_saved = True
                 except Exception as save_error:
                     print(
                         f"Could not persist failed execution reply: {type(save_error).__name__}",
