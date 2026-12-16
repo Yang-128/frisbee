@@ -1211,7 +1211,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertEqual(result["chunks"], [" \t\n"])
         self.assertEqual(
             [(item["role"], item["content"]) for item in result["messages"]],
-            [("user", "Persisted request."), ("assistant", " \\t\\n")],
+            [("user", "Persisted request."), ("assistant", " \t\n")],
         )
         event_kinds = [event["kind"] for event in result["execution"]["events"]]
         self.assertEqual(result["execution"]["run"]["status"], "completed")
