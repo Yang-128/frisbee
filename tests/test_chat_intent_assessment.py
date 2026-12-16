@@ -737,6 +737,9 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                     stack.enter_context(patch.object(
                         chat, "get_provider_client", return_value=object(),
                     ))
+                    start_execution = stack.enter_context(
+                        patch.object(chat, "start_execution")
+                    )
                     if failure_point == "preferences":
                         stack.enter_context(patch.object(
                             chat, "load_preferences",
@@ -748,10 +751,9 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                             side_effect=RuntimeError("injected message-build failure"),
                         ))
                     elif failure_point == "execution-start":
-                        stack.enter_context(patch.object(
-                            chat, "start_execution",
-                            side_effect=RuntimeError("injected execution-start failure"),
-                        ))
+                        start_execution.side_effect = RuntimeError(
+                            "injected execution-start failure"
+                        )
                     else:
                         stack.enter_context(patch.object(
                             chat, "StreamingResponse",
