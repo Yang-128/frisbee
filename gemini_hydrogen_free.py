@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -312,9 +313,11 @@ class CompatMessage:
 class GeminiHydrogenFreeAdapter:
     """Host-controlled Interactions API with declared client-side function tools only."""
     def __init__(self, api_key, *, previous_interaction_id=None, continuation_token=None,
-                 client=None, verifier=verify_project, initial_verification=None):
+                 client=None, verifier=verify_project, initial_verification=None,
+                 pace=None):
         self.api_key = api_key
         self._client, self._verifier = client, verifier
+        self._pace = pace or time.sleep
         if initial_verification is None:
             initial_verification = self._verifier(api_key)
         initial_project_id = _get(initial_verification, "project_id")
@@ -488,6 +491,7 @@ class GeminiHydrogenFreeAdapter:
         rpm_limit = limit("GEMINI_HYDROGEN_FREE_RPM")
         input_tpm_limit = limit("GEMINI_HYDROGEN_FREE_INPUT_TPM")
         rpd_limit = limit("GEMINI_HYDROGEN_FREE_RPD")
+        hop_interval = max(1.0, 60.0 / rpm_limit) if rpm_limit is not None else 60.0
         streamed_text = []
         input_total = output_total = 0
         usage_known = True
@@ -506,6 +510,9 @@ class GeminiHydrogenFreeAdapter:
             continuation = None
             try:
                 if not first_hop:
+                    # Continuation HTTP hops count as separate requests. Pace
+                    # each hop even when the dashboard RPM value is unknown.
+                    self._pace(hop_interval)
                     latest_verification = self._verifier(self.api_key)
                     latest_project_id = _get(latest_verification, "project_id")
                     if latest_project_id != self._verified_project_id:
