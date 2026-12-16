@@ -1,3 +1,13 @@
+## 2026-12-15 — Gemini 4 Hydrogen Free Tier integration hardening
+
+- Hardened the Free Tier public-source boundary to reject credential-bearing path names such as `credentials.yaml`, service-account keys, access tokens, keystores, and private-key filenames, in addition to sensitive file extensions and content screening.
+- Made explicitly configured RPM/input-TPM/RPD values fail closed unless they are positive integers; malformed values no longer silently disable a configured limit.
+- Replaced SDK-managed long-decode continuation with a host-managed Interactions hop loop. Each decode hop now receives a fresh project/billing verification, its own project-scoped quota reservation and provider-usage settlement. Quota exhaustion between hops preserves the latest opaque continuation cursor and prevents another provider request. Added regressions for two-hop cursor/usage handling and between-hop quota exhaustion.
+- Removed redundant initial project verification while retaining the fresh pre-dispatch and per-hop rechecks. Updated the separate loopback workspace branding, repository scope and pre-request Free Tier disclosure; removed a dead link to the Normal Chat app that the isolated listener does not mount.
+- Updated Coding Mode documentation to describe host-managed continuations, per-hop accounting, fail-closed quota configuration, and the remaining limits of source-content screening.
+- Validation on code/test head `0bf483856f8e5098e00b26ec39d4f6cdd3053a88`: GitHub Actions run [49683501141](https://github.com/Yang-128/frisbee/actions/runs/49683501141) completed the focused security suites and canonical `python scripts/check.py`; the full suite reported **569 tests, OK**. Its generated-index guard identified only `docs/FEATURE_CODE_MAP.md` and `docs/FUNCTION_INDEX.md`; those exact generator diffs were applied to this branch. A clean exact-head run is required after the documentation/index updates.
+- No live Hydrogen inference, project-key transaction, or Docker smoke test was performed. The adult/professional-use, Free Tier entitlement and no-prepayment confirmations remain operator attestations rather than an independent Google policy determination. No paid Hydrogen endpoint or paid fallback is enabled.
+
 ## 2026-12-14 — Gemini 4 Hydrogen Standard Free Tier developer integration
 
 - Reclassified Gemini 4 Hydrogen as a developer-only model identity, not an inherently paid model. Normal Chat, extension assessment, general provider discovery and the general free-model endpoint reject the canonical model and provider-qualified aliases. Only the separate local coding application can expose the exact Gemini/model pair after server-side Free Tier eligibility checks.
