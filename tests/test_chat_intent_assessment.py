@@ -1190,8 +1190,8 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertIsInstance(result["stream_error"], RuntimeError)
         self.assertIn("permanent assistant persistence failure", str(result["stream_error"]))
         self.assertEqual(
-            [item["role"] for item in result["messages"]],
-            ["user"],
+            [(item["role"], item["content"]) for item in result["messages"]],
+            [("user", "Persisted request."), ("assistant", " \\t\\n")],
         )
         event_kinds = [event["kind"] for event in result["execution"]["events"]]
         self.assertEqual(result["execution"]["run"]["status"], "failed")
