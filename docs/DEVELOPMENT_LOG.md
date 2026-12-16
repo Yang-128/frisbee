@@ -942,4 +942,3 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Additional compatibility regression coverage verifies the GitHub-unavailable/local-source fallback status remains visible when a pinned source snapshot is used.
 - Validation is offline/mock-based for provider, Keychain and GitHub API effects. No live macOS Keychain operation, real GitHub write, Docker runtime-isolation smoke test, or billed Gemini Hydrogen CountTokens/inference transaction was performed. No local \`.venv\` run or local worktree status is claimed because the repository worktree was not mounted in this execution environment.
 - The prior Agent B REQUEST CHANGES disposition for F-01 applied to the earlier candidate only. The exact candidate above is awaiting a fresh, independent Agent B review; the previous review or its evidence is not treated as approval of this remediation. PR #155 remains open and draft.
-
