@@ -441,19 +441,38 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         provider_error=None,
         completion_side_effect=None,
         disconnect_after_first_chunk=False,
+        tool_call_first=False,
     ):
-        captured = {}
-        completion = SimpleNamespace(
-            usage=None,
-            choices=[SimpleNamespace(
-                message=SimpleNamespace(content=response_text, tool_calls=[])
-            )],
-        )
+        captured = {"calls": 0}
 
         def create(**arguments):
             captured["arguments"] = arguments
+            captured["calls"] += 1
             if provider_error is not None:
                 raise provider_error
+            if tool_call_first and captured["calls"] == 1:
+                call = SimpleNamespace(
+                    id="tool-call-1",
+                    function=SimpleNamespace(name="lookup_test", arguments="{}"),
+                )
+                message = SimpleNamespace(
+                    content=None,
+                    tool_calls=[call],
+                    model_dump=lambda exclude_none: {
+                        "role": "assistant",
+                        "tool_calls": [{
+                            "id": "tool-call-1",
+                            "type": "function",
+                            "function": {"name": "lookup_test", "arguments": "{}"},
+                        }],
+                    },
+                )
+            else:
+                message = SimpleNamespace(content=response_text, tool_calls=[])
+            completion = SimpleNamespace(
+                usage=None,
+                choices=[SimpleNamespace(message=message)],
+            )
             return SimpleNamespace(headers={}, parse=lambda: completion)
 
         fake_client = SimpleNamespace(
@@ -488,8 +507,17 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                     stack.enter_context(patch.object(
                         chat, "get_provider_client", return_value=fake_client,
                     ))
+                    tool_definitions = ([{
+                        "type": "function",
+                        "function": {
+                            "name": "lookup_test",
+                            "description": "Test-only lookup",
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                    }] if tool_call_first else [])
                     stack.enter_context(patch.object(
-                        chat, "get_all_tool_definitions", return_value=[],
+                        chat, "get_all_tool_definitions",
+                        return_value=tool_definitions,
                     ))
                     stack.enter_context(patch.object(
                         chat, "select_initial_tools",
@@ -501,9 +529,28 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                         chat, "validate_images", return_value=[],
                     ))
                     stack.enter_context(patch.object(chat, "save_provider_headers"))
+                    stack.enter_context(patch.object(
+                        chat, "assess_intent",
+                        return_value={
+                            "needs_clarification": False,
+                            "intent_type": "direct",
+                            "clarification_context": None,
+                        },
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "assess_intent_with_model",
+                        return_value={
+                            "needs_clarification": False,
+                            "intent_type": "direct",
+                        },
+                    ))
                     stack.enter_context(patch.object(chat, "record_provider_request"))
                     stack.enter_context(patch.object(chat, "record_usage"))
                     stack.enter_context(patch.object(chat, "record_turn_usage"))
+                    if tool_call_first:
+                        stack.enter_context(patch.object(
+                            chat, "execute_chat_tool", return_value="retrieved tool result",
+                        ))
                     stack.enter_context(patch.object(
                         chat, "get_conversation", wraps=storage.get_conversation,
                     ))
@@ -1008,6 +1055,27 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 self.assertIn("run_failed", event_kinds)
                 self.assertNotIn("run_completed", event_kinds)
                 self.assertEqual(result["reservation_count"], 0)
+
+    def test_retry_tool_call_only_intermediate_response_is_not_treated_as_empty_final_output(self):
+        result = self._run_storage_backed_chat(
+            retry_without_saving=True,
+            response_text="Final answer after tool execution.",
+            tool_call_first=True,
+        )
+
+        self.assertIsNone(result["stream_error"])
+        self.assertEqual("".join(result["chunks"]), "Final answer after tool execution.")
+        self.assertEqual(
+            result["messages"][-1]["content"],
+            "Final answer after tool execution.",
+        )
+        event_kinds = [event["kind"] for event in result["execution"]["events"]]
+        self.assertEqual(result["execution"]["run"]["status"], "completed")
+        self.assertIn("tool_start", event_kinds)
+        self.assertIn("tool_end", event_kinds)
+        self.assertIn("run_completed", event_kinds)
+        self.assertNotIn("run_failed", event_kinds)
+        self.assertEqual(result["reservation_count"], 0)
 
     def test_retry_nonempty_final_content_is_persisted_as_success(self):
         result = self._run_storage_backed_chat(
