@@ -574,6 +574,18 @@ class RetryReservation:
             return False
         return renew_retry_reservation(self.token)
 
+    def complete_assistant_message(self, conversation_id, content, *, project_key=None):
+        """Persist the retry answer and release its reservation in one transaction."""
+        token = self.token
+        if not token:
+            return False
+        completed = complete_retry_reservation(
+            token, conversation_id, content, project_key=project_key,
+        )
+        if completed:
+            self.token = None
+        return completed
+
     def release(self):
         token, self.token = self.token, None
         if token:
@@ -927,6 +939,54 @@ def release_retry_reservation(token):
             "DELETE FROM retry_reservations WHERE token = ? AND owner_instance = ?",
             (token, PROCESS_INSTANCE_ID),
         )
+
+
+def complete_retry_reservation(token, conversation_id, content, *, project_key=None):
+    """Atomically append a retry response while relinquishing its write guard.
+
+    The reservation row is deleted before the message insert so the existing
+    mutation trigger permits the assistant message. BEGIN IMMEDIATE holds the
+    SQLite write lock across both operations: no competing writer can insert a
+    newer user turn between reservation release and assistant persistence. If
+    insertion fails, the transaction rolls back and the reservation remains.
+    """
+    if not isinstance(content, str):
+        raise TypeError("Message content must be a string.")
+    if project_key not in (None, PROJECT_MEMORY_KEY):
+        raise ValueError("Unsupported message project association.")
+    if not isinstance(token, str) or not token:
+        return False
+
+    timestamp = now()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        reservation = db.execute(
+            """SELECT conversation_id FROM retry_reservations
+               WHERE token = ? AND owner_instance = ?""",
+            (token, PROCESS_INSTANCE_ID),
+        ).fetchone()
+        if reservation is None or reservation["conversation_id"] != conversation_id:
+            return False
+
+        deleted = db.execute(
+            """DELETE FROM retry_reservations
+               WHERE token = ? AND conversation_id = ? AND owner_instance = ?""",
+            (token, conversation_id, PROCESS_INSTANCE_ID),
+        )
+        if deleted.rowcount != 1:
+            return False
+
+        db.execute(
+            """INSERT INTO messages
+               (conversation_id, role, content, images, document, project_key, created_at)
+               VALUES (?, 'assistant', ?, '[]', 'null', ?, ?)""",
+            (conversation_id, content, project_key, timestamp),
+        )
+        db.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (timestamp, conversation_id),
+        )
+    return True
 
 
 def get_project_conversation(conversation_id, project_key, *, include_documents=False):
