@@ -2279,7 +2279,7 @@ def chat(request: ChatRequest):
 
     try:
         return StreamingResponse(
-                generate(),
+            generate(),
             media_type="text/plain",
             headers={
                 "Cache-Control": "no-cache",
@@ -2287,14 +2287,15 @@ def chat(request: ChatRequest):
                 "X-Run-ID": run_id,
                 "X-Progress-Protocol": "1",
             },
+            background=(
+                BackgroundTask(retry_reservation.release)
+                if retry_reservation is not None else None
+            ),
         )
     except BaseException:
         if retry_reservation is not None:
             retry_reservation.release()
         raise
-col": "1",
-            },
-        )
 
 
 
