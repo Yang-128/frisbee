@@ -195,9 +195,9 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 74 | function | `verify_quota_refresh` |
 | 87 | function | `catalog` |
 | 104 | function | `authorize` |
-| 120 | function | `model_interval` |
-| 143 | function | `client_for` |
-| 149 | function | `run_chain` |
+| 123 | function | `model_interval` |
+| 146 | function | `client_for` |
+| 152 | function | `run_chain` |
 
 ### `coding_checkpoints.py`
 
@@ -379,9 +379,10 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 302 | function | `CompatMessage.model_dump` |
 | 312 | class | `GeminiHydrogenFreeAdapter` |
 | 314 | function | `GeminiHydrogenFreeAdapter.__init__` |
-| 332 | function | `GeminiHydrogenFreeAdapter._sdk` |
-| 346 | function | `GeminiHydrogenFreeAdapter._tools` |
-| 359 | function | `GeminiHydrogenFreeAdapter.create` |
+| 333 | function | `GeminiHydrogenFreeAdapter._sdk` |
+| 347 | function | `GeminiHydrogenFreeAdapter._tools` |
+| 360 | function | `GeminiHydrogenFreeAdapter.create` |
+| 468 | function | `GeminiHydrogenFreeAdapter.create.limit` |
 
 ### `github_coding.py`
 
@@ -1055,27 +1056,28 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 18 | constant | `HYDROGEN` |
-| 19 | constant | `VERIFIED` |
-| 25 | function | `request_on_surface` |
-| 31 | class | `GeminiHydrogenFreeSelectionTests` |
-| 32 | function | `GeminiHydrogenFreeSelectionTests.test_developer_only_identity_aliases_never_enter_general_free_catalog` |
-| 61 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_candidate_requires_verified_free_project` |
-| 75 | function | `GeminiHydrogenFreeSelectionTests.test_candidate_is_unavailable_when_project_or_billing_is_unverified` |
-| 78 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_is_not_in_catalog_without_dedicated_surface` |
-| 92 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_is_advertised_only_on_dedicated_catalog` |
-| 99 | function | `GeminiHydrogenFreeSelectionTests.test_authorize_rechecks_exact_provider_model_and_project` |
-| 107 | function | `GeminiHydrogenFreeSelectionTests.test_provider_substitution_for_hydrogen_alias_is_rejected_before_source_load` |
-| 111 | function | `GeminiHydrogenFreeSelectionTests.test_run_chain_rejects_provider_substitution_before_source_access` |
-| 120 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_cannot_be_combined_with_fallback_or_provider_substitution` |
-| 129 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_cannot_request_workplace_memory` |
-| 138 | function | `GeminiHydrogenFreeSelectionTests.test_sensitive_issue_text_is_rejected_before_source_retrieval` |
-| 155 | function | `GeminiHydrogenFreeSelectionTests.test_secret_bearing_public_source_is_rejected_before_start_authorization` |
-| 173 | function | `GeminiHydrogenFreeSelectionTests.test_normal_app_surface_cannot_authorize_hydrogen` |
-| 182 | function | `GeminiHydrogenFreeSelectionTests.test_dedicated_surface_allows_canonical_hydrogen_without_paid_fields` |
-| 190 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_rejects_workplace_memory_opt_in` |
-| 198 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_rejects_any_fallback_model` |
-| 206 | function | `GeminiHydrogenFreeSelectionTests.test_provider_qualified_alias_cannot_be_substituted_into_openrouter` |
+| 19 | constant | `HYDROGEN` |
+| 20 | constant | `VERIFIED` |
+| 26 | function | `request_on_surface` |
+| 32 | class | `GeminiHydrogenFreeSelectionTests` |
+| 33 | function | `GeminiHydrogenFreeSelectionTests.test_developer_only_identity_aliases_never_enter_general_free_catalog` |
+| 62 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_candidate_requires_verified_free_project` |
+| 76 | function | `GeminiHydrogenFreeSelectionTests.test_candidate_is_unavailable_when_project_or_billing_is_unverified` |
+| 79 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_is_not_in_catalog_without_dedicated_surface` |
+| 93 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_is_advertised_only_on_dedicated_catalog` |
+| 100 | function | `GeminiHydrogenFreeSelectionTests.test_authorize_rechecks_exact_provider_model_and_project` |
+| 108 | function | `GeminiHydrogenFreeSelectionTests.test_provider_substitution_for_hydrogen_alias_is_rejected_before_source_load` |
+| 112 | function | `GeminiHydrogenFreeSelectionTests.test_run_chain_rejects_provider_substitution_before_source_access` |
+| 121 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_cannot_be_combined_with_fallback_or_provider_substitution` |
+| 130 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_cannot_request_workplace_memory` |
+| 139 | function | `GeminiHydrogenFreeSelectionTests.test_sensitive_issue_text_is_rejected_before_source_retrieval` |
+| 156 | function | `GeminiHydrogenFreeSelectionTests.test_secret_bearing_public_source_is_rejected_before_start_authorization` |
+| 174 | function | `GeminiHydrogenFreeSelectionTests.test_normal_app_surface_cannot_authorize_hydrogen` |
+| 183 | function | `GeminiHydrogenFreeSelectionTests.test_dedicated_surface_allows_canonical_hydrogen_without_paid_fields` |
+| 191 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_rejects_workplace_memory_opt_in` |
+| 199 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_rejects_any_fallback_model` |
+| 207 | function | `GeminiHydrogenFreeSelectionTests.test_provider_qualified_alias_cannot_be_substituted_into_openrouter` |
+| 216 | function | `GeminiHydrogenFreeSelectionTests.test_isolated_workspace_discloses_free_tier_boundary_with_current_branding` |
 
 ### `tests/test_coding_routes.py`
 
@@ -1208,46 +1210,49 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 56 | function | `project_get` |
 | 57 | function | `project_get.get` |
 | 82 | function | `completed_interaction` |
-| 93 | function | `stream_event` |
-| 97 | function | `text_delta` |
-| 104 | function | `adapter_for` |
-| 113 | class | `GeminiHydrogenQuotaLedgerTests` |
-| 114 | function | `GeminiHydrogenQuotaLedgerTests.setUp` |
-| 118 | function | `GeminiHydrogenQuotaLedgerTests.tearDown` |
-| 121 | function | `GeminiHydrogenQuotaLedgerTests.connect` |
-| 126 | function | `GeminiHydrogenQuotaLedgerTests.test_hydrogen_has_no_invented_static_quota` |
-| 129 | function | `GeminiHydrogenQuotaLedgerTests.test_quota_ledger_rejects_non_hydrogen_model_ids` |
-| 136 | function | `GeminiHydrogenQuotaLedgerTests.test_project_scoped_rpm_and_rpd_limits_are_atomic` |
-| 155 | function | `GeminiHydrogenQuotaLedgerTests.test_unknown_provider_usage_blocks_known_tpm_budget_and_settles_once` |
-| 168 | function | `GeminiHydrogenQuotaLedgerTests.test_provider_reported_input_usage_is_counted_against_tpm` |
-| 184 | class | `GeminiHydrogenFreeSecurityTests` |
-| 185 | function | `GeminiHydrogenFreeSecurityTests.test_verified_api_key_project_and_unlinked_billing_are_required` |
-| 197 | function | `GeminiHydrogenFreeSecurityTests.test_empty_or_invalid_key_fails_before_any_cloud_lookup` |
-| 202 | function | `GeminiHydrogenFreeSecurityTests.test_missing_free_tier_attestation_fails_closed` |
-| 209 | function | `GeminiHydrogenFreeSecurityTests.test_missing_no_prepayment_attestation_fails_closed` |
-| 216 | function | `GeminiHydrogenFreeSecurityTests.test_wrong_or_inactive_cloud_project_fails_closed` |
-| 228 | function | `GeminiHydrogenFreeSecurityTests.test_api_key_must_resolve_to_a_cloud_project` |
-| 236 | function | `GeminiHydrogenFreeSecurityTests.test_billing_enabled_or_unknown_is_rejected` |
-| 251 | function | `GeminiHydrogenFreeSecurityTests.test_hydrogen_model_must_be_listed_for_the_verified_key` |
-| 262 | function | `GeminiHydrogenFreeSecurityTests.test_model_listing_without_generate_content_is_not_available` |
-| 274 | function | `GeminiHydrogenFreeSecurityTests.test_native_base_model_id_is_used_for_identity` |
-| 287 | function | `GeminiHydrogenFreeSecurityTests.test_secret_and_private_key_content_is_rejected` |
-| 300 | function | `GeminiHydrogenFreeSecurityTests.test_personal_information_is_rejected` |
-| 311 | function | `GeminiHydrogenFreeSecurityTests.test_safe_public_fixture_text_is_preserved` |
-| 315 | function | `GeminiHydrogenFreeSecurityTests.test_source_snapshot_rejects_sensitive_paths_and_contents` |
-| 330 | function | `GeminiHydrogenFreeSecurityTests.test_opaque_interactions_cursor_is_preserved_in_private_checkpoint_history` |
-| 344 | function | `GeminiHydrogenFreeSecurityTests.test_checkpoint_history_still_rejects_sensitive_command_output_with_cursor` |
-| 359 | function | `GeminiHydrogenFreeSecurityTests.test_checkpoint_history_rejects_incomplete_or_malformed_cursor` |
-| 376 | function | `GeminiHydrogenFreeSecurityTests.test_tool_output_is_screened_before_it_can_become_follow_up_context` |
-| 381 | function | `GeminiHydrogenFreeSecurityTests.test_only_declared_client_function_tools_are_supported` |
-| 389 | function | `GeminiHydrogenFreeSecurityTests.test_streaming_uses_hydrogen_function_tools_and_provider_usage` |
-| 428 | function | `GeminiHydrogenFreeSecurityTests.test_multiple_function_call_cycles_continue_with_interaction_id` |
-| 472 | function | `GeminiHydrogenFreeSecurityTests.test_automatic_continuation_aggregates_usage_and_waits_for_terminal_event` |
-| 497 | function | `GeminiHydrogenFreeSecurityTests.test_interrupted_continuation_is_saved_and_resumed_without_replaying_input` |
-| 498 | class | `GeminiHydrogenFreeSecurityTests.test_interrupted_continuation_is_saved_and_resumed_without_replaying_input.ContinuationInterruptedError` |
-| 537 | function | `GeminiHydrogenFreeSecurityTests.test_stream_error_429_is_not_retried_or_reclassified` |
-| 558 | function | `GeminiHydrogenFreeSecurityTests.test_model_requested_function_arguments_are_screened_before_host_authorization` |
-| 582 | function | `GeminiHydrogenFreeSecurityTests.test_model_alias_or_unsupported_request_option_is_rejected` |
+| 95 | function | `stream_event` |
+| 99 | function | `text_delta` |
+| 106 | function | `adapter_for` |
+| 115 | class | `GeminiHydrogenQuotaLedgerTests` |
+| 116 | function | `GeminiHydrogenQuotaLedgerTests.setUp` |
+| 120 | function | `GeminiHydrogenQuotaLedgerTests.tearDown` |
+| 123 | function | `GeminiHydrogenQuotaLedgerTests.connect` |
+| 128 | function | `GeminiHydrogenQuotaLedgerTests.test_hydrogen_has_no_invented_static_quota` |
+| 131 | function | `GeminiHydrogenQuotaLedgerTests.test_quota_ledger_rejects_non_hydrogen_model_ids` |
+| 138 | function | `GeminiHydrogenQuotaLedgerTests.test_project_scoped_rpm_and_rpd_limits_are_atomic` |
+| 157 | function | `GeminiHydrogenQuotaLedgerTests.test_unknown_provider_usage_blocks_known_tpm_budget_and_settles_once` |
+| 170 | function | `GeminiHydrogenQuotaLedgerTests.test_provider_reported_input_usage_is_counted_against_tpm` |
+| 186 | class | `GeminiHydrogenFreeSecurityTests` |
+| 187 | function | `GeminiHydrogenFreeSecurityTests.test_verified_api_key_project_and_unlinked_billing_are_required` |
+| 199 | function | `GeminiHydrogenFreeSecurityTests.test_empty_or_invalid_key_fails_before_any_cloud_lookup` |
+| 204 | function | `GeminiHydrogenFreeSecurityTests.test_missing_free_tier_attestation_fails_closed` |
+| 211 | function | `GeminiHydrogenFreeSecurityTests.test_missing_no_prepayment_attestation_fails_closed` |
+| 218 | function | `GeminiHydrogenFreeSecurityTests.test_wrong_or_inactive_cloud_project_fails_closed` |
+| 230 | function | `GeminiHydrogenFreeSecurityTests.test_api_key_must_resolve_to_a_cloud_project` |
+| 238 | function | `GeminiHydrogenFreeSecurityTests.test_billing_enabled_or_unknown_is_rejected` |
+| 253 | function | `GeminiHydrogenFreeSecurityTests.test_hydrogen_model_must_be_listed_for_the_verified_key` |
+| 264 | function | `GeminiHydrogenFreeSecurityTests.test_model_listing_without_generate_content_is_not_available` |
+| 276 | function | `GeminiHydrogenFreeSecurityTests.test_native_base_model_id_is_used_for_identity` |
+| 289 | function | `GeminiHydrogenFreeSecurityTests.test_secret_and_private_key_content_is_rejected` |
+| 302 | function | `GeminiHydrogenFreeSecurityTests.test_personal_information_is_rejected` |
+| 313 | function | `GeminiHydrogenFreeSecurityTests.test_safe_public_fixture_text_is_preserved` |
+| 317 | function | `GeminiHydrogenFreeSecurityTests.test_source_snapshot_rejects_sensitive_paths_and_contents` |
+| 332 | function | `GeminiHydrogenFreeSecurityTests.test_opaque_interactions_cursor_is_preserved_in_private_checkpoint_history` |
+| 346 | function | `GeminiHydrogenFreeSecurityTests.test_checkpoint_history_still_rejects_sensitive_command_output_with_cursor` |
+| 361 | function | `GeminiHydrogenFreeSecurityTests.test_checkpoint_history_rejects_incomplete_or_malformed_cursor` |
+| 378 | function | `GeminiHydrogenFreeSecurityTests.test_tool_output_is_screened_before_it_can_become_follow_up_context` |
+| 383 | function | `GeminiHydrogenFreeSecurityTests.test_only_declared_client_function_tools_are_supported` |
+| 391 | function | `GeminiHydrogenFreeSecurityTests.test_preflight_project_verification_is_reused_but_rechecked_before_dispatch` |
+| 413 | function | `GeminiHydrogenFreeSecurityTests.test_streaming_uses_hydrogen_function_tools_and_provider_usage` |
+| 452 | function | `GeminiHydrogenFreeSecurityTests.test_multiple_function_call_cycles_continue_with_interaction_id` |
+| 496 | function | `GeminiHydrogenFreeSecurityTests.test_host_managed_continuation_reserves_and_settles_each_hop` |
+| 543 | function | `GeminiHydrogenFreeSecurityTests.test_quota_exhaustion_between_decode_hops_preserves_cursor_without_second_dispatch` |
+| 572 | function | `GeminiHydrogenFreeSecurityTests.test_interrupted_continuation_is_saved_and_resumed_without_replaying_input` |
+| 573 | class | `GeminiHydrogenFreeSecurityTests.test_interrupted_continuation_is_saved_and_resumed_without_replaying_input.ContinuationInterruptedError` |
+| 612 | function | `GeminiHydrogenFreeSecurityTests.test_stream_error_429_is_not_retried_or_reclassified` |
+| 633 | function | `GeminiHydrogenFreeSecurityTests.test_malformed_explicit_quota_limits_fail_closed_before_provider_dispatch` |
+| 650 | function | `GeminiHydrogenFreeSecurityTests.test_model_requested_function_arguments_are_screened_before_host_authorization` |
+| 674 | function | `GeminiHydrogenFreeSecurityTests.test_model_alias_or_unsupported_request_option_is_rejected` |
 
 ### `tests/test_gemini_hydrogen_provider.py`
 
