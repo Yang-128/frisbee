@@ -2182,22 +2182,25 @@ def chat(request: ChatRequest):
             # completed response. This prevents a new user turn from landing
             # between reservation release and assistant persistence.
             if retry_reservation is not None:
-                if full_reply:
-                    if not retry_reservation.complete_assistant_message(
-                        request.conversation_id,
-                        full_reply,
-                        project_key=project_key_for_turn,
-                    ):
-                        raise RuntimeError(
-                            "The retry reservation was lost before response persistence."
-                        )
-                    assistant_saved = True
-                else:
-                    retry_reservation.release()
+                if not retry_reservation.complete_assistant_message(
+                    request.conversation_id,
+                    full_reply,
+                    project_key=project_key_for_turn,
+                ):
+                    raise RuntimeError(
+                        "The retry reservation was lost before response persistence."
+                    )
+                assistant_saved = True
 
-            for index in range(0, len(full_reply), 40):
-                yield full_reply[index:index + 40]
-            print("[CALENDAR DEBUG] Reply stream completed.", flush=True)
+            # A retry's generation is complete once its answer is durably
+            # persisted. Record that state before streaming bytes so a client
+            # disconnect during chunk delivery cannot leave a completed retry
+            # marked as running. Ordinary chat retains its original stream-
+            # then-persist order.
+            if retry_reservation is None:
+                for index in range(0, len(full_reply), 40):
+                    yield full_reply[index:index + 40]
+                print("[CALENDAR DEBUG] Reply stream completed.", flush=True)
 
             if has_turn_usage:
                 record_turn_usage(
@@ -2229,6 +2232,11 @@ def chat(request: ChatRequest):
                 )
             if not pending_approval:
                 progress("run_completed", "completed", detail="Response ready")
+
+            if retry_reservation is not None:
+                for index in range(0, len(full_reply), 40):
+                    yield full_reply[index:index + 40]
+                print("[CALENDAR DEBUG] Reply stream completed.", flush=True)
 
         except Exception as error:
             if workflow_run:
