@@ -154,7 +154,7 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
             storage.settle_hydrogen_free_request(other, 0)
             with self.assertRaisesRegex(ValueError, "RPD"):
                 storage.reserve_hydrogen_free_request(
-                    "another-project", rpd_limit=1,
+                    "another-project", rpm_limit=2, rpd_limit=1,
                 )
 
     def test_unknown_rpm_uses_atomic_project_scoped_rolling_minute_pacing(self):
@@ -200,12 +200,12 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
     def test_unknown_provider_usage_blocks_known_tpm_budget_and_settles_once(self):
         with patch("storage.connect", self.connect):
             event = storage.reserve_hydrogen_free_request(
-                PROJECT_ID, input_tpm_limit=100,
+                PROJECT_ID, rpm_limit=100, input_tpm_limit=100,
             )
             storage.settle_hydrogen_free_request(event, None)
             with self.assertRaisesRegex(ValueError, "unknown"):
                 storage.reserve_hydrogen_free_request(
-                    PROJECT_ID, input_tpm_limit=100,
+                    PROJECT_ID, rpm_limit=100, input_tpm_limit=100,
                 )
             with self.assertRaisesRegex(ValueError, "already settled"):
                 storage.settle_hydrogen_free_request(event, None)
@@ -213,16 +213,16 @@ class GeminiHydrogenQuotaLedgerTests(unittest.TestCase):
     def test_provider_reported_input_usage_is_counted_against_tpm(self):
         with patch("storage.connect", self.connect):
             event = storage.reserve_hydrogen_free_request(
-                PROJECT_ID, input_tpm_limit=100,
+                PROJECT_ID, rpm_limit=100, input_tpm_limit=100,
             )
             storage.settle_hydrogen_free_request(event, 60)
             next_event = storage.reserve_hydrogen_free_request(
-                PROJECT_ID, input_tpm_limit=100,
+                PROJECT_ID, rpm_limit=100, input_tpm_limit=100,
             )
             storage.settle_hydrogen_free_request(next_event, 40)
             with self.assertRaisesRegex(ValueError, "TPM"):
                 storage.reserve_hydrogen_free_request(
-                    PROJECT_ID, input_tpm_limit=100,
+                    PROJECT_ID, rpm_limit=100, input_tpm_limit=100,
                 )
 
 
