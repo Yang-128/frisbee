@@ -312,10 +312,11 @@ class CompatMessage:
 class GeminiHydrogenFreeAdapter:
     """Host-controlled Interactions API with declared client-side function tools only."""
     def __init__(self, api_key, *, previous_interaction_id=None, continuation_token=None,
-                 client=None, verifier=verify_project):
+                 client=None, verifier=verify_project, initial_verification=None):
         self.api_key = api_key
         self._client, self._verifier = client, verifier
-        initial_verification = self._verifier(api_key)
+        if initial_verification is None:
+            initial_verification = self._verifier(api_key)
         initial_project_id = _get(initial_verification, "project_id")
         if not isinstance(initial_project_id, str) or not initial_project_id:
             raise HydrogenFreeTierError("The Gemini Free Tier adapter requires a verified owning project.")
