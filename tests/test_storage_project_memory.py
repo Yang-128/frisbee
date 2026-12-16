@@ -1169,6 +1169,114 @@ class StorageProjectMemoryTests(unittest.TestCase):
                     [("user", "Retry target"), ("assistant", "Retry answer")],
                 )
 
+    def test_retry_completion_rejects_invalid_owner_and_conversation_without_mutation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "retry-completion-identity.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                other_conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "Retry target", project_key="frisbee",
+                )
+                selected = storage.get_latest_user_message(conversation_id)
+                snapshot = storage.get_conversation_for_retry(
+                    conversation_id, selected["id"], project_key="frisbee",
+                )
+                reservation = storage.reserve_retry_snapshot(
+                    conversation_id, selected["id"], project_key="frisbee",
+                    expected_conversation=snapshot,
+                )
+                self.assertIsNotNone(reservation)
+                token = reservation.token
+
+                self.assertFalse(storage.complete_retry_reservation(
+                    "missing-token", conversation_id, "Invalid answer",
+                    project_key="frisbee",
+                ))
+                self.assertFalse(storage.complete_retry_reservation(
+                    token, other_conversation_id, "Wrong-conversation answer",
+                    project_key="frisbee",
+                ))
+
+                with storage.connect() as db:
+                    db.execute(
+                        """UPDATE retry_reservations SET owner_instance = ?
+                           WHERE token = ?""",
+                        ("another-process", token),
+                    )
+
+                self.assertFalse(reservation.complete_assistant_message(
+                    conversation_id, "Foreign-owner answer", project_key="frisbee",
+                ))
+                self.assertEqual(reservation.token, token)
+                with storage.connect() as db:
+                    row = db.execute(
+                        """SELECT conversation_id, owner_instance
+                           FROM retry_reservations WHERE token = ?""",
+                        (token,),
+                    ).fetchone()
+                    assistant_count = db.execute(
+                        """SELECT COUNT(*) FROM messages
+                           WHERE conversation_id = ? AND role = 'assistant'""",
+                        (conversation_id,),
+                    ).fetchone()[0]
+                    self.assertEqual(row["conversation_id"], conversation_id)
+                    self.assertEqual(row["owner_instance"], "another-process")
+                    self.assertEqual(assistant_count, 0)
+                    db.execute(
+                        """UPDATE retry_reservations SET owner_instance = ?
+                           WHERE token = ?""",
+                        (storage.PROCESS_INSTANCE_ID, token),
+                    )
+
+                self.assertTrue(reservation.complete_assistant_message(
+                    conversation_id, "Authorized retry answer", project_key="frisbee",
+                ))
+                stored = storage.get_conversation(conversation_id)
+                self.assertEqual(
+                    [(row["role"], row["content"]) for row in stored["messages"]],
+                    [("user", "Retry target"), ("assistant", "Authorized retry answer")],
+                )
+                self.assertIsNone(reservation.token)
+
+    def test_retry_reservation_cleanup_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "retry-cleanup-idempotent.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "Retry target", project_key="frisbee",
+                )
+                selected = storage.get_latest_user_message(conversation_id)
+                snapshot = storage.get_conversation_for_retry(
+                    conversation_id, selected["id"], project_key="frisbee",
+                )
+                reservation = storage.reserve_retry_snapshot(
+                    conversation_id, selected["id"], project_key="frisbee",
+                    expected_conversation=snapshot,
+                )
+                self.assertIsNotNone(reservation)
+
+                reservation.release()
+                reservation.release()
+                reservation.release()
+
+                with storage.connect() as db:
+                    count = db.execute(
+                        """SELECT COUNT(*) FROM retry_reservations
+                           WHERE conversation_id = ?""",
+                        (conversation_id,),
+                    ).fetchone()[0]
+
+                self.assertIsNone(reservation.token)
+                self.assertEqual(count, 0)
+                storage.save_message(
+                    conversation_id, "user", "Allowed after repeated cleanup.",
+                    project_key="frisbee",
+                )
+
     def test_every_conversation_reader_rejects_legacy_blob_and_invalid_utf8(self):
         cases = (
             ("blob", sqlite3.Binary(b"A" * 200_000)),
