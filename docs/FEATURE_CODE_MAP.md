@@ -154,12 +154,12 @@
 
 ### Hydrogen Free Tier project and Interactions adapter — `gemini_hydrogen_free.py`
 
-- **L98** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
-- **L116** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
-- **L134** Function argument and tool-output screening: `def safe_tool_result(value):`
-- **L207** API-key project identity, Cloud Billing and model verification: `def verify_project(api_key, *, access_token=None, http_get=None):`
-- **L312** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
-- **L360** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+- **L99** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
+- **L117** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
+- **L135** Function argument and tool-output screening: `def safe_tool_result(value):`
+- **L208** API-key project identity, Cloud Billing and model verification: `def verify_project(api_key, *, access_token=None, http_get=None):`
+- **L313** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L363** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
 
 ### Coding route authorization and data boundary — `coding_routes.py`
 
