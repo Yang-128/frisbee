@@ -687,6 +687,8 @@ class GeminiHydrogenFreeAdapter:
             if not hop_usage_known or not hop_usage_seen:
                 usage_known = False
 
+        incoming = input_total if usage_seen and usage_known else None
+        outgoing = output_total if usage_seen and usage_known else None
         identifier = _get(interaction, "id")
         if not isinstance(identifier, str) or not identifier:
             raise HydrogenFreeTierError("Google returned no continuation interaction ID.")
