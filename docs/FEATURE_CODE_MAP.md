@@ -67,13 +67,13 @@
 - **L1238** Daily quota table/query: `usage_daily.requests_limit`
 - **L1242** Daily quota table/query: `usage_daily.requests_remaining`
 - **L1246** Daily quota table/query: `usage_daily.requests_reset`
-- **L1311** Daily quota table/query: `usage_daily.tokens_limit`
+- **L1250** Daily quota table/query: `usage_daily.tokens_limit`
 - **L1252** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
 - **L1256** Daily quota table/query: `usage_daily.next_replenishment_at`
 - **L1267** Rolling request event persistence: `def record_provider_request(`
 - **L1281** Rolling usage event table/query: `INSERT INTO usage_events (`
 - **L1301** Daily quota table/query: `FROM usage_daily`
-- **L1250** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1311** Daily quota table/query: `INSERT INTO usage_daily (`
 - **L1330** Daily and rolling usage aggregation: `def get_daily_usage():`
 - **L1355** Daily quota table/query: `FROM usage_daily AS u`
 - **L1373** Rolling usage event table/query: `FROM usage_events`
