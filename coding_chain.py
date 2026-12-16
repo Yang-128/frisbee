@@ -104,12 +104,15 @@ def catalog(*, allow_hydrogen_free=False):
 def authorize(selection):
     """Revalidate canonical developer-only identity and Free Tier project status."""
     provider, model = selection["provider"], selection["model"]
-    from providers import is_developer_only_model, provider_key
+    from providers import is_developer_only_model, provider_key, provider_enabled
     if is_developer_only_model(model):
         if provider != "gemini" or model != "gemini-4-hydrogen":
             raise CodingError("Gemini 4 Hydrogen is restricted to the dedicated Gemini Developer Coding Mode surface.")
         from gemini_hydrogen_free import verify_project
-        verified = verify_project(provider_key("gemini"))
+        api_key = provider_key("gemini")
+        if not provider_enabled("gemini") or not api_key:
+            raise CodingError("The Gemini provider must be enabled with a configured API key for Hydrogen Free Tier.")
+        verified = verify_project(api_key)
         if hydrogen_quota_info()["source"] != "unknown":
             verify_quota_refresh(verified.project_id)
         return
@@ -234,7 +237,10 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
         try:
             # Recheck the current published free listing, even for the default.
             if is_developer_only_model(model):
-                authorize(selection)
+                # Hydrogen's project, billing and quota checks ran before source access;
+                # the adapter rechecks immediately before each inference dispatch.
+                if not hydrogen_selected:
+                    authorize(selection)
             else:
                 validate(selection)
             interval = interval_for(provider, model)
@@ -288,7 +294,8 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
                 from gemini_hydrogen_free import GeminiHydrogenFreeAdapter
                 return GeminiHydrogenFreeAdapter(provider_key("gemini"),
                     previous_interaction_id=interaction_id,
-                    continuation_token=continuation_token)
+                    continuation_token=continuation_token,
+                    initial_verification=verified)
             return client(provider)
 
         result = stage(number, stop, emit, source=lambda: (revision, original),
