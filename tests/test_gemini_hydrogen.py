@@ -509,7 +509,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         verifier = Mock(side_effect=[VERIFIED, VERIFIED])
         adapter = GeminiHydrogenFreeAdapter(
             "fixture-key", client=sdk, verifier=verifier,
-            initial_verification=VERIFIED,
+            initial_verification=VERIFIED, pace=lambda _seconds: None,
         )
         with (
             patch("storage.reserve_hydrogen_free_request",
