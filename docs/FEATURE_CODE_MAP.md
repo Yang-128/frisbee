@@ -163,10 +163,12 @@
 - **L53** Routing regression: `def test_complex_request_prefers_live_deepseek_1214_variant(self):`
 - **L62** Routing regression: `def test_attachments_are_classified_as_complex(self):`
 - **L72** Routing regression: `def test_image_request_filters_models_without_vision(self):`
-- **L80** Routing regression: `def test_complex_request_uses_available_stronger_model_without_deepseek(self):`
-- **L88** Routing regression: `def test_auto_route_fails_when_no_provider_is_configured(self):`
-- **L97** Routing regression: `def test_cached_routes_refresh_when_provider_is_disabled(self):`
-- **L118** Routing regression: `def test_long_multi_part_request_is_complex(self):`
+- **L80** Routing regression: `def test_document_text_remains_eligible_for_non_document_modality_models(self):`
+- **L90** Routing regression: `def test_non_deepseek_1214_name_does_not_get_deepseek_preference(self):`
+- **L102** Routing regression: `def test_complex_request_uses_available_stronger_model_without_deepseek(self):`
+- **L110** Routing regression: `def test_auto_route_fails_when_no_provider_is_configured(self):`
+- **L119** Routing regression: `def test_cached_routes_refresh_when_provider_is_disabled(self):`
+- **L140** Routing regression: `def test_long_multi_part_request_is_complex(self):`
 
 ## Current redesign targets
 

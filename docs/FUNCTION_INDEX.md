@@ -1101,10 +1101,12 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 53 | function | `AdaptiveModelRoutingTests.test_complex_request_prefers_live_deepseek_1214_variant` |
 | 62 | function | `AdaptiveModelRoutingTests.test_attachments_are_classified_as_complex` |
 | 72 | function | `AdaptiveModelRoutingTests.test_image_request_filters_models_without_vision` |
-| 80 | function | `AdaptiveModelRoutingTests.test_complex_request_uses_available_stronger_model_without_deepseek` |
-| 88 | function | `AdaptiveModelRoutingTests.test_auto_route_fails_when_no_provider_is_configured` |
-| 97 | function | `AdaptiveModelRoutingTests.test_cached_routes_refresh_when_provider_is_disabled` |
-| 118 | function | `AdaptiveModelRoutingTests.test_long_multi_part_request_is_complex` |
+| 80 | function | `AdaptiveModelRoutingTests.test_document_text_remains_eligible_for_non_document_modality_models` |
+| 90 | function | `AdaptiveModelRoutingTests.test_non_deepseek_1214_name_does_not_get_deepseek_preference` |
+| 102 | function | `AdaptiveModelRoutingTests.test_complex_request_uses_available_stronger_model_without_deepseek` |
+| 110 | function | `AdaptiveModelRoutingTests.test_auto_route_fails_when_no_provider_is_configured` |
+| 119 | function | `AdaptiveModelRoutingTests.test_cached_routes_refresh_when_provider_is_disabled` |
+| 140 | function | `AdaptiveModelRoutingTests.test_long_multi_part_request_is_complex` |
 
 ### `tests/test_preferences.py`
 
