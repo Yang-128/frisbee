@@ -6,6 +6,62 @@ Replace the current narrow, registry-led free-provider catalogue with a source-a
 
 This document is the design/acceptance contract for the implementation PR. It does not claim that the pipeline or scheduler is already implemented.
 
+
+## Product priority: discover the best free-to-use model first
+
+Provider discovery is supporting infrastructure, not the primary user outcome. Frisbee's highest-priority job is to continuously identify **the strongest models that users can actually access through a free API tier**, then proactively guide users to enable them.
+
+The daily job must therefore optimize for model discovery and model quality, not for producing the longest provider directory.
+
+For every candidate model, capture and compare:
+
+- Independent intelligence evaluations, prioritizing Artificial Analysis Intelligence Index when a directly matching model/variant has a published score.
+- Other reputable benchmark results when available, preserving benchmark name, date, methodology and exact model variant. Never fabricate or extrapolate an intelligence score.
+- Real-world task capabilities relevant to Frisbee: tool/function calling, multi-step reasoning, coding, long-context/document work, vision and structured output.
+- Whether the exact model is callable through an API without payment, recurring free quota, rate limits, account/phone/card requirements, expiry conditions and usage restrictions.
+- Availability to a user in Canada, including regional/API eligibility.
+- Measured latency, reliability and observed error rate from controlled tests, kept separate from benchmark intelligence.
+- Required provider, API protocol, setup effort, and whether Frisbee already supports the integration.
+
+Do not collapse these dimensions into one opaque score. Present a transparent shortlist with (a) intelligence/benchmark strength, (b) free API accessibility, (c) Canadian eligibility, (d) quota/limits, and (e) measured reliability. A model with a higher benchmark score but no usable free API must not outrank a slightly weaker model that the user can actually use as the recommended free option. Keep both a market-wide intelligence leaderboard and an actionable free-API shortlist.
+
+A free model is eligible for the actionable shortlist only when the exact model variant and provider route are evidenced. Distinguish:
+- free API tier confirmed by current official evidence;
+- free claim reported by a third party but not confirmed;
+- free listing/zero price only;
+- free quota exhausted or temporarily unavailable;
+- user must create/configure an account or key;
+- region not confirmed or unavailable.
+
+## Product principle: proactive guidance, minimal user effort
+
+Frisbee should behave as an action-oriented assistant, not a passive catalogue or an agent that repeatedly asks users what they want to do. It should do the research, compare options, prepare the next step, and bring the user to a clear confirmation point.
+
+For a newly discovered recommended model, the experience should:
+
+1. Explain briefly why the model is recommended, with its exact provider/model ID, evidence-backed intelligence result, free-tier terms, Canada availability, and last verification time.
+2. Determine which setup steps are already complete using only locally available, explicitly authorized app state.
+3. Prepare the provider setup flow and prefill non-secret, verified fields such as provider name, API base URL, model ID and protocol.
+4. Direct the user to the official provider signup/API-key page when account creation or a key is required.
+5. Clearly identify the one or few actions the user must take, such as creating an account, copying a key, or approving a provider connection.
+6. After explicit user confirmation, validate the configured key against the official provider endpoint, test the exact model, and configure it as an available/recommended model when successful.
+7. If an action has external, financial, privacy, account, or credential consequences, stop at a review/confirmation step. Never create accounts, accept terms, spend money, enable billing, or transmit credentials without explicit authorization.
+8. If setup cannot be automated safely, provide a direct official link and concise step-by-step instructions rather than asking an open-ended question.
+
+The user should not have to research providers, compare model IDs, discover API endpoints, or manually translate documentation into Frisbee settings. Frisbee should perform those steps and request confirmation only for decisions or actions that genuinely require the user's consent.
+
+This principle must remain honest: never claim a provider is configured, a key is valid, or a model is working until the corresponding action/test has actually succeeded.
+
+## Ranking and recommendation behavior
+
+Maintain two distinct outputs:
+
+1. **Best free API models in the market:** the highest-intelligence exact model variants with credible evidence of a genuinely free API route, including routes not yet integrated into Frisbee.
+2. **Best models ready to activate in Frisbee:** models whose provider integration is supported and whose current access/setup requirements are clear.
+
+Sort recommendations by a transparent policy that prioritizes intelligence among models that meet the user's actual free-access and regional constraints. Show trade-offs rather than hiding them in a single ranking. The user can then choose to activate a model, with Frisbee preparing the setup and asking for confirmation at the appropriate boundary.
+
+
 ## Current-state findings
 
 At base commit `c13203dc3df1eed08972d2bcb9f6efa5d08ba839`:
@@ -18,16 +74,17 @@ At base commit `c13203dc3df1eed08972d2bcb9f6efa5d08ba839`:
 
 ## Product requirements
 
-1. Discover providers and catalogues from multiple independent source families, not one master registry.
-2. Discover models from each provider's own public model endpoint/catalogue where available.
-3. Retain evidence and provenance for every provider/model claim.
-4. Separate these states: discovered, listed-free, officially-free, integration-supported, smoke-tested, currently-available, stale, failed, and retired.
-5. Never equate $0 metadata with free API access. Capture account requirements, recurring limits, rate limits, credit-card/prepayment requirements, geography, model restrictions, and terms where evidence exists.
-6. Do not invent remaining quota. Mark quota unknown unless an authoritative provider API exposes it for the user's account.
-7. Test supported APIs using bounded, low-cost requests. Never send a user's key to an untrusted or newly discovered host.
-8. Keep provider discovery independent from Frisbee's ability to call that provider. Newly discovered providers remain informational until a vetted adapter is implemented and the user configures credentials.
-9. Preserve provider-specific model IDs, endpoints, API protocols, capabilities, pricing, limits, and evidence when deduplicating a model across providers.
-10. Publish the latest durable snapshot quickly to the UI; do not run a long research job on every page load.
+1. Prioritize discovering the most intelligent exact model variants that users can access through genuinely free API tiers; provider discovery exists to support that goal.
+2. Discover providers and catalogues from multiple independent source families, not one master registry.
+3. Discover models from each provider's own public model endpoint/catalogue where available.
+4. Retain evidence and provenance for every provider/model claim.
+5. Separate these states: discovered, listed-free, officially-free, integration-supported, smoke-tested, currently-available, stale, failed, and retired.
+6. Never equate $0 metadata with free API access. Capture account requirements, recurring limits, rate limits, credit-card/prepayment requirements, geography, model restrictions, and terms where evidence exists.
+7. Do not invent remaining quota. Mark quota unknown unless an authoritative provider API exposes it for the user's account.
+8. Test supported APIs using bounded, low-cost requests. Never send a user's key to an untrusted or newly discovered host.
+9. Keep provider discovery independent from Frisbee's ability to call that provider. Newly discovered providers remain informational until a vetted adapter is implemented and the user configures credentials.
+10. Preserve provider-specific model IDs, endpoints, API protocols, capabilities, pricing, limits, and evidence when deduplicating a model across providers.
+11. Publish the latest durable snapshot quickly to the UI; do not run a long research job on every page load.
 
 ## Daily schedule
 
@@ -121,6 +178,12 @@ Expose run status and catalogue freshness to the UI/API. Include manual refresh,
 
 ## Acceptance criteria
 
+- [ ] The primary output is a ranked, evidence-backed shortlist of the strongest exact model variants with genuinely free API access; provider directory breadth is secondary.
+- [ ] Intelligence benchmarks are exact-variant, dated and attributed; missing scores remain unknown, never guessed.
+- [ ] The system distinguishes market-wide best free models from models ready to activate in Frisbee.
+- [ ] Recommendations expose free-tier terms, Canadian eligibility, quota, reliability and verification timestamps separately from intelligence scores.
+- [ ] The UI proactively prepares official signup/configuration steps and prefills verified non-secret settings; it asks for confirmation only at consent/security/financial boundaries.
+- [ ] After explicit approval, Frisbee can validate a configured key and test the exact model before marking it ready.
 - [ ] At least three independent discovery source families work without relying on Models.dev as the master catalogue.
 - [ ] Provider-owned catalogue adapters can be added without editing the central ranking/filtering logic.
 - [ ] Tests prove providers/models absent from Models.dev can still be discovered.
