@@ -562,6 +562,11 @@ def decide_extensions(request: ExtensionDecisionRequest):
 
     try:
         model = request.model or get_provider_model(request.provider)
+        if is_developer_only_model(model):
+            raise HTTPException(
+                status_code=403,
+                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
+            )
         available = get_all_tool_definitions()
         conversation = (
             get_conversation(request.conversation_id)
@@ -571,6 +576,8 @@ def decide_extensions(request: ExtensionDecisionRequest):
         return ai_decide_extensions(
             message, request.provider, model, available, history
         )
+    except HTTPException:
+        raise
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception as error:
