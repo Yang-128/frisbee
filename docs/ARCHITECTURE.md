@@ -36,7 +36,8 @@ My AI Agent consists of a Python FastAPI backend, a browser frontend, SQLite per
 | `static/` | Browser interface, styling, icons, manifest and service-worker asset |
 | `app.py` | FastAPI application, REST endpoints, static hosting, file browsing and integration endpoints |
 | `chat.py` | Chat validation, provider streaming, tool orchestration and message persistence |
-| `providers.py` | Provider clients and model selection |
+| `providers.py` | Provider clients, credential-aware catalogues and model adapters |
+| `model_routing.py` | Complexity-based selection across configured, documented free model routes |
 | `tools.py` | Combines built-in and MCP tool definitions and dispatches calls |
 | `mcp_client.py` | Communicates with the MCP server over stdio |
 | `mcp_server.py` | Implements MCP tools |

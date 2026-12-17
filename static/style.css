@@ -2650,3 +2650,67 @@ dialog button:not([type="submit"]), dialog button[type="submit"], #history-dialo
 .project-memory-toggle input {
   margin: 0;
 }
+
+
+/* Provider-independent adaptive model selection and discovery notice. */
+.smarter-model-alert {
+  margin: 14px 28px 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.smarter-model-alert[hidden] { display: none; }
+.smarter-model-alert-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.smarter-model-alert-heading strong { font-size: 13px; margin-right: auto; }
+.smarter-model-alert h2 {
+  margin: 12px 0 4px;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.smarter-model-alert p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 7px 0;
+}
+.smarter-model-alert dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.smarter-model-alert dl div {
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--panel-hover);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.smarter-model-alert dt { color: var(--muted); font-size: 10px; }
+.smarter-model-alert dd {
+  margin: 5px 0 0;
+  font-size: 13px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.smarter-model-alert a {
+  color: var(--accent);
+  font-size: 12px;
+  text-decoration: underline;
+}
+.route-note {
+  display: block;
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+@media (max-width: 700px) {
+  .smarter-model-alert { margin: 10px 12px 0; padding: 14px; }
+  .smarter-model-alert dl { grid-template-columns: 1fr; }
+}
