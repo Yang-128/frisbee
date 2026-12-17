@@ -94,6 +94,27 @@ class AdaptiveModelRoutingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Configure Groq, Gemini, or OpenRouter"):
                 model_routing.resolve_model_route("Hello.")
 
+    def test_cached_routes_refresh_when_provider_is_disabled(self):
+        models = self.candidates(deepseek=False)
+        enabled = {"gemini": True, "groq": True, "openrouter": True}
+        with (
+            patch.object(
+                model_routing, "provider_enabled",
+                side_effect=lambda provider: enabled.get(provider, False),
+            ),
+            patch.object(model_routing, "provider_key", return_value="configured-key"),
+            patch.object(
+                model_routing, "discover_free_models",
+                side_effect=lambda provider: models.get(provider, []),
+            ),
+        ):
+            model_routing.clear_model_route_cache()
+            first = model_routing.resolve_model_route("What is the capital of France?")
+            enabled["gemini"] = False
+            second = model_routing.resolve_model_route("What is the capital of France?")
+        self.assertEqual(first["provider"], "gemini")
+        self.assertEqual(second["provider"], "groq")
+
     def test_long_multi_part_request_is_complex(self):
         message = " ".join(
             ["Please review this plan"] + ["and explain each dependency and consequence"] * 8

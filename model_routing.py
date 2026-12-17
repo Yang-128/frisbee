@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from hashlib import sha256
 from threading import RLock
 from time import monotonic
 
@@ -11,6 +12,7 @@ AUTO_PROVIDER_ORDER = ("gemini", "groq", "openrouter")
 CACHE_TTL_SECONDS = 180
 _CACHE_LOCK = RLock()
 _CACHE_UPDATED = 0.0
+_CACHE_SIGNATURE: tuple[tuple[str, str], ...] = ()
 _CACHE_CANDIDATES: list[dict] = []
 
 _COMPLEX_REQUEST_RE = re.compile(
@@ -44,26 +46,41 @@ def classify_request_complexity(message: str, *, has_images=False, has_document=
 
 
 def clear_model_route_cache():
-    global _CACHE_UPDATED, _CACHE_CANDIDATES
+    global _CACHE_UPDATED, _CACHE_SIGNATURE, _CACHE_CANDIDATES
     with _CACHE_LOCK:
         _CACHE_UPDATED = 0.0
+        _CACHE_SIGNATURE = ()
         _CACHE_CANDIDATES = []
 
 
 def _configured_free_candidates():
-    global _CACHE_UPDATED, _CACHE_CANDIDATES
+    global _CACHE_UPDATED, _CACHE_SIGNATURE, _CACHE_CANDIDATES
     now = monotonic()
-    with _CACHE_LOCK:
-        if _CACHE_UPDATED and now - _CACHE_UPDATED < CACHE_TTL_SECONDS:
-            return [dict(item) for item in _CACHE_CANDIDATES]
-
-    candidates = []
+    configured = {}
     for provider_id in AUTO_PROVIDER_ORDER:
         if provider_id not in PROVIDERS:
             continue
         try:
-            if not provider_enabled(provider_id) or not provider_key(provider_id):
+            if not provider_enabled(provider_id):
                 continue
+            key = provider_key(provider_id)
+            if key:
+                configured[provider_id] = sha256(key.encode("utf-8")).hexdigest()
+        except Exception:
+            # A single provider credential-store failure must not block others.
+            continue
+    signature = tuple(sorted(configured.items()))
+    with _CACHE_LOCK:
+        if (
+            _CACHE_UPDATED
+            and signature == _CACHE_SIGNATURE
+            and now - _CACHE_UPDATED < CACHE_TTL_SECONDS
+        ):
+            return [dict(item) for item in _CACHE_CANDIDATES]
+
+    candidates = []
+    for provider_id in configured:
+        try:
             models = discover_free_models(provider_id)
         except Exception:
             # A single provider outage must not block other configured routes.
@@ -86,6 +103,7 @@ def _configured_free_candidates():
             })
     with _CACHE_LOCK:
         _CACHE_CANDIDATES = [dict(item) for item in candidates]
+        _CACHE_SIGNATURE = signature
         _CACHE_UPDATED = monotonic()
     return candidates
 
