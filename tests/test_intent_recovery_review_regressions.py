@@ -1,5 +1,6 @@
 """Regression coverage for clarification recovery review findings."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import chat
@@ -172,13 +173,14 @@ class DocumentRetryRegressionTests(unittest.TestCase):
         conversation = {
             "id": "conversation-retry",
             "messages": [
-                {"role": "user", "content": "Summarize this document.", "images": []},
-            ],
-        }
-        reloaded = {
-            "id": "conversation-retry",
-            "messages": [
-                {"role": "user", "content": "Summarize this document.", "images": []},
+                {
+                    "id": 1,
+                    "role": "user",
+                    "content": "Summarize this document.",
+                    "images": [],
+                    "document": None,
+                    "project_key": None,
+                },
             ],
         }
         request = chat.ChatRequest(
@@ -193,11 +195,16 @@ class DocumentRetryRegressionTests(unittest.TestCase):
             patch.object(
                 chat, "get_latest_user_message",
                 return_value={
-                    "role": "user", "content": "Summarize this document.",
+                    "id": 1, "role": "user", "content": "Summarize this document.",
                     "images": [], "document": None, "project_key": None,
                 },
             ),
-            patch.object(chat, "get_conversation", return_value=conversation) as get_conversation,
+            patch.object(chat, "get_conversation_for_retry", return_value=conversation) as get_conversation_for_retry,
+            patch.object(
+                chat,
+                "reserve_retry_snapshot",
+                return_value=SimpleNamespace(renew=lambda: True, release=lambda: None),
+            ),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client", return_value=object()),
             patch.object(chat, "save_message") as save,
@@ -219,8 +226,8 @@ class DocumentRetryRegressionTests(unittest.TestCase):
         execution_input = build.call_args.args[0]
         self.assertEqual(execution_input["messages"][0]["content"], "Try again with this document.")
         self.assertEqual(execution_input["messages"][0]["document"], document)
-        get_conversation.assert_called_once_with(
-            "conversation-retry", include_documents=True
+        get_conversation_for_retry.assert_called_once_with(
+            "conversation-retry", 1, project_key=None
         )
         messages = chat._build_execution_messages(execution_input)
         self.assertIn("Private reference text for this retry.", messages[0]["content"])

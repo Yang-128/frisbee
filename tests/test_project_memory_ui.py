@@ -6,10 +6,38 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ProjectMemoryComposerTests(unittest.TestCase):
+    def test_project_memory_toggle_is_unchecked_by_default(self):
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn(
+            '<input id="project-memory-toggle" type="checkbox">',
+            html,
+        )
+        self.assertNotIn(
+            '<input id="project-memory-toggle" type="checkbox" checked',
+            html,
+        )
+
+    def test_chat_request_scope_defaults_off_and_rejects_legacy_key(self):
+        from pydantic import ValidationError
+        from chat import ChatRequest
+
+        request = ChatRequest(
+            conversation_id="conversation-1",
+            message="Personal by default",
+        )
+        self.assertIsNone(request.project_key)
+
+        with self.assertRaises(ValidationError):
+            ChatRequest(
+                conversation_id="conversation-1",
+                message="Legacy scope must not be accepted",
+                project_key="my-ai-agent",
+            )
+
     def test_one_turn_flag_is_consumed_before_unsupported_image_early_return(self):
         source = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
         method = source[source.index("async function sendMessage(text) {"):source.index("\nform.addEventListener", source.index("async function sendMessage(text) {"))]
-        capture = method.index('const projectKey = projectMemoryToggle?.checked ? "my-ai-agent" : null;')
+        capture = method.index('const projectKey = projectMemoryToggle?.checked ? "frisbee" : null;')
         consume = method.index("if (projectMemoryToggle) projectMemoryToggle.checked = false;")
         guard = method.index("if (!modelInfo?.capabilities?.image)")
         early_return = method.index('alert("The selected model does not support image input.')
@@ -36,7 +64,7 @@ class ProjectMemoryComposerTests(unittest.TestCase):
         method_start = source.index("async function sendMessage(text) {")
         method_end = source.index("\nform.addEventListener", method_start)
         method = source[method_start:method_end]
-        capture = method.index('const projectKey = projectMemoryToggle?.checked ? "my-ai-agent" : null;')
+        capture = method.index('const projectKey = projectMemoryToggle?.checked ? "frisbee" : null;')
         consume = method.index("if (projectMemoryToggle) projectMemoryToggle.checked = false;")
         payload = method.index("project_key: projectKey")
         self.assertLess(capture, consume)

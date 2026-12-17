@@ -354,7 +354,7 @@
 
 ### `tests/test_project_memory_ui.py`
 
-- No imports of other local Python modules detected.
+- `chat`
 
 ### `tests/test_provider_compatibility.py`
 
@@ -423,6 +423,7 @@
 ### `tests/test_workplace_memory_security.py`
 
 - `pgp_adversarial_cases`
+- `storage`
 - `workplace_memory`
 
 ### `tool_loading.py`
