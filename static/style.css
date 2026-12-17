@@ -2714,3 +2714,5 @@ dialog button:not([type="submit"]), dialog button[type="submit"], #history-dialo
   .smarter-model-alert { margin: 10px 12px 0; padding: 14px; }
   .smarter-model-alert dl { grid-template-columns: 1fr; }
 }
+
+.smarter-model-alert a + a { margin-left: 12px; }

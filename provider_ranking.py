@@ -151,7 +151,7 @@ def ranked_providers():
                 "limits": " · ".join(limits + [note]),
                 "limit_url": source,
                 "daily_quota": rpd,
-                "daily_quota_kind": "official" if rpd is not None else "unknown",
+                "daily_quota_kind": "provider_reference" if rpd is not None else "unknown",
                 "daily_quota_scope": quota_scopes.get(key, "unknown"),
             }))
         if not options and key not in PROVIDERS:

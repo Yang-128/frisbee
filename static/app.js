@@ -276,14 +276,18 @@ async function refreshSmarterModelAlert() {
         : "Unknown";
     document.getElementById("smarter-model-note").textContent =
       "New free-catalogue candidate. It is not confirmed as more intelligent until a comparable benchmark score is verified.";
+    const quotaSourceLink = document.getElementById("smarter-model-quota-source");
+    quotaSourceLink.href = offer.limit_url || offer.url || "#";
+    quotaSourceLink.hidden = !offer.limit_url && !offer.url;
     const setupLink = document.getElementById("smarter-model-setup-link");
     setupLink.href = offer.setup_url || offer.url || "#";
     setupLink.hidden = !offer.setup_url && !offer.url;
     const configureButton = document.getElementById("smarter-model-configure");
     configureButton.hidden = !offer.supported;
-    configureButton.textContent = provider?.configured ? "Use this model" : "Configure API";
+    const providerReady = Boolean(provider?.configured && provider?.enabled);
+    configureButton.textContent = providerReady ? "Use this model" : "Configure API";
     configureButton.onclick = () => {
-      if (!provider?.configured) {
+      if (!providerReady) {
         openProviderSetup(offer.id);
         return;
       }
