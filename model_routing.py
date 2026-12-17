@@ -153,8 +153,8 @@ def resolve_model_route(message, *, has_images=False, has_document=False):
     candidates = _configured_free_candidates()
     if has_images:
         candidates = [item for item in candidates if item["capabilities"].get("image")]
-    if has_document:
-        candidates = [item for item in candidates if item["capabilities"].get("document")]
+    # Frisbee extracts document attachments into text before provider execution,
+    # so document support is a routing complexity signal, not a model modality gate.
     if not candidates:
         raise ValueError(
             "Auto model selection needs a configured provider with a verified free "

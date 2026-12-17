@@ -77,6 +77,16 @@ class AdaptiveModelRoutingTests(unittest.TestCase):
         )
         self.assertEqual(result["provider"], "gemini")
 
+    def test_document_text_remains_eligible_for_non_document_modality_models(self):
+        result = self.route(
+            "Summarize the attached report.",
+            self.candidates(deepseek=False),
+            has_document=True,
+        )
+        self.assertEqual(result["complexity"], "complex")
+        self.assertEqual(result["model"], "openai/gpt-oss-20b")
+        self.assertEqual(result["provider"], "groq")
+
     def test_non_deepseek_1214_name_does_not_get_deepseek_preference(self):
         models = self.candidates(deepseek=False)
         models["openrouter"] = [{
