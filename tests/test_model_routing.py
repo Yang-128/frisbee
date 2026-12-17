@@ -77,6 +77,18 @@ class AdaptiveModelRoutingTests(unittest.TestCase):
         )
         self.assertEqual(result["provider"], "gemini")
 
+    def test_non_deepseek_1214_name_does_not_get_deepseek_preference(self):
+        models = self.candidates(deepseek=False)
+        models["openrouter"] = [{
+            "id": "community/other-model-1214:free",
+            "name": "Other Model",
+            "context_length": 262144,
+            "capabilities": {"text": True, "tools": True},
+        }]
+        result = self.route("Research and compare the alternatives in depth.", models)
+        self.assertEqual(result["model"], "openai/gpt-oss-20b")
+        self.assertEqual(result["provider"], "groq")
+
     def test_complex_request_uses_available_stronger_model_without_deepseek(self):
         result = self.route(
             "Research and compare the alternatives in depth.",

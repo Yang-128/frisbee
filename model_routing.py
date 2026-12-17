@@ -131,7 +131,7 @@ def _complex_score(candidate):
     # Prefer DeepSeek 1214 only when the exact variant is in a live free catalogue.
     if "deepseek" in identity:
         score += 1200
-    if "1214" in identity:
+    if "deepseek" in identity and "1214" in identity:
         score += 2200
     if re.search(r"\b(?:r1|reasoning|reasoner)\b", identity):
         score += 350
