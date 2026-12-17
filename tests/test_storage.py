@@ -37,7 +37,7 @@ class ConversationTests(unittest.TestCase):
 
         conversation = storage.create_conversation()
         storage.save_message(
-            conversation, "user", text, project_key="my-ai-agent"
+            conversation, "user", text, project_key="frisbee"
         )
         with storage.connect() as db:
             db.execute(
@@ -53,11 +53,36 @@ class ConversationTests(unittest.TestCase):
             conversation, include_project_metadata=True
         )
         self.assertEqual(stored["title"], compact)
-        self.assertEqual(internal["messages"][0]["project_key"], "my-ai-agent")
+        self.assertEqual(internal["messages"][0]["project_key"], "frisbee")
         with storage.connect() as db:
             self.assertEqual(
                 db.execute("PRAGMA user_version").fetchone()[0], 3
             )
+
+    def test_legacy_project_key_migrates_to_frisbee(self):
+        conversation = storage.create_conversation()
+        storage.save_message(
+            conversation, "user", "Legacy project-scoped message.",
+            project_key="frisbee",
+        )
+        storage.save_message(
+            conversation, "assistant", "Unassociated historical message."
+        )
+
+        with storage.connect() as db:
+            db.execute(
+                "UPDATE messages SET project_key = ? WHERE conversation_id = ? AND role = 'user'",
+                ("my-ai-agent", conversation),
+            )
+
+        storage.init_db()
+        internal = storage.get_conversation(
+            conversation, include_project_metadata=True
+        )
+        self.assertEqual(
+            [message["project_key"] for message in internal["messages"]],
+            ["frisbee", None],
+        )
 
     def test_legacy_opening_prompts_migrate_to_concise_titles(self):
         text = "A long opening question " * 8 + "\n最後の質問"
