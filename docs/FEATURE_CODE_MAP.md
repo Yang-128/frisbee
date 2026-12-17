@@ -55,35 +55,35 @@
 
 ### Usage persistence and aggregation — `storage.py`
 
-- **L100** Daily quota table/query: `CREATE TABLE IF NOT EXISTS usage_daily (`
-- **L114** Turn statistics table/query: `CREATE TABLE IF NOT EXISTS usage_turns (`
-- **L125** Rolling usage event table/query: `CREATE TABLE IF NOT EXISTS usage_events (`
-- **L134** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_created`
-- **L135** Rolling usage event table/query: `ON usage_events(created_at);`
-- **L137** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
-- **L138** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
-- **L553** Daily quota persistence: `def record_usage(`
-- **L575** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L587** Daily quota table/query: `usage_daily.requests_limit`
-- **L591** Daily quota table/query: `usage_daily.requests_remaining`
-- **L595** Daily quota table/query: `usage_daily.requests_reset`
-- **L599** Daily quota table/query: `usage_daily.tokens_limit`
-- **L601** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
-- **L605** Daily quota table/query: `usage_daily.next_replenishment_at`
-- **L616** Rolling request event persistence: `def record_provider_request(`
-- **L630** Rolling usage event table/query: `INSERT INTO usage_events (`
-- **L650** Daily quota table/query: `FROM usage_daily`
-- **L660** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L679** Daily and rolling usage aggregation: `def get_daily_usage():`
-- **L704** Daily quota table/query: `FROM usage_daily AS u`
-- **L722** Rolling usage event table/query: `FROM usage_events`
-- **L729** Rolling usage event table/query: `FROM usage_events`
-- **L741** Rolling usage event table/query: `FROM usage_events`
-- **L919** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
-- **L925** Turn statistics table/query: `INSERT INTO usage_turns (`
-- **L936** Turn statistics aggregation: `def get_turn_usage():`
-- **L957** Rolling usage event table/query: `FROM usage_events`
-- **L972** Turn statistics table/query: `FROM usage_turns AS t`
+- **L124** Daily quota table/query: `CREATE TABLE IF NOT EXISTS usage_daily (`
+- **L138** Turn statistics table/query: `CREATE TABLE IF NOT EXISTS usage_turns (`
+- **L149** Rolling usage event table/query: `CREATE TABLE IF NOT EXISTS usage_events (`
+- **L158** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_created`
+- **L159** Rolling usage event table/query: `ON usage_events(created_at);`
+- **L161** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
+- **L162** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
+- **L1208** Daily quota persistence: `def record_usage(`
+- **L1230** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1242** Daily quota table/query: `usage_daily.requests_limit`
+- **L1246** Daily quota table/query: `usage_daily.requests_remaining`
+- **L1250** Daily quota table/query: `usage_daily.requests_reset`
+- **L1254** Daily quota table/query: `usage_daily.tokens_limit`
+- **L1256** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
+- **L1260** Daily quota table/query: `usage_daily.next_replenishment_at`
+- **L1271** Rolling request event persistence: `def record_provider_request(`
+- **L1285** Rolling usage event table/query: `INSERT INTO usage_events (`
+- **L1305** Daily quota table/query: `FROM usage_daily`
+- **L1315** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1334** Daily and rolling usage aggregation: `def get_daily_usage():`
+- **L1359** Daily quota table/query: `FROM usage_daily AS u`
+- **L1377** Rolling usage event table/query: `FROM usage_events`
+- **L1384** Rolling usage event table/query: `FROM usage_events`
+- **L1396** Rolling usage event table/query: `FROM usage_events`
+- **L1574** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
+- **L1580** Turn statistics table/query: `INSERT INTO usage_turns (`
+- **L1591** Turn statistics aggregation: `def get_turn_usage():`
+- **L1612** Rolling usage event table/query: `FROM usage_events`
+- **L1627** Turn statistics table/query: `FROM usage_turns AS t`
 
 ### Usage styling — `static/style.css`
 
@@ -143,7 +143,7 @@
 ## Project-scoped workplace memory
 
 - **Composer association:** `static/index.html` and `static/app.js` expose a default-off one-turn checkbox; `chat.py` validates and propagates the key to saved user and assistant messages.
-- **Persistence and retrieval:** `storage.py` adds an idempotent nullable `messages.project_key` migration and ID-only conversation enumeration plus a minimal per-conversation projection that excludes conversation title and update time; `workplace_memory.py` filters exact project-associated messages, omits conversation-level title/activity metadata, and redacts complete message content before excerpt clipping with a case-insensitive line-oriented PGP armor state machine. Strict standalone private/secret key and subkey delimiters are separated from broader malformed-header candidates; recognizable missing, truncated, embedded, punctuated, suffixed, or split-line private openers fail closed from the affected physical line. Nested/ambiguous armor and malformed, mismatched, premature, repeated, orphan, or missing footer structures fail closed. Post-footer prose, quotations, and Markdown examples containing BEGIN PGP are not structural boundaries; only independently validated complete public/private armor establishes one. Valid standalone public armor and unambiguous safe context are preserved. This is bounded delimiter sanitization, not arbitrary-secret detection.
+- **Persistence and retrieval:** `storage.py` maintains an incrementally readable `messages.content_bytes` BLOB mirror, strictly validates storage class and UTF-8 through `Connection.blobopen()` reads of at most 8,192 bytes before full-body materialization, and applies the same validation boundary to ordinary conversation, retry and project transcript readers. Startup title migrations consume only a 512-byte mirror prefix. Project-memory retrieval enforces exact project-key and permitted-role filters in SQL, the exact four-column body projection, and the 500-row/250,000-character budgets. `chat.py` revalidates and reserves retry snapshots under `BEGIN IMMEDIATE`; database triggers block concurrent message/attachment/project mutations through provider dispatch. Retry completion atomically inserts the assistant response and deletes the reservation in one `BEGIN IMMEDIATE` transaction, preventing a new user turn from interleaving between release and response persistence; insert failure rolls back and retains the reservation. Empty or whitespace-only final provider output is a failed retry unless the application produced approval/digest content; its visible error response uses the same atomic completion. Tool-call-only intermediate responses continue through the tool loop. Successful retry state is recorded before chunks are yielded, so a client disconnect cannot leave a committed retry running. Pre-stream setup failures and streaming termination release the reservation through idempotent cleanup. The reservation is process-scoped and requires a single application process per shared SQLite database. `workplace_memory.py` omits conversation-level title/activity metadata and redacts complete message content before excerpt clipping with a case-insensitive line-oriented PGP armor state machine. Strict standalone private/secret key and subkey delimiters are separated from broader malformed-header candidates; recognizable missing, truncated, embedded, punctuated, suffixed, or split-line private openers fail closed from the affected physical line. Nested/ambiguous armor and malformed, mismatched, premature, repeated, orphan, or missing footer structures fail closed. Post-footer prose, quotations, and Markdown examples containing BEGIN PGP are not structural boundaries; only independently validated complete public/private armor establishes one. Valid standalone public armor and unambiguous safe context are preserved. This is bounded delimiter sanitization, not arbitrary-secret detection.
 - **Coding-mode opt-in:** `static/coding.html` and `static/coding.js` send an independent default-off run option; `coding_routes.py`, `coding_chain.py`, and `coding_agent.py` carry bounded, explicitly untrusted historical context to the model.
 - **Regression coverage:** `tests/test_storage_project_memory.py`, `tests/test_workplace_memory.py`, `tests/test_workplace_memory_security.py`, `tests/test_chat_intent_assessment.py`, and `tests/test_project_memory_ui.py` cover storage projection, mixed-scope body/title/timestamp isolation, retry attachment snapshot reuse, retrieval, redaction, and opt-in boundaries.
 
@@ -170,15 +170,15 @@
 
 ### Coding orchestration and recovery — `coding_chain.py`
 
-- **L34** Verified Free Tier developer candidate: `def hydrogen_free_candidate():`
-- **L54** Project/model-specific quota values and unknown state: `def hydrogen_quota_info():`
-- **L104** Dispatch-time project and model revalidation: `def authorize(selection):`
-- **L152** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
+- **L35** Verified Free Tier developer candidate: `def hydrogen_free_candidate():`
+- **L55** Project/model-specific quota values and unknown state: `def hydrogen_quota_info():`
+- **L105** Dispatch-time project and model revalidation: `def authorize(selection):`
+- **L153** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
 
 ### Normal Chat exclusion — `chat.py`
 
-- **L553** Extension-assessment server-side Hydrogen denial: `def decide_extensions(request: ExtensionDecisionRequest):`
-- **L588** Normal Chat server-side Hydrogen denial: `def chat(request: ChatRequest):`
+- **L558** Extension-assessment server-side Hydrogen denial: `def decide_extensions(request: ExtensionDecisionRequest):`
+- **L593** Normal Chat server-side Hydrogen denial: `def chat(request: ChatRequest):`
 
 ## Gemini 4 Hydrogen Standard Free Tier
 
