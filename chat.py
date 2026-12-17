@@ -202,6 +202,7 @@ class ChatRequest(BaseModel):
     message: str
     model: str = ""
     provider: str = "gemini"
+    auto_route: bool = False
     selected_tools: list[str] | None = None
     images: list[str] = []
     retry_without_saving: bool = False
@@ -590,6 +591,7 @@ def chat(request: ChatRequest):
     retry_matches_persisted_turn = False
     retry_target_id = None
     retry_reservation = None
+    auto_route_result = None
     if request.retry_without_saving:
         try:
             selected_retry_message = get_latest_user_message(request.conversation_id)
@@ -762,8 +764,23 @@ def chat(request: ChatRequest):
                 status_code=409,
                 detail="The retry target or conversation changed before provider execution. Reload and retry.",
             )
+    if request.auto_route:
+        from model_routing import resolve_model_route
+        try:
+            auto_route_result = resolve_model_route(
+                message,
+                has_images=bool(images),
+                has_document=bool(document),
+            )
+        except ValueError as error:
+            if retry_reservation is not None:
+                retry_reservation.release()
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        request.provider = auto_route_result["provider"]
+        request.model = auto_route_result["model"]
+
     try:
-        if images:
+        if images and not request.auto_route:
             from providers import get_available_models
             available = get_available_models(request.provider)
             model_info = next(
@@ -2314,6 +2331,11 @@ def chat(request: ChatRequest):
                 "X-Accel-Buffering": "no",
                 "X-Run-ID": run_id,
                 "X-Progress-Protocol": "1",
+                "X-Selected-Provider": request.provider,
+                "X-Selected-Model": selected_model,
+                "X-Route-Complexity": (
+                    auto_route_result["complexity"] if auto_route_result else "manual"
+                ),
             },
             background=(
                 BackgroundTask(retry_reservation.release)

@@ -820,10 +820,7 @@ def provider_status():
             ),
             "setup_url": config.get("setup_url"),
             "key_variable": config["api_key"],
-            "models": [] if (
-                provider_id in EXTERNAL_CONNECTIONS
-                or not provider_enabled(provider_id)
-            ) else get_available_models(provider_id)
+            "models": [] if not provider_enabled(provider_id) else get_available_models(provider_id)
         }
         for provider_id, config in PROVIDERS.items()
     ]

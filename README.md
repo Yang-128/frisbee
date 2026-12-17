@@ -55,7 +55,7 @@ The vision is broader than any single release. The current application provides 
 
 - Streaming AI chat with bounded intent assessment and purposeful clarification.
 - Multiple AI providers and models, including free-model discovery and provider usage comparisons.
-- Best-available free-model selection within the selected connected provider, with manual model selection.
+- A provider-independent model picker: each model is labelled with its provider, while Auto selects a lightweight free model for everyday requests and a stronger configured free model for complex work.
 - MCP tool discovery, per-tool controls, and tool execution.
 - Web search and integrations with Google Calendar, Google Tasks, and Gmail.
 - Approval workflows for consequential Calendar changes and Gmail sending.
@@ -66,13 +66,13 @@ The vision is broader than any single release. The current application provides 
 - Conversation history, SQLite persistence, usage tracking, and optional Tauri desktop packaging.
 - Provider credentials configured through the local environment or, on macOS, optionally remembered in Keychain.
 
-**What remains a longer-term goal:** automatically routing tasks across all connected providers, selecting models without requiring users to manage provider choices, and broader autonomous task planning. The current model picker and best-available option should not be mistaken for fully automatic cross-provider orchestration.
+**Automatic model routing:** Auto mode currently routes only across configured Groq, Gemini, and OpenRouter free-model catalogues. A low-cost complexity heuristic chooses a lightweight model for routine requests and a stronger model for multi-step work; an exact DeepSeek 1214 variant is preferred only when it is present in a configured free catalogue. Manual model selection remains available. The complete daily multi-source Intelligence Index snapshot and scheduled detector are specified separately in [PR #171](https://github.com/Yang-128/frisbee/pull/171); unavailable benchmark scores and quotas remain explicitly unknown.
 
 Frisbee is designed primarily for everyday AI users—not as another developer-focused coding agent or vibe-coding platform. It aims to make powerful tools more approachable without requiring people to become prompt-engineering experts. Experimental coding functionality is separate from the primary product direction.
 
 ## Current application
 
-Frisbee is a Python/FastAPI AI assistant with a browser frontend, provider selection, MCP tools, Google integrations, conversation history, usage tracking, and an optional Tauri desktop application.
+Frisbee is a Python/FastAPI AI assistant with a browser frontend, model-first selection and provider-aware routing, MCP tools, Google integrations, conversation history, usage tracking, and an optional Tauri desktop application.
 
 The backend and conversation database run locally on macOS. "Local-first" describes the application runtime and local data storage; it does not mean model inference is performed entirely on-device. When you use an external provider or connected service, the relevant request content is sent to that provider or service under its terms.
 

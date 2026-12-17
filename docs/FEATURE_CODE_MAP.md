@@ -18,40 +18,40 @@
 
 ### Page structure — `static/index.html`
 
-- **L85** Usage page: `<section class="usage-page" id="usage-page" style="display:none">`
-- **L93** Summary container: `<div class="usage-summary" id="usage-summary"></div>`
-- **L97** Provider status container: `<div class="provider-status-grid" id="provider-status"></div>`
-- **L102** Model rows container: `<div class="usage-model-grid" id="usage-rows"></div>`
-- **L106** Refresh control: `<button class="refresh-usage" id="refresh-usage">↻ Refresh usage</button>`
+- **L102** Usage page: `<section class="usage-page" id="usage-page" style="display:none">`
+- **L110** Summary container: `<div class="usage-summary" id="usage-summary"></div>`
+- **L114** Provider status container: `<div class="provider-status-grid" id="provider-status"></div>`
+- **L119** Model rows container: `<div class="usage-model-grid" id="usage-rows"></div>`
+- **L123** Refresh control: `<button class="refresh-usage" id="refresh-usage">↻ Refresh usage</button>`
 
 ### Frontend behavior — `static/app.js`
 
-- **L2249** Page navigation: `async function showUsage() {`
-- **L2264** Return navigation: `function showChat() {`
-- **L2279** Reset countdown renderer: `function updateResetCountdowns() {`
-- **L2323** Usage data loading and rendering: `async function refreshUsage() {`
-- **L2332** Usage API request: `const refreshResponse = await fetch("/api/usage/refresh", {`
-- **L2341** Usage API request: `const response = await fetch("/api/usage");`
-- **L2393** Daily quota status: `function isDailyLimitReached(item) {`
-- **L2406** Quota availability check: `function hasKnownDailyLimit(item) {`
-- **L2513** Quota formatting: `function quotaText(used, limit) {`
-- **L2628** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
-- **L2652** Refresh event: `.addEventListener("click", refreshUsage);`
+- **L2412** Page navigation: `async function showUsage() {`
+- **L2427** Return navigation: `function showChat() {`
+- **L2442** Reset countdown renderer: `function updateResetCountdowns() {`
+- **L2486** Usage data loading and rendering: `async function refreshUsage() {`
+- **L2495** Usage API request: `const refreshResponse = await fetch("/api/usage/refresh", {`
+- **L2504** Usage API request: `const response = await fetch("/api/usage");`
+- **L2556** Daily quota status: `function isDailyLimitReached(item) {`
+- **L2569** Quota availability check: `function hasKnownDailyLimit(item) {`
+- **L2676** Quota formatting: `function quotaText(used, limit) {`
+- **L2791** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
+- **L2815** Refresh event: `.addEventListener("click", refreshUsage);`
 
 ### Backend API and refresh — `app.py`
 
-- **L897** Usage route: `@app.get("/api/usage")`
-- **L898** Usage API handler: `def daily_usage():`
-- **L900** Storage interaction: `"daily": get_daily_usage(),`
-- **L901** Storage interaction: `"turns": get_turn_usage()`
-- **L904** OpenRouter quota lookup: `def refresh_openrouter_usage():`
-- **L917** Usage route: `@app.post("/api/usage/refresh")`
-- **L918** Provider refresh handler: `def refresh_usage():`
-- **L933** Storage interaction: `record_usage(`
-- **L957** Storage interaction: `record_usage(`
-- **L974** Storage interaction: `"usage": get_daily_usage(),`
-- **L975** Storage interaction: `"turns": get_turn_usage()`
-- **L979** Provider header parser: `def _int_header(headers, name):`
+- **L894** Usage route: `@app.get("/api/usage")`
+- **L895** Usage API handler: `def daily_usage():`
+- **L897** Storage interaction: `"daily": get_daily_usage(),`
+- **L898** Storage interaction: `"turns": get_turn_usage()`
+- **L901** OpenRouter quota lookup: `def refresh_openrouter_usage():`
+- **L914** Usage route: `@app.post("/api/usage/refresh")`
+- **L915** Provider refresh handler: `def refresh_usage():`
+- **L930** Storage interaction: `record_usage(`
+- **L954** Storage interaction: `record_usage(`
+- **L971** Storage interaction: `"usage": get_daily_usage(),`
+- **L972** Storage interaction: `"turns": get_turn_usage()`
+- **L976** Provider header parser: `def _int_header(headers, name):`
 
 ### Usage persistence and aggregation — `storage.py`
 
@@ -122,6 +122,53 @@
 - **L2564** Responsive breakpoint: `@media (max-width: 700px) {`
 - **L2628** Responsive breakpoint: `@media (max-width: 390px) {`
 - **L2634** Responsive breakpoint: `@media (prefers-reduced-motion: reduce) {`
+- **L2713** Responsive breakpoint: `@media (max-width: 700px) {`
+
+## Adaptive model routing and model-first selection
+
+### Model picker and discovery notice — `static/index.html`
+
+- **L54** Model-first chat control: `<button aria-haspopup="dialog" aria-controls="model-discovery" class="model-button">Auto · task-adaptive ▾</button>`
+- **L58** Smarter-model notice: `<section id="smarter-model-alert" class="smarter-model-alert" hidden aria-live="polite">`
+
+### Frontend model selection and routing — `static/app.js`
+
+- **L237** New free-model notice: `async function refreshSmarterModelAlert() {`
+- **L423** Unified model selector: `function populateModelSelector() {`
+- **L2266** Auto-route chat payload: `auto_route: automaticModel,`
+- **L2351** Workflow model readiness: `function assertWorkflowChatReady() {`
+
+### Backend route resolution — `chat.py`
+
+- **L770** Automatic provider/model resolution: `auto_route_result = resolve_model_route(`
+- **L2336** Route diagnostics response header: `"X-Route-Complexity": (`
+
+### Complexity classifier and model scoring — `model_routing.py`
+
+- **L32** Request complexity classifier: `def classify_request_complexity(message: str, *, has_images=False, has_document=False):`
+- **L111** Light-model ranking: `def _simple_score(candidate):`
+- **L128** Complex-model ranking: `def _complex_score(candidate):`
+- **L149** Capability-aware route resolver: `def resolve_model_route(message, *, has_images=False, has_document=False):`
+
+### Provider discovery metadata — `provider_ranking.py`
+
+- **L148** Detected model identity: `"model_id": model_id,`
+- **L179** Provider credential setup link: `"setup_url": setup_urls.get(key) or (`
+- **L185** Benchmark verification status: `"intelligence_index_status": "not_verified",`
+
+### Routing regressions — `tests/test_model_routing.py`
+
+- **L7** Automatic routing test suite: `class AdaptiveModelRoutingTests(unittest.TestCase):`
+- **L48** Routing regression: `def test_everyday_request_uses_lightweight_model(self):`
+- **L53** Routing regression: `def test_complex_request_prefers_live_deepseek_1214_variant(self):`
+- **L62** Routing regression: `def test_attachments_are_classified_as_complex(self):`
+- **L72** Routing regression: `def test_image_request_filters_models_without_vision(self):`
+- **L80** Routing regression: `def test_document_text_remains_eligible_for_non_document_modality_models(self):`
+- **L90** Routing regression: `def test_non_deepseek_1214_name_does_not_get_deepseek_preference(self):`
+- **L102** Routing regression: `def test_complex_request_uses_available_stronger_model_without_deepseek(self):`
+- **L110** Routing regression: `def test_auto_route_fails_when_no_provider_is_configured(self):`
+- **L119** Routing regression: `def test_cached_routes_refresh_when_provider_is_disabled(self):`
+- **L140** Routing regression: `def test_long_multi_part_request_is_complex(self):`
 
 ## Current redesign targets
 

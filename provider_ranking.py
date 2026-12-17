@@ -8,7 +8,7 @@ from lxml import html
 
 from providers import (
     FREE_TIER_PAGES, PROVIDERS, is_listed_free_chat, is_supported_chat_model,
-    free_plan_ids, public_catalog,
+    free_plan_ids, public_catalog, provider_enabled, provider_key,
 )
 from storage import get_gemini_limits
 
@@ -139,9 +139,20 @@ def ranked_providers():
                 limits.append(f"{tpd:,} tokens/day")
             if not limits and key in ("groq", "openrouter"):
                 limits.append("Daily cap unverified")
+            quota_scopes = {
+                "groq": "per model",
+                "gemini": "per Google AI Studio project/model",
+                "openrouter": "shared across free variants on eligible accounts",
+            }
             options.append((rank, model_id, {
-                "example": model.get("name") or model_id, "strengths": uses,
-                "limits": " · ".join(limits + [note]), "limit_url": source,
+                "model_id": model_id,
+                "example": model.get("name") or model_id,
+                "strengths": uses,
+                "limits": " · ".join(limits + [note]),
+                "limit_url": source,
+                "daily_quota": rpd,
+                "daily_quota_kind": "provider_reference" if rpd is not None else "unknown",
+                "daily_quota_scope": quota_scopes.get(key, "unknown"),
             }))
         if not options and key not in PROVIDERS:
             continue
@@ -151,7 +162,33 @@ def ranked_providers():
             rank = (False, -1, 0)
             details = {"example": "", "strengths": "Free model details unavailable.",
                        "limits": "Daily cap unverified.", "limit_url": url}
-        offers.append((rank, {"id": key, "name": PROVIDERS.get(key, provider)["name"], "supported": key in PROVIDERS,
-                              "url": url, "comparable": rank[0], **details}))
+        setup_urls = {
+            "groq": "https://console.groq.com/keys",
+            "gemini": "https://aistudio.google.com/apikey",
+            "openrouter": "https://openrouter.ai/settings/keys",
+        }
+        supported = key in PROVIDERS
+        configured = bool(provider_key(key)) if supported else False
+        offers.append((rank, {
+            "id": key,
+            "name": PROVIDERS.get(key, provider)["name"],
+            "supported": supported,
+            "configured": configured,
+            "enabled": provider_enabled(key) if supported else False,
+            "url": url,
+            "setup_url": setup_urls.get(key) or (
+                PROVIDERS.get(key, {}).get("setup_url") if supported else None
+            ),
+            "comparable": rank[0],
+            # No Artificial Analysis score is available in this discovery path.
+            "intelligence_index": None,
+            "intelligence_index_status": "not_verified",
+            "free_access_status": (
+                "official_plan_listing" if key in ("groq", "gemini")
+                else "zero_price_catalogue" if key == "openrouter"
+                else "third_party_free_listing"
+            ),
+            **details,
+        }))
     offers.sort(key=lambda item: (-item[0][0], -item[0][1], item[1]["name"].casefold()))
     return [offer for _, offer in offers]

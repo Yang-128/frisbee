@@ -118,7 +118,7 @@ providerSelector.innerHTML = `
   <option value="openrouter">OpenRouter</option>
   <option value="__manage__">Provider Manager…</option>
 `;
-form.parentElement.insertBefore(providerSelector, form);
+/* Provider selection remains internal; users choose a model, not a provider. */
 
 const modelSelector = document.createElement("select");
 modelSelector.id = "model-selector";
@@ -232,6 +232,80 @@ function getSelectedModelInfo() {
     freeCatalogs.get(selectedProvider)?.models.find(model => model.id === selectedModel);
 }
 
+
+const smarterModelAlert = document.getElementById("smarter-model-alert");
+async function refreshSmarterModelAlert() {
+  if (!smarterModelAlert) return;
+  try {
+    const response = await fetch("/api/free-providers", {cache: "no-store"});
+    if (!response.ok) return;
+    const data = await response.json();
+    const offers = (data.providers || []).filter(item => item?.model_id && item?.id);
+    if (!offers.length) return;
+    const ids = offers.map(item => item.id + ":" + item.model_id);
+    const storageKey = "frisbee-free-model-alert-v1";
+    let previous = null;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) previous = parsed;
+      }
+    } catch { /* Browser storage is optional. */ }
+    try { localStorage.setItem(storageKey, JSON.stringify(ids)); }
+    catch { /* Browser storage is optional. */ }
+    // The first scan displays the leading catalogue candidate; later scans
+    // display a newly added candidate. This is discovery, not proof of score.
+    const offer = offers.find(item =>
+      !previous || !previous.includes(item.id + ":" + item.model_id)
+    );
+    if (!offer) return;
+
+    const provider = providerConfigs[offer.id];
+    document.getElementById("smarter-model-name").textContent =
+      offer.example || offer.model_id;
+    document.getElementById("smarter-model-provider").textContent =
+      offer.name || provider?.name || offer.id;
+    document.getElementById("smarter-model-index").textContent =
+      Number.isFinite(offer.intelligence_index)
+        ? String(offer.intelligence_index) : "Not yet verified";
+    document.getElementById("smarter-model-quota").textContent =
+      Number.isFinite(offer.daily_quota)
+        ? offer.daily_quota.toLocaleString() + " RPD · " +
+          (offer.daily_quota_scope || "scope unknown")
+        : "Unknown";
+    document.getElementById("smarter-model-note").textContent =
+      "New free-catalogue candidate. It is not confirmed as more intelligent until a comparable benchmark score is verified.";
+    const quotaSourceLink = document.getElementById("smarter-model-quota-source");
+    quotaSourceLink.href = offer.limit_url || offer.url || "#";
+    quotaSourceLink.hidden = !offer.limit_url && !offer.url;
+    const setupLink = document.getElementById("smarter-model-setup-link");
+    setupLink.href = offer.setup_url || offer.url || "#";
+    setupLink.hidden = !offer.setup_url && !offer.url;
+    const configureButton = document.getElementById("smarter-model-configure");
+    configureButton.hidden = !offer.supported;
+    const providerReady = Boolean(provider?.configured && provider?.enabled);
+    configureButton.textContent = providerReady ? "Use this model" : "Configure API";
+    configureButton.onclick = () => {
+      if (!providerReady) {
+        openProviderSetup(offer.id);
+        return;
+      }
+      selectedProvider = offer.id;
+      selectedModel = offer.model_id;
+      automaticModel = false;
+      populateModelSelector();
+      smarterModelAlert.hidden = true;
+    };
+    smarterModelAlert.hidden = false;
+  } catch (error) {
+    console.warn("Could not refresh smarter-model notice", error);
+  }
+}
+document.getElementById("smarter-model-dismiss").addEventListener("click", () => {
+  smarterModelAlert.hidden = true;
+});
+
 const checkModels = document.getElementById("check-models");
 const catalogStatus = document.getElementById("catalog-status");
 const catalogResults = document.getElementById("catalog-results");
@@ -342,26 +416,54 @@ async function checkCatalog(showResults) {
 checkModels.addEventListener("click", () => checkCatalog(true));
 priority.addEventListener("change", renderDiscoveredModels);
 
+function modelChoiceKey(providerId, modelId) {
+  return providerId + "::" + modelId;
+}
+
 function populateModelSelector() {
-  const provider = providerConfigs[selectedProvider];
-  const catalog = freeCatalogs.get(selectedProvider);
-  const free = catalog?.models || [];
-  const preferred = free.find(model => model.id === provider?.default_model);
-  const recommended = catalog?.configured ? (preferred || free[0]) : preferred;
   const choices = new Map();
-  for (const model of [...(catalog?.configured ? free : []), ...(provider?.models || [])]) {
-    if (!choices.has(model.id)) choices.set(model.id, model);
+  for (const provider of Object.values(providerConfigs)) {
+    if (!provider.enabled || !provider.configured) continue;
+    const freeModels = freeCatalogs.get(provider.id)?.models || [];
+    const freeIds = new Set(freeModels.map(model => model.id));
+    for (const model of [...(provider.models || []), ...freeModels]) {
+      if (!model?.id) continue;
+      const key = modelChoiceKey(provider.id, model.id);
+      if (!choices.has(key)) {
+        const tier = freeIds.has(model.id)
+          ? "free tier"
+          : model.free === true ? "listed free" : "check pricing";
+        choices.set(key, {
+          providerName: providerDisplayName(provider),
+          model,
+          tier
+        });
+      }
+    }
   }
-  if (!automaticModel && !choices.has(selectedModel)) automaticModel = true;
-  if (automaticModel) selectedModel = provider?.default_model || recommended?.id || "";
-  const defaultName = provider?.display_model || recommended?.name || "Best available";
-  modelSelector.replaceChildren(new Option("Default · " + defaultName, "__default__"));
-  for (const model of choices.values()) {
-    const tier = free.some(item => item.id === model.id) ? " · free tier" : " · check pricing";
-    modelSelector.add(new Option((model.name || model.id) + tier, model.id));
+
+  const selectedKey = modelChoiceKey(selectedProvider, selectedModel);
+  if (!automaticModel && !choices.has(selectedKey)) automaticModel = true;
+  if (automaticModel) selectedModel = "";
+
+  modelSelector.replaceChildren(new Option(
+    "Auto · lightweight for everyday tasks, stronger for complex requests",
+    "__auto__"
+  ));
+  const ordered = [...choices.entries()].sort((a, b) =>
+    (a[1].model.name || a[1].model.id).localeCompare(b[1].model.name || b[1].model.id) ||
+    a[1].providerName.localeCompare(b[1].providerName) ||
+    a[1].model.id.localeCompare(b[1].model.id)
+  );
+  for (const [key, item] of ordered) {
+    modelSelector.add(new Option(
+      (item.model.name || item.model.id) + " · " + item.providerName + " · " + item.tier,
+      key
+    ));
   }
-  modelSelector.add(new Option("Check free models…", discoverOption));
-  modelSelector.value = automaticModel ? "__default__" : selectedModel;
+  modelSelector.add(new Option("Find free models…", discoverOption));
+  modelSelector.add(new Option("Manage providers…", "__manage__"));
+  modelSelector.value = automaticModel ? "__auto__" : selectedKey;
   updateModelDisplay();
 }
 
@@ -373,14 +475,17 @@ providerStatus.textContent = "Checking providers...";
 form.parentElement.insertBefore(providerStatus, form);
 
 function updateModelDisplay() {
+  if (automaticModel) {
+    modelButton.textContent = "Auto · task-adaptive ▾";
+    modelButton.title =
+      "Automatically selects a lightweight configured free model for everyday requests and a stronger free model for complex requests.";
+    return;
+  }
   const provider = providerConfigs[selectedProvider];
-  const providerName = provider
-    ? providerDisplayName(provider)
-    : "No provider selected";
-  const model = getSelectedModelInfo()?.name || (selectedModel === provider?.default_model ? provider?.display_model : selectedModel) || "No model selected";
-
-  modelButton.textContent = `${providerName} · ${model}`;
-  modelButton.title = `Active provider: ${providerName}\nModel: ${model}`;
+  const providerName = provider ? providerDisplayName(provider) : selectedProvider;
+  const model = getSelectedModelInfo()?.name || selectedModel || "No model selected";
+  modelButton.textContent = `${model} · ${providerName} ▾`;
+  modelButton.title = `Model: ${model}\nProvider: ${providerName}`;
 }
 
 function providerDisplayName(provider) {
@@ -817,15 +922,30 @@ async function findProviders() {
 document.getElementById("find-providers").addEventListener("click", findProviders);
 
 modelSelector.addEventListener("change", () => {
-  if (modelSelector.value === discoverOption) {
-    modelSelector.value = automaticModel ? "__default__" : selectedModel;
+  const value = modelSelector.value;
+  if (value === discoverOption) {
+    modelSelector.value = automaticModel
+      ? "__auto__" : modelChoiceKey(selectedProvider, selectedModel);
     openModelDiscovery();
     return;
   }
-  automaticModel = modelSelector.value === "__default__";
-  if (!automaticModel) selectedModel = modelSelector.value;
+  if (value === "__manage__") {
+    modelSelector.value = automaticModel
+      ? "__auto__" : modelChoiceKey(selectedProvider, selectedModel);
+    openProviderManagement();
+    return;
+  }
+  if (value === "__auto__") {
+    automaticModel = true;
+    selectedModel = "";
+  } else {
+    const separator = value.indexOf("::");
+    if (separator < 1) return;
+    selectedProvider = value.slice(0, separator);
+    selectedModel = value.slice(separator + 2);
+    automaticModel = false;
+  }
   populateModelSelector();
-  if (automaticModel && !selectedModel) openModelDiscovery();
 });
 
 async function refreshProviderStatus() {
@@ -862,16 +982,26 @@ async function refreshProviderStatus() {
       keyList.append(entry);
     }
     const current = providerConfigs[selectedProvider];
+    const configuredProviders = providers.filter(
+      provider => provider.enabled && provider.configured
+    );
 
-    providerStatus.textContent = current
-      ? (current.configured ? "● API key configured" : "○ API key missing")
-      : "Provider unavailable";
+    providerStatus.textContent = automaticModel
+      ? (configuredProviders.length
+        ? "● Auto routing · " + configuredProviders.length + " provider(s) ready"
+        : "○ Configure a provider API key")
+      : current
+        ? (current.configured ? "● API key configured" : "○ API key missing")
+        : "Provider unavailable";
 
-    providerStatus.className = current?.configured
-      ? "provider-ready"
-      : "provider-missing";
+    providerStatus.className = (automaticModel
+      ? configuredProviders.length > 0
+      : Boolean(current?.configured))
+        ? "provider-ready"
+        : "provider-missing";
 
     populateModelSelector();
+    void refreshSmarterModelAlert();
     if (current?.configured) void checkCatalog(false);
 
   } catch (error) {
@@ -2053,8 +2183,18 @@ async function sendMessage(text) {
   // Consume the one-turn association before validation or setup can return.
   if (projectMemoryToggle) projectMemoryToggle.checked = false;
 
-  if (!selectedProvider || !providerConfigs[selectedProvider]?.enabled) {
-    alert("Enable a provider before sending a message.");
+  const configuredProviders = Object.values(providerConfigs).filter(
+    provider => provider.enabled && provider.configured
+  );
+  if (automaticModel ? !configuredProviders.length : (
+    !selectedProvider ||
+    !providerConfigs[selectedProvider]?.enabled ||
+    !providerConfigs[selectedProvider]?.configured
+  )) {
+    alert(automaticModel
+      ? "Configure at least one supported provider API key to use automatic model selection."
+      : "Configure the selected provider API key before sending a message.");
+    openProviderManagement();
     return;
   }
 
@@ -2062,7 +2202,7 @@ async function sendMessage(text) {
   const documentPath = workflowRunId ? null : pendingDocument;
   const attachedFiles = workflowRunId ? [] : [...pendingImages];
 
-  if (attachedFiles.length) {
+  if (attachedFiles.length && !automaticModel) {
     const modelInfo = getSelectedModelInfo();
     if (!modelInfo?.capabilities?.image) {
       alert("The selected model does not support image input. Please choose a vision-capable model.");
@@ -2123,6 +2263,7 @@ async function sendMessage(text) {
         document_path: documentPath,
         provider: selectedProvider,
         model: selectedModel,
+        auto_route: automaticModel,
         project_key: projectKey,
         ...(workflowRunId ? {workflow_run_id: workflowRunId} : {})
       })
@@ -2137,6 +2278,18 @@ async function sendMessage(text) {
 
     if (!response.body) {
       throw new Error("Streaming is not supported by this browser");
+    }
+
+    const routeProvider = response.headers.get("X-Selected-Provider");
+    const routeModel = response.headers.get("X-Selected-Model");
+    const routeComplexity = response.headers.get("X-Route-Complexity");
+    if (routeComplexity && routeComplexity !== "manual" && routeProvider && routeModel) {
+      const routeNote = document.createElement("small");
+      routeNote.className = "route-note";
+      routeNote.textContent = "Auto selected " + routeModel + " · " +
+        (providerConfigs[routeProvider]?.name || routeProvider) +
+        " (" + routeComplexity + " request)";
+      responseMessage.insertBefore(routeNote, progressNode);
     }
 
     const runId = response.headers.get("X-Run-ID");
@@ -2197,10 +2350,20 @@ async function sendWorkflowMessage(text, runId) {
 
 function assertWorkflowChatReady() {
   if (busy) throw new Error("Wait for the current chat response before running a workflow.");
-  if (!selectedProvider || !providerConfigs[selectedProvider]?.enabled) {
-    throw new Error("Enable a provider before running a workflow.");
+  const configured = Object.values(providerConfigs).some(
+    provider => provider.enabled && provider.configured
+  );
+  if (automaticModel && !configured) {
+    throw new Error("Configure at least one provider API key before using automatic model selection.");
   }
-  if (!selectedModel) throw new Error("Select a model before running a workflow.");
+  if (!automaticModel && (
+    !selectedProvider ||
+    !providerConfigs[selectedProvider]?.enabled ||
+    !providerConfigs[selectedProvider]?.configured ||
+    !selectedModel
+  )) {
+    throw new Error("Configure a provider and select an available model before running a workflow.");
+  }
 }
 
 form.addEventListener("submit", event => {

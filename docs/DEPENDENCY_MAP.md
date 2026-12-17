@@ -53,6 +53,7 @@
 - `gmail_approval`
 - `gmail_digest`
 - `intent_assessment`
+- `model_routing`
 - `preferences`
 - `providers`
 - `school_timetable`
@@ -130,6 +131,10 @@
 - `google_integrations`
 - `storage`
 - `web_search`
+
+### `model_routing.py`
+
+- `providers`
 
 ### `preferences.py`
 
@@ -287,6 +292,10 @@
 
 - `chat`
 - `intent_assessment`
+
+### `tests/test_model_routing.py`
+
+- `model_routing`
 
 ### `tests/test_preferences.py`
 

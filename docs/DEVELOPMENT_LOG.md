@@ -1,3 +1,13 @@
+## 2026-12-17 — Add adaptive model routing and provider-independent model selection
+
+- Replaced the visible provider picker with one model-first selector. Manual choices show the provider after the model name; provider identity remains internal for credentials, API adapters, usage accounting and execution.
+- Added Auto mode. A bounded deterministic complexity heuristic sends routine requests to a lightweight model and multi-step, long, image or document requests to a stronger model. It prefers an exact DeepSeek 1214 model only when that model is returned by an enabled, configured provider's live free catalogue; the router never fabricates an ID or substitutes a paid route.
+- Automatic routing is limited to configured Groq, Gemini and OpenRouter routes whose current discovery logic marks models as free. It fails with an actionable setup message when no eligible route exists. Manual model selection remains available.
+- Added a new-model notice in the chat page. It shows the detected model, provider, Intelligence Index and daily quota, and links to official provider setup; an unconfigured supported provider opens the existing API connection workflow. The browser establishes an initial local catalogue baseline and displays later additions.
+- Extended free-provider discovery records with the exact representative model ID, setup URL, configured state, daily quota value/scope and an explicit unverified Intelligence Index field. The existing capability/quota ranking is not described as an Intelligence Index.
+- The notice currently consumes the existing live free-provider discovery result. PR #171's daily scheduled full-catalogue benchmark snapshot and broader source adapters remain a separate implementation scope; missing scores and RPD values stay unknown.
+- Added unit tests for simple/complex classification, DeepSeek 1214 preference, attachment capability filtering and unavailable routes. Local test execution and generated-index regeneration were not available in this GitHub-only edit session; exact-head CI validation is pending.
+
 ## 2026-12-15 — Reject empty retry responses before atomic completion (PR #169)
 
 - **Root cause (M-01):** the retry success path treated full_reply == an empty string as a successful no-op, explicitly released the reservation without inserting an assistant row, then continued to run_completed. Truthy whitespace-only output was also inserted as if it were a valid answer.

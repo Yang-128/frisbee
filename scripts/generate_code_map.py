@@ -48,6 +48,7 @@ def file_purpose(name):
         "apps.py": "Logical app registry and stable capability metadata.",
         "preferences.py": "Validated response-detail preferences and persistence.",
         "tests/test_storage.py": "Tests conversation persistence with a temporary database.",
+        "tests/test_model_routing.py": "Tests adaptive model selection, request complexity, and model capability filtering.",
         "tests/test_workflows.py": "Tests saved workflow validation, inputs, and prompts.",
         ".env.example": "Template for local environment variables.",
         ".gitignore": "Excludes local secrets, data, caches, and generated files.",
@@ -73,6 +74,7 @@ def file_purpose(name):
         "gmail_digest.py": "Gmail message digest retrieval and summarization.",
         "google_integrations.py": "Google OAuth, Calendar, Tasks, and Gmail API operations.",
         "intent_assessment.py": "Provider-agnostic intent assessment and clarification recovery.",
+        "model_routing.py": "Selects configured free models according to request complexity and input capabilities.",
         "mcp_client.py": "MCP client connection and tool invocation.",
         "mcp_server.py": "MCP server and local integration tool definitions.",
         "provider_configuration.py": "Provider configuration and model-selection settings.",
@@ -480,6 +482,40 @@ def generate_feature_code_map():
         (r'^\.provider-status-grid\b', "Provider grid"),
         (r'^\.provider-status-card\b', "Provider cards"),
         (r'@media', "Responsive breakpoint"),
+    ])
+
+    output.extend([
+        "## Adaptive model routing and model-first selection",
+        "",
+    ])
+    section("Model picker and discovery notice", "static/index.html", [
+        (r'id="smarter-model-alert"', "Smarter-model notice"),
+        (r'class="model-button"', "Model-first chat control"),
+    ])
+    section("Frontend model selection and routing", "static/app.js", [
+        (r'function populateModelSelector', "Unified model selector"),
+        (r'async function refreshSmarterModelAlert', "New free-model notice"),
+        (r'auto_route: automaticModel', "Auto-route chat payload"),
+        (r'function assertWorkflowChatReady', "Workflow model readiness"),
+    ])
+    section("Backend route resolution", "chat.py", [
+        (r'auto_route_result = resolve_model_route', "Automatic provider/model resolution"),
+        (r'"X-Route-Complexity"', "Route diagnostics response header"),
+    ])
+    section("Complexity classifier and model scoring", "model_routing.py", [
+        (r'^def classify_request_complexity', "Request complexity classifier"),
+        (r'^def _simple_score', "Light-model ranking"),
+        (r'^def _complex_score', "Complex-model ranking"),
+        (r'^def resolve_model_route', "Capability-aware route resolver"),
+    ])
+    section("Provider discovery metadata", "provider_ranking.py", [
+        (r'"model_id": model_id', "Detected model identity"),
+        (r'"intelligence_index_status"', "Benchmark verification status"),
+        (r'"setup_url": setup_urls', "Provider credential setup link"),
+    ])
+    section("Routing regressions", "tests/test_model_routing.py", [
+        (r'^class AdaptiveModelRoutingTests', "Automatic routing test suite"),
+        (r'^    def test_', "Routing regression"),
     ])
 
     output.extend([

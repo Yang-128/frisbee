@@ -51,9 +51,26 @@
       <div class="top-right">
         <a href="/coding" id="coding-mode-link" class="coding-link">Coding workspace <span aria-hidden="true">↗</span></a>
         <span class="status"><i></i> Online</span>
-        <button aria-haspopup="dialog" aria-controls="model-discovery" class="model-button">Gemini · Flash-Lite ▾</button>
+        <button aria-haspopup="dialog" aria-controls="model-discovery" class="model-button">Auto · task-adaptive ▾</button>
       </div>
     </header>
+
+    <section id="smarter-model-alert" class="smarter-model-alert" hidden aria-live="polite">
+      <div class="smarter-model-alert-heading">
+        <strong>Smarter free model detected</strong>
+        <button type="button" id="smarter-model-configure" class="refresh-usage">Configure API</button>
+        <button type="button" id="smarter-model-dismiss" class="refresh-usage" aria-label="Dismiss notice">×</button>
+      </div>
+      <h2 id="smarter-model-name"></h2>
+      <p id="smarter-model-provider"></p>
+      <dl>
+        <div><dt>Intelligence Index</dt><dd id="smarter-model-index">Not yet verified</dd></div>
+        <div><dt>Daily quota</dt><dd id="smarter-model-quota">Unknown</dd></div>
+      </dl>
+      <p id="smarter-model-note"></p>
+      <a id="smarter-model-quota-source" target="_blank" rel="noopener noreferrer">Quota source</a>
+      <a id="smarter-model-setup-link" target="_blank" rel="noopener noreferrer">Open official provider setup</a>
+    </section>
 
     <section class="conversation" id="conversation">
       <div class="welcome" id="welcome">
