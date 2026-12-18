@@ -90,7 +90,10 @@ def environment(now=None):
     }
 
 
-def project_get(*, billing=None, project=None, key_parent=None, models=None):
+_UNSET = object()
+
+
+def project_get(*, billing=None, project=_UNSET, key_parent=None, models=None):
     def get(url, *, params=None, headers=None, **_kwargs):
         if url == API_KEYS_LOOKUP:
             return Response({
@@ -98,7 +101,7 @@ def project_get(*, billing=None, project=None, key_parent=None, models=None):
                 "name": f"projects/{PROJECT_NUMBER}/locations/global/keys/key-id",
             })
         if url == RESOURCE_MANAGER + PROJECT_NUMBER:
-            return Response(project if project is not None else {
+            return Response(project if project is not _UNSET else {
                 "name": f"projects/{PROJECT_NUMBER}",
                 "projectId": PROJECT_ID, "state": "ACTIVE",
             })
@@ -704,7 +707,6 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             {"name": f"projects/{PROJECT_NUMBER}", "projectId": PROJECT_ID, "state": 1},
             {"name": f"projects/{PROJECT_NUMBER}", "projectId": PROJECT_ID, "state": "DELETE_REQUESTED"},
             {"name": f"projects/{PROJECT_NUMBER}", "projectId": PROJECT_ID, "state": "UNKNOWN"},
-            {"name": f"projects/{PROJECT_NUMBER}", "projectId": PROJECT_ID, "state": "ACTIVE"},
             [],
             "unexpected response",
             None,
@@ -755,6 +757,43 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             with self.assertRaises(HydrogenFreeTierError) as unexpected:
                 verify_project(secret, access_token="token", http_get=unexpected_get)
         self.assertNotIn(secret, str(unexpected.exception))
+
+    def test_resource_manager_permission_denial_timeout_and_malformed_json_fail_closed(self):
+        normal_get = project_get()
+        secret = "fixture-raw-api-key-never-return-or-log"
+
+        class DeniedProjectResponse:
+            def raise_for_status(self):
+                request = httpx.Request("GET", RESOURCE_MANAGER + PROJECT_NUMBER)
+                response = httpx.Response(403, request=request)
+                raise httpx.HTTPStatusError(secret, request=request, response=response)
+
+            def json(self):
+                raise AssertionError("Permission-denied body must not be parsed.")
+
+        class MalformedProjectResponse(Response):
+            def json(self):
+                raise ValueError("Malformed project JSON included " + secret)
+
+        cases = (
+            lambda url, **kwargs: (
+                DeniedProjectResponse()
+                if url == RESOURCE_MANAGER + PROJECT_NUMBER else normal_get(url, **kwargs)
+            ),
+            lambda url, **kwargs: (
+                MalformedProjectResponse({})
+                if url == RESOURCE_MANAGER + PROJECT_NUMBER else normal_get(url, **kwargs)
+            ),
+            lambda url, **kwargs: (
+                (_ for _ in ()).throw(httpx.TimeoutException(secret))
+                if url == RESOURCE_MANAGER + PROJECT_NUMBER else normal_get(url, **kwargs)
+            ),
+        )
+        for failing_get in cases:
+            with patch.dict(os.environ, environment(), clear=True):
+                with self.assertRaises(HydrogenFreeTierError) as caught:
+                    verify_project(secret, access_token="token", http_get=failing_get)
+            self.assertNotIn(secret, str(caught.exception))
 
     def test_api_key_must_resolve_to_a_cloud_project(self):
         for parent in ("projects/not-a-number", "projects/987654321/locations/global"):
@@ -1765,7 +1804,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         continued_sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
             [stream_event(first)], [stream_event(second)],
         ])))
-        verifier = Mock(side_effect=[current, current, changed])
+        verifier = Mock(side_effect=[current, current, current, changed])
         adapter = GeminiHydrogenFreeAdapter(
             "fixture-key", client=continued_sdk, verifier=verifier,
             initial_verification=current, pace=lambda _seconds: None,
@@ -1789,12 +1828,16 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
 
         # An independently expiring attestation also blocks a new HTTP hop.
         expired_verifier = Mock(side_effect=[
-            current, HydrogenFreeTierError("operator attestation expired"),
+            current, current, current, HydrogenFreeTierError("operator attestation expired"),
         ])
-        expired_sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[
-            stream_event(completed_interaction(
-                "expired-evidence-hop", output_text="must not be requested",
-            ))
+        expired_sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
+            [stream_event(completed_interaction(
+                "attestation-hop-1", status="requires_continuation",
+                input_tokens=8, output_tokens=2, continuation_token="attestation-cursor",
+            ))],
+            [stream_event(completed_interaction(
+                "attestation-hop-2", output_text="must not be requested",
+            ))],
         ])))
         expired_adapter = GeminiHydrogenFreeAdapter(
             "fixture-key", client=expired_sdk, verifier=expired_verifier,
@@ -1802,7 +1845,8 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             public_source_verifier=lambda: True,
         )
         with (
-            patch("storage.reserve_hydrogen_free_request", return_value="attestation-reservation"),
+            patch("storage.reserve_hydrogen_free_request",
+                  side_effect=["attestation-hop-1", "attestation-hop-2"]) as attestation_reserve,
             patch("storage.release_hydrogen_free_request") as attestation_release,
             patch("storage.settle_hydrogen_free_request") as attestation_settle,
         ):
@@ -1811,9 +1855,10 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                     {"role": "system", "content": "System"},
                     {"role": "user", "content": "Attestation expired after chain creation."},
                 ], TOOLS)
-        expired_sdk.interactions.create.assert_not_called()
-        attestation_release.assert_called_once_with("attestation-reservation")
-        attestation_settle.assert_not_called()
+        self.assertEqual(expired_sdk.interactions.create.call_count, 1)
+        self.assertEqual(attestation_reserve.call_count, 2)
+        attestation_release.assert_called_once_with("attestation-hop-2")
+        attestation_settle.assert_called_once_with("attestation-hop-1", 8)
 
     def test_model_requested_function_arguments_are_screened_before_host_authorization(self):
         interaction = completed_interaction(
