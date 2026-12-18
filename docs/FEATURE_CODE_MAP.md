@@ -40,88 +40,88 @@
 
 ### Backend API and refresh — `app.py`
 
-- **L897** Usage route: `@app.get("/api/usage")`
-- **L898** Usage API handler: `def daily_usage():`
-- **L900** Storage interaction: `"daily": get_daily_usage(),`
-- **L901** Storage interaction: `"turns": get_turn_usage()`
-- **L904** OpenRouter quota lookup: `def refresh_openrouter_usage():`
-- **L917** Usage route: `@app.post("/api/usage/refresh")`
-- **L918** Provider refresh handler: `def refresh_usage():`
-- **L933** Storage interaction: `record_usage(`
-- **L957** Storage interaction: `record_usage(`
-- **L974** Storage interaction: `"usage": get_daily_usage(),`
-- **L975** Storage interaction: `"turns": get_turn_usage()`
-- **L979** Provider header parser: `def _int_header(headers, name):`
+- **L902** Usage route: `@app.get("/api/usage")`
+- **L903** Usage API handler: `def daily_usage():`
+- **L905** Storage interaction: `"daily": get_daily_usage(),`
+- **L906** Storage interaction: `"turns": get_turn_usage()`
+- **L909** OpenRouter quota lookup: `def refresh_openrouter_usage():`
+- **L922** Usage route: `@app.post("/api/usage/refresh")`
+- **L923** Provider refresh handler: `def refresh_usage():`
+- **L938** Storage interaction: `record_usage(`
+- **L962** Storage interaction: `record_usage(`
+- **L979** Storage interaction: `"usage": get_daily_usage(),`
+- **L980** Storage interaction: `"turns": get_turn_usage()`
+- **L984** Provider header parser: `def _int_header(headers, name):`
 
 ### Usage persistence and aggregation — `storage.py`
 
-- **L125** Daily quota table/query: `CREATE TABLE IF NOT EXISTS usage_daily (`
-- **L139** Turn statistics table/query: `CREATE TABLE IF NOT EXISTS usage_turns (`
-- **L150** Rolling usage event table/query: `CREATE TABLE IF NOT EXISTS usage_events (`
-- **L159** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_created`
-- **L160** Rolling usage event table/query: `ON usage_events(created_at);`
-- **L162** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
-- **L163** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
-- **L1204** Daily quota persistence: `def record_usage(`
-- **L1226** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L1238** Daily quota table/query: `usage_daily.requests_limit`
-- **L1242** Daily quota table/query: `usage_daily.requests_remaining`
-- **L1246** Daily quota table/query: `usage_daily.requests_reset`
-- **L1250** Daily quota table/query: `usage_daily.tokens_limit`
-- **L1252** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
-- **L1256** Daily quota table/query: `usage_daily.next_replenishment_at`
-- **L1267** Rolling request event persistence: `def record_provider_request(`
-- **L1281** Rolling usage event table/query: `INSERT INTO usage_events (`
-- **L1301** Daily quota table/query: `FROM usage_daily`
-- **L1311** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L1330** Daily and rolling usage aggregation: `def get_daily_usage():`
-- **L1355** Daily quota table/query: `FROM usage_daily AS u`
-- **L1373** Rolling usage event table/query: `FROM usage_events`
-- **L1380** Rolling usage event table/query: `FROM usage_events`
-- **L1392** Rolling usage event table/query: `FROM usage_events`
-- **L1570** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
-- **L1576** Turn statistics table/query: `INSERT INTO usage_turns (`
-- **L1587** Turn statistics aggregation: `def get_turn_usage():`
-- **L1608** Rolling usage event table/query: `FROM usage_events`
-- **L1623** Turn statistics table/query: `FROM usage_turns AS t`
+- **L124** Daily quota table/query: `CREATE TABLE IF NOT EXISTS usage_daily (`
+- **L138** Turn statistics table/query: `CREATE TABLE IF NOT EXISTS usage_turns (`
+- **L149** Rolling usage event table/query: `CREATE TABLE IF NOT EXISTS usage_events (`
+- **L158** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_created`
+- **L159** Rolling usage event table/query: `ON usage_events(created_at);`
+- **L161** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
+- **L162** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
+- **L1208** Daily quota persistence: `def record_usage(`
+- **L1230** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1242** Daily quota table/query: `usage_daily.requests_limit`
+- **L1246** Daily quota table/query: `usage_daily.requests_remaining`
+- **L1250** Daily quota table/query: `usage_daily.requests_reset`
+- **L1254** Daily quota table/query: `usage_daily.tokens_limit`
+- **L1256** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
+- **L1260** Daily quota table/query: `usage_daily.next_replenishment_at`
+- **L1271** Rolling request event persistence: `def record_provider_request(`
+- **L1285** Rolling usage event table/query: `INSERT INTO usage_events (`
+- **L1305** Daily quota table/query: `FROM usage_daily`
+- **L1315** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1334** Daily and rolling usage aggregation: `def get_daily_usage():`
+- **L1359** Daily quota table/query: `FROM usage_daily AS u`
+- **L1377** Rolling usage event table/query: `FROM usage_events`
+- **L1384** Rolling usage event table/query: `FROM usage_events`
+- **L1396** Rolling usage event table/query: `FROM usage_events`
+- **L1574** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
+- **L1580** Turn statistics table/query: `INSERT INTO usage_turns (`
+- **L1591** Turn statistics aggregation: `def get_turn_usage():`
+- **L1612** Rolling usage event table/query: `FROM usage_events`
+- **L1627** Turn statistics table/query: `FROM usage_turns AS t`
 
 ### Usage styling — `static/style.css`
 
-- **L426** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L609** Page layout: `.usage-page {`
-- **L617** Page heading: `.usage-heading h1 {`
-- **L622** Page heading: `.usage-heading p,`
-- **L628** Summary grid: `.usage-summary {`
-- **L635** Summary cards: `.usage-card {`
-- **L642** Summary cards: `.usage-card span {`
-- **L647** Summary cards: `.usage-card strong {`
-- **L653** Section layout: `.usage-section h2 {`
-- **L801** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L830** Provider grid: `.provider-status-grid {`
-- **L837** Provider cards: `.provider-status-card {`
-- **L847** Provider cards: `.provider-status-card:hover {`
-- **L887** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L1055** Responsive breakpoint: `@media (max-width: 900px) {`
-- **L1061** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L1424** Responsive breakpoint: `@media (max-width: 760px) {`
-- **L1538** Responsive breakpoint: `@media (max-width: 600px) {`
-- **L1683** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L1924** Responsive breakpoint: `@media (max-width: 380px) {`
-- **L2289** Page layout: `.usage-page, .tools-page, .files-page {`
-- **L2293** Page heading: `.usage-heading, .tools-heading, .files-heading { max-width: 1160px; margin: 0 auto 28px; }`
-- **L2294** Page heading: `.usage-heading h1, .tools-heading h1, .files-heading h1 {`
-- **L2298** Page heading: `.usage-heading p, .tools-heading p, .files-heading p { max-width: 650px; margin: 0; color: #91a0b4; font-size: 13px; line-height: 1.7; }`
-- **L2299** Summary grid: `.usage-summary, .provider-status-grid, .usage-section, .tools-summary, .tools-section, .files-browser { max-width: 1160px; margin-left: auto; margin-right: auto; }`
-- **L2300** Summary grid: `.usage-summary { gap: 12px; margin-top: 26px; margin-bottom: 35px; }`
-- **L2301** Summary cards: `.usage-card {`
-- **L2306** Summary cards: `.usage-card span { color: #8fa0b5; font-size: 10px; font-weight: 570; letter-spacing: .025em; }`
-- **L2307** Summary cards: `.usage-card strong { display: block; margin-top: 9px; color: #edf1fa; font-size: 27px; font-weight: 640; letter-spacing: -.04em; }`
-- **L2308** Section layout: `.usage-section h2, .tools-section h2 { margin: 32px 0 15px; color: #e7ecf6; font-size: 15px; font-weight: 640; letter-spacing: -.02em; }`
-- **L2521** Responsive breakpoint: `@media (max-width: 680px) {`
-- **L2559** Responsive breakpoint: `@media (max-width: 1050px) {`
-- **L2564** Responsive breakpoint: `@media (max-width: 700px) {`
-- **L2628** Responsive breakpoint: `@media (max-width: 390px) {`
-- **L2634** Responsive breakpoint: `@media (prefers-reduced-motion: reduce) {`
+- **L441** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L624** Page layout: `.usage-page {`
+- **L632** Page heading: `.usage-heading h1 {`
+- **L637** Page heading: `.usage-heading p,`
+- **L643** Summary grid: `.usage-summary {`
+- **L650** Summary cards: `.usage-card {`
+- **L657** Summary cards: `.usage-card span {`
+- **L662** Summary cards: `.usage-card strong {`
+- **L668** Section layout: `.usage-section h2 {`
+- **L816** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L845** Provider grid: `.provider-status-grid {`
+- **L852** Provider cards: `.provider-status-card {`
+- **L862** Provider cards: `.provider-status-card:hover {`
+- **L902** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L1070** Responsive breakpoint: `@media (max-width: 900px) {`
+- **L1076** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L1439** Responsive breakpoint: `@media (max-width: 760px) {`
+- **L1553** Responsive breakpoint: `@media (max-width: 600px) {`
+- **L1698** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L1939** Responsive breakpoint: `@media (max-width: 380px) {`
+- **L2304** Page layout: `.usage-page, .tools-page, .files-page {`
+- **L2308** Page heading: `.usage-heading, .tools-heading, .files-heading { max-width: 1160px; margin: 0 auto 28px; }`
+- **L2309** Page heading: `.usage-heading h1, .tools-heading h1, .files-heading h1 {`
+- **L2313** Page heading: `.usage-heading p, .tools-heading p, .files-heading p { max-width: 650px; margin: 0; color: #91a0b4; font-size: 13px; line-height: 1.7; }`
+- **L2314** Summary grid: `.usage-summary, .provider-status-grid, .usage-section, .tools-summary, .tools-section, .files-browser { max-width: 1160px; margin-left: auto; margin-right: auto; }`
+- **L2315** Summary grid: `.usage-summary { gap: 12px; margin-top: 26px; margin-bottom: 35px; }`
+- **L2316** Summary cards: `.usage-card {`
+- **L2321** Summary cards: `.usage-card span { color: #8fa0b5; font-size: 10px; font-weight: 570; letter-spacing: .025em; }`
+- **L2322** Summary cards: `.usage-card strong { display: block; margin-top: 9px; color: #edf1fa; font-size: 27px; font-weight: 640; letter-spacing: -.04em; }`
+- **L2323** Section layout: `.usage-section h2, .tools-section h2 { margin: 32px 0 15px; color: #e7ecf6; font-size: 15px; font-weight: 640; letter-spacing: -.02em; }`
+- **L2536** Responsive breakpoint: `@media (max-width: 680px) {`
+- **L2574** Responsive breakpoint: `@media (max-width: 1050px) {`
+- **L2579** Responsive breakpoint: `@media (max-width: 700px) {`
+- **L2643** Responsive breakpoint: `@media (max-width: 390px) {`
+- **L2649** Responsive breakpoint: `@media (prefers-reduced-motion: reduce) {`
 
 ## Current redesign targets
 
@@ -146,3 +146,45 @@
 - **Persistence and retrieval:** `storage.py` maintains an incrementally readable `messages.content_bytes` BLOB mirror, strictly validates storage class and UTF-8 through `Connection.blobopen()` reads of at most 8,192 bytes before full-body materialization, and applies the same validation boundary to ordinary conversation, retry and project transcript readers. Startup title migrations consume only a 512-byte mirror prefix. Project-memory retrieval enforces exact project-key and permitted-role filters in SQL, the exact four-column body projection, and the 500-row/250,000-character budgets. `chat.py` revalidates and reserves retry snapshots under `BEGIN IMMEDIATE`; database triggers block concurrent message/attachment/project mutations through provider dispatch. Retry completion atomically inserts the assistant response and deletes the reservation in one `BEGIN IMMEDIATE` transaction, preventing a new user turn from interleaving between release and response persistence; insert failure rolls back and retains the reservation. Empty or whitespace-only final provider output is a failed retry unless the application produced approval/digest content; its visible error response uses the same atomic completion. Tool-call-only intermediate responses continue through the tool loop. Successful retry state is recorded before chunks are yielded, so a client disconnect cannot leave a committed retry running. Pre-stream setup failures and streaming termination release the reservation through idempotent cleanup. The reservation is process-scoped and requires a single application process per shared SQLite database. `workplace_memory.py` omits conversation-level title/activity metadata and redacts complete message content before excerpt clipping with a case-insensitive line-oriented PGP armor state machine. Strict standalone private/secret key and subkey delimiters are separated from broader malformed-header candidates; recognizable missing, truncated, embedded, punctuated, suffixed, or split-line private openers fail closed from the affected physical line. Nested/ambiguous armor and malformed, mismatched, premature, repeated, orphan, or missing footer structures fail closed. Post-footer prose, quotations, and Markdown examples containing BEGIN PGP are not structural boundaries; only independently validated complete public/private armor establishes one. Valid standalone public armor and unambiguous safe context are preserved. This is bounded delimiter sanitization, not arbitrary-secret detection.
 - **Coding-mode opt-in:** `static/coding.html` and `static/coding.js` send an independent default-off run option; `coding_routes.py`, `coding_chain.py`, and `coding_agent.py` carry bounded, explicitly untrusted historical context to the model.
 - **Regression coverage:** `tests/test_storage_project_memory.py`, `tests/test_workplace_memory.py`, `tests/test_workplace_memory_security.py`, `tests/test_chat_intent_assessment.py`, and `tests/test_project_memory_ui.py` cover storage projection, mixed-scope body/title/timestamp isolation, retry attachment snapshot reuse, retrieval, redaction, and opt-in boundaries.
+
+### Dedicated local application — `coding_app.py`
+
+- **L14** Server-only Free Tier developer-surface flag: `app.state.hydrogen_free_surface = True`
+- **L16** Coding-only router registration: `app.include_router(coding_router)`
+
+### Hydrogen Free Tier project and Interactions adapter — `gemini_hydrogen_free.py`
+
+- **L100** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
+- **L118** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
+- **L136** Function argument and tool-output screening: `def safe_tool_result(value):`
+- **L232** API-key project identity, Cloud Billing and model verification: `def verify_project(api_key, *, access_token=None, http_get=None, now=None, quota_only=False):`
+- **L484** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L568** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+
+### Coding route authorization and data boundary — `coding_routes.py`
+
+- **L52** Dedicated application authorization: `def hydrogen_free_surface(request):`
+- **L283** Canonical model/surface/fallback/memory restrictions: `def _validate_start(body, *, allow_hydrogen_free=False):`
+- **L312** Public source and checkpoint sanitization: `def _start_snapshot(body):`
+- **L818** One-time server-side start authorization: `def authorize_start(request: Request, body: StartApprovalRequest):`
+
+### Coding orchestration and recovery — `coding_chain.py`
+
+- **L35** Verified Free Tier developer candidate: `def hydrogen_free_candidate():`
+- **L54** Project/model-specific quota values and unknown state: `def hydrogen_quota_info(verification=None):`
+- **L102** Dispatch-time project and model revalidation: `def authorize(selection):`
+- **L146** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
+
+### Normal Chat exclusion — `chat.py`
+
+- **L558** Extension-assessment server-side Hydrogen denial: `def decide_extensions(request: ExtensionDecisionRequest):`
+- **L593** Normal Chat server-side Hydrogen denial: `def chat(request: ChatRequest):`
+
+## Gemini 4 Hydrogen Standard Free Tier
+
+- **Surface:** coding_app.py is the isolated local developer application. The standard Frisbee application keeps hydrogen_free_surface=False; the dedicated server alone sets it true. Hydrogen is not included in the general model catalog or /api/free-models.
+- **Identity:** providers.py classifies gemini-4-hydrogen as developer-only by canonical model identity, independent of provider-qualified aliases or :free suffixes.
+- **Eligibility:** gemini_hydrogen_free.py resolves the API-key owner, validates Resource Manager v3 name/projectId/state, disabled Cloud Billing, model availability, and four separate time-bounded project-bound operator attestations. AI Studio tier, Prepay, operator eligibility and API Client audience remain operator-attested, not Google API verified.
+- **Data boundary:** Hydrogen uses a verified public GitHub source snapshot only. Issue text, source, checkpoints, model function arguments and host tool results are screened before Interactions serialization; workplace memory is rejected.
+- **Execution:** the official GenAI Interactions adapter declares host-side functions only; coding_agent.py validates and executes them in the existing Docker workspace. Provider interaction/continuation IDs are cursors, not task authority.
+- **Quota and recovery:** RPM, input TPM and RPD each require independent project-bound timestamped operator evidence and are revalidated before every initial/continuation HTTP dispatch. Unknown metrics stay unknown; storage.py tracks local reservations and provider-reported input usage, not Google's entitlement or quota. 429/503/network failures checkpoint without retry or fallback.

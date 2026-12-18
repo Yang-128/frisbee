@@ -49,7 +49,7 @@ from workflows import (
     validate_workflow_inputs,
     workflow_apps,
 )
-from providers import get_provider_client, get_provider_model
+from providers import get_provider_client, get_provider_model, is_developer_only_model
 from intent_assessment import assess_intent, assess_intent_with_model
 from school_timetable import weekly_school_actions
 from calendar_approval import create_pending_calendar_actions
@@ -562,6 +562,11 @@ def decide_extensions(request: ExtensionDecisionRequest):
 
     try:
         model = request.model or get_provider_model(request.provider)
+        if is_developer_only_model(model):
+            raise HTTPException(
+                status_code=403,
+                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
+            )
         available = get_all_tool_definitions()
         conversation = (
             get_conversation(request.conversation_id)
@@ -571,6 +576,8 @@ def decide_extensions(request: ExtensionDecisionRequest):
         return ai_decide_extensions(
             message, request.provider, model, available, history
         )
+    except HTTPException:
+        raise
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception as error:
@@ -747,6 +754,18 @@ def chat(request: ChatRequest):
             document = persisted_document
 
 
+    try:
+        selected_model = request.model or get_provider_model(request.provider)
+        if is_developer_only_model(selected_model):
+            raise HTTPException(
+                status_code=403,
+                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
+            )
+    except HTTPException:
+        raise
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
     # Reserve immediately after snapshot/attachment verification. Image
     # capability discovery can itself create provider clients or make
     # catalogue requests, so stale retries must be rejected before it.
@@ -784,7 +803,6 @@ def chat(request: ChatRequest):
 
     try:
         client = get_provider_client(request.provider)
-        selected_model = request.model or get_provider_model(request.provider)
     except ValueError as error:
         if retry_reservation is not None:
             retry_reservation.release()

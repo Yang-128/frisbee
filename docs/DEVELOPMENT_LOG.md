@@ -1,3 +1,23 @@
+## 2026-12-18 — Remediate PR #155 Docker test dependencies and GitHub source object validation
+
+- **F-01 root cause:** the production coding worker image installed only `requirements.txt`, while the protected final-check runner executes the full `scripts/check.py` suite. That suite imports `commonmark`, which is intentionally test-only and declared in `requirements-test.txt`; it was therefore absent from the worker image even though host CI installed it.
+- **F-01 remediation:** `scripts/build_coding_image.py` now copies both `requirements.txt` and `requirements-test.txt` into its minimal temporary build context. The Dockerfile installs `requirements-test.txt`, which itself includes `requirements.txt`; this supplies all runtime and test dependencies, including `commonmark`, inside the coding image without expanding the host/server runtime installation. Normal Coding Mode and the Hydrogen stage runner both use the same `DockerWorkspace` image and protected `python scripts/check.py` path; no separate Hydrogen image or dependency path was introduced.
+- **F-01 snapshot compatibility discovered during full in-image verification:** the worker receives a commit-pinned materialized source archive without a `.git` directory. The repository-index generator previously interpreted Git command failure as an empty checkout, causing the full suite to fail in-container. `scripts/generate_code_map.py` now enumerates only safe regular non-symlink files when Git metadata is absent, while normal developer checkouts continue to use Git's tracked/untracked status. Added a focused no-Git snapshot regression and documented the behavior. This avoids mounting Git metadata or changing worker isolation.
+- **F-02 root cause:** tree/blob IDs returned by GitHub were interpolated into authenticated request paths without a canonical object-ID constraint, and blob response identity, size and content hash were not all bound to the requested tree entry.
+- **F-02 remediation:** the shared `GitHubAPI.request` boundary now validates the fixed HTTPS API origin and exact repository path before dispatch, rejects raw/encoded/multiply-encoded dot-segment and backslash traversal, and checks the normalized HTTPX URL. Commit/tree/blob identifiers must be exactly 40-hex SHA-1 or 64-hex SHA-256 IDs before path construction. Tree response identity and entries are validated. Blob response SHA and integer size must equal the tree entry; Base64 bytes must match the declared size and independently recomputed canonical Git blob object hash before strict UTF-8 decoding. The existing fixed-repository restriction, no-redirect behavior and token-host boundary remain in place.
+- **Adversarial regressions:** expanded `tests/test_github_coding.py` to assert actual requested URLs through HTTPX `MockTransport`, reject malformed object IDs without dispatch, prove traversal paths make no request, reject mismatched tree/blob identities and sizes, and reject tampered bytes, invalid Base64 and invalid UTF-8. Added an end-to-end `remote_source()` regression proving tampered bytes cannot be returned as a source snapshot, alongside valid tree/blob/source retrieval coverage. Added a no-Git inventory test in `tests/test_repository_index_generation.py`.
+- **Exact application/test/index candidate:** `6381ff70acf86ce1e538713b31284a67fcccfc0e`. Push workflow [#50214558999](https://github.com/Yang-128/frisbee/actions/runs/50214558999) and pull-request workflow [#50214565001](https://github.com/Yang-128/frisbee/actions/runs/50214565001) both passed on Python 3.11 and 3.12. Each normal matrix passed the focused workplace-memory security (111), retry/storage-project-memory/coding-chain/workplace-memory (28 + 39 + 11 + 3), GitHub broker (51), Coding Mode authorization/replay (53), frontend lifecycle (11), Hydrogen quota/continuation (59), SQLite storage (9) suites, JavaScript syntax, whitespace, generated-index checks and the full repository suite (**661 tests, OK**).
+- **Production image evidence:** in both push and PR workflows, `python scripts/build_coding_image.py` built the actual production Docker image, `python scripts/smoke_coding_sandbox.py` passed the isolation smoke test (fixture inspection, path/symlink policy, no host secrets or mounts, network isolation, process exit, cancellation and cleanup), `commonmark` imported inside the resulting image, and `python scripts/check.py` completed inside a fresh network-disabled/read-only-root/non-root container (**661 tests, OK**). The in-container repository-index generator successfully inventoried the metadata-free 145-file worker snapshot. The generated-index verification in the normal Git checkout also passed.
+- **Scope not claimed:** these runs use GitHub's Linux Docker runner. No local macOS Docker/Keychain exercise, live GitHub API read/write/publication transaction, or live Gemini Hydrogen inference was performed. Hydrogen's separate Google policy/account approval gate in issue #167 is unchanged. The PR remains open and draft, unmerged.
+
+## 2026-12-17 — Reconcile Coding Mode integration with current main (PR #155)
+
+- Created merge commit `845d337a24fd7215a469eb2889ba4969db260f2f` with the original PR head `931d5f04f83c57b50ae46de819da1d6890877ae7` as its first parent and current `main` `c13203dc3df1eed08972d2bcb9f6efa5d08ba839` as its second parent. The branch now contains the current main tip; the exact application candidate `fbae5dfa721475571710021fb0e1d95c69273889` is 414 commits ahead and zero behind.
+- Reconciled all 15 overlapping paths with a three-way merge while retaining mainline retry snapshot reservation/completion protections, project-memory storage and sanitization changes, and the PR's authenticated GitHub source/publication, isolated worker, Hydrogen Free Tier, and workplace-memory integration. Also brought across the 11 main-only changed files.
+- Closed two integration regressions found by the first post-merge CI runs: normal chat and extension assessment now reject the developer-only Hydrogen model before provider/tool execution; storage migration tests now use the current `frisbee` project key and explicitly verify migration of the legacy `my-ai-agent` key. Regenerated `FEATURE_CODE_MAP.md` and `FUNCTION_INDEX.md` from the combined source; consecutive generator runs and all four index diff guards are stable.
+- Exact application/test/index candidate `fbae5dfa721475571710021fb0e1d95c69273889` passed push workflow [#50183562884](https://github.com/Yang-128/frisbee/actions/runs/50183562884) and pull-request workflow [#50183574168](https://github.com/Yang-128/frisbee/actions/runs/50183574168), on Python 3.11 and 3.12. Each matrix job passed workplace-memory security (111 tests), retry/storage-project-memory/coding-chain/workplace-memory (28 + 39 + 11 + 3), GitHub publication/draft-PR broker (45), Coding Mode authorization/replay (53), frontend lifecycle (11), Hydrogen quota/continuation (59), SQLite storage (9), JavaScript syntax, whitespace checks, and the full repository suite (**654 tests, OK**). Both generated-index verifications passed after running the generator twice.
+- These CI results do not claim the separate macOS/Docker runtime, Keychain, live GitHub read/write/publication, or live Gemini Hydrogen inference checks. Hydrogen remains subject to the Google policy/account gate tracked in issue #167; a free model price listing alone does not establish project eligibility. The PR remains draft/open and unmerged pending those runtime/policy checks and a fresh independent Agent B review.
+
 ## 2026-12-15 — Reject empty retry responses before atomic completion (PR #169)
 
 - **Root cause (M-01):** the retry success path treated full_reply == an empty string as a successful no-op, explicitly released the reservation without inserting an assistant row, then continued to run_completed. Truthy whitespace-only output was also inserted as if it were a valid answer.
@@ -6,72 +26,34 @@
 - **Disconnect state:** after a retry answer commits, usage and workflow state are finalized and run_completed (or waiting-for-approval state) is recorded before response chunks are yielded. Disconnect during chunk delivery therefore cannot leave a committed retry marked as running. Ordinary chat retains its existing stream-then-persist behavior.
 - **Adversarial regressions:** real-SQLite route tests cover provider content=None, empty and whitespace-only content; nonempty output; tool-call-only intermediate output; provider failure before content and after a tool result; transient and persistent assistant-persistence failure; ordinary-chat empty-output compatibility; and client disconnect after the first chunk. Storage tests cover rollback retention after assistant-insert failure, missing token, wrong conversation, foreign process owner, and repeated cleanup. Existing SQLite reservation-order and snapshot tests remain unchanged.
 - Exact implementation/test/index candidate `fc6a10a576c775dd01daea020bc4e26efab45aef` passed GitHub Actions push run [#49688553474](https://github.com/Yang-128/frisbee/actions/runs/49688553474) and pull-request run [#49688565512](https://github.com/Yang-128/frisbee/actions/runs/49688565512) on Python 3.11 and 3.12. Each matrix job passed workplace-memory security (**111 tests**), chat/retry (**26 tests**), project-memory storage (**39 tests**), coding-chain (**11 tests**), workplace memory (**3 tests**) and the full repository check (**442 tests, OK**), including Python compilation and JavaScript syntax validation. Both consecutive generations of all four repository indexes passed their following `git diff --exit-code` checks; `git diff --check` passed. The development-log validation record is the only remaining documentation change and will be revalidated at its exact final HEAD.
-## 2026-12-15 — Make retry completion and reservation cleanup atomic (PR #169)
 
-- Added `RetryReservation.complete_assistant_message()` and `storage.complete_retry_reservation()` to append a retry's assistant response and delete its reservation inside one SQLite `BEGIN IMMEDIATE` transaction. The reservation is removed before the insert so existing mutation triggers permit the assistant row, but SQLite's write lock prevents another writer from inserting a newer user turn between those operations. An insert failure rolls the transaction back and retains the reservation.
-- Successful retries now commit their assistant response before yielding completed output. Error responses use the same atomic completion path. Ordinary non-retry chat persistence remains on its existing path.
-- Explicit setup cleanup now covers preference loading, workflow activation, execution-message construction and execution startup. Response-construction failures release explicitly; the streaming generator and response background task provide idempotent cleanup when streaming terminates or is cancelled.
-- Added real-SQLite regressions for assistant-before-next-user ordering and rollback retention after an injected assistant-insert failure. Added a chat-level next-writer interleaving regression and failure injection for pre-stream setup and response-construction boundaries.
-- Exact candidate HEAD `12ef1609b9324d3fe3f619273c8394745c18e44e` passed GitHub Actions push run [#49683788578](https://github.com/Yang-128/frisbee/actions/runs/49683788578) on Python 3.11 and 3.12. On each version, the workplace-memory security suite passed **111 tests**, chat/retry passed **17**, project-memory storage passed **37**, coding-chain passed **11**, workplace memory passed **3**, and `python scripts/check.py` passed the full repository suite (**431 tests, OK**) with Python compilation and JavaScript syntax checks. The generator regenerated all four repository indexes twice on each matrix job; both post-generation `git diff --exit-code` checks passed, and `git diff --check` passed. The PR remains draft, open and unmerged; independent Agent B review remains outstanding.
+## 2026-12-15 — Consolidate Hydrogen quota ledger and continuation recovery remediation
 
-## 2026-12-14 — Replace CAST-based message reads and reserve retry snapshots (PR #169)
+- Replace the previous estimate-only accounting state with four persistent states: `reserved` (pre-dispatch), `dispatched` (awaiting usage), `settled` (provider-reported usage), and `unknown` (dispatched usage that cannot be verified). The durable dispatch transition commits before the SDK call. Settlement failures, including failure of the fallback unknown settlement, therefore leave a dispatched row that blocks subsequent TPM-limited requests rather than promoting its estimate to actual usage.
+- Restrict reservation release to `reserved` rows. A later authoritative usage result can resolve one unknown row exactly once. Abandoned pre-dispatch reservations are safely reclaimed after ten minutes; dispatched rows remain potentially charged and continue to count for their rolling windows.
+- Move SDK initialization and authenticated public-source revalidation before the final quota reservation. Acquire SQLite's `BEGIN IMMEDIATE` writer lock before migration, schema inspection, clock capture, or quota calculation; write a dispatch-time timestamp in a second serialized transition immediately before the provider HTTP request. Recheck RPM/TPM/RPD at dispatch so preflight delays and concurrent reservations cannot age into overlapping dispatches.
+- Add an atomic, versioned Hydrogen quota migration. Conditional column changes, conservative legacy-row conversion, metadata versioning, and indexes are committed together. Legacy unsettled rows become unknown because the former schema cannot prove that they were never dispatched; existing settled actual usage is preserved.
+- Consume the pinned `google-genai==3.9.0` `interaction.status_update` stream contract. Capture paired interaction IDs and opaque continuation tokens as soon as valid status updates arrive, preserve the newest valid cursor through a later transport failure, and validate cursor types, sizes and control characters. The optional SDK `event_id` is explicitly unsupported because it is an SSE event-log cursor rather than a model decode cursor. Keep `automatic_continuation=False` and one-attempt HTTP settings.
+- Add production-SQLite regressions for failed actual/fallback settlement, process exit after dispatch, restart recovery, unknown-state resolution, release boundaries, legacy and partial migration, concurrent first-use initialization, dispatch-time clock attribution, writer-lock delays, and the America/Los_Angeles quota-day transition. Add stream-shaped status-update, malformed-cursor, interrupted-hop usage and checkpointed-workspace non-replay tests.
+- Preserve GitHub visibility/snapshot authorization, Free Tier-only provider separation, bounded DLP, isolated workspace execution, private continuation metadata, and separate publication/draft-PR approvals. No live Google inference, GitHub write, Docker or macOS Keychain operation is implied by offline regression results.
+- Validation: GitHub Actions `Project checks` run [#2026](https://github.com/Yang-128/frisbee/actions/runs/49722883241) passed on exact implementation/test/index head `2f4bfee0c1763edcf342f588ee185abf265e2c66`. Focused suites passed: workplace-memory security **108**, GitHub publication/draft-PR broker **45**, Coding Mode authorization/replay **53**, frontend lifecycle **9**, Hydrogen quota/continuation **59**, and SQLite storage **8**. `node --check static/coding.js` passed; `git diff --check origin/main...HEAD` passed; `python scripts/check.py` reported **602 tests, OK**; `scripts/generate_code_map.py` ran twice and all four generated-index diff guards passed. The connected session has no local checkout, so these are exact-head GitHub Actions results rather than locally executed commands. No live Google inference, GitHub write, Docker execution, or macOS Keychain operation was performed.
 
-- Replaced workplace-memory CAST/substr chunking and both title-migration CAST prefixes with an incrementally readable `messages.content_bytes` BLOB mirror. SQLite triggers maintain the mirror for new content and content updates; startup backfills legacy TEXT rows without rebuilding the messages table. Readers inspect storage classes and incrementally validate strict UTF-8 through `Connection.blobopen()` reads capped at 8,192 bytes before admitting complete bodies. Legacy BLOB values, malformed UTF-8, missing mirrors and unsupported database encodings fail closed. Title migrations read no more than 512 bytes from the mirror.
-- Applied the same storage-class/UTF-8 precondition to ordinary conversation loading, latest-user lookup, retry transcript loading and project-conversation loading. Project memory retains exact key/role filters and the exact four-column final body projection.
-- Closed the post-snapshot retry race with an atomic `BEGIN IMMEDIATE` revalidation plus a process-scoped database reservation that cannot expire mid-stream. Revalidation compares the full loaded message/attachment snapshot, global latest user ID, and maximum conversation message ID. Message insert/update/delete and conversation update/delete triggers prevent later changes until the provider/tool loop ends; reservations are verified before every provider dispatch and orphaned prior-process reservations are cleared at startup. A changed snapshot returns HTTP 409 before provider-client creation.
-- Added regression tests for alternate readers, malformed/legacy rows, incremental BLOB read instrumentation, both title migration versions, split UTF-8 prefix handling, WAL mutation after validation, and retry mutations in the post-snapshot gap. Final test and CI evidence will be recorded only after the exact candidate is validated.
+## 2026-12-15 — Remediate Hydrogen public-source authorization, input TPM reservation and continuation recovery
 
-## 2026-12-14 — Validate storage-class snapshot race for workplace-memory reads (PR #169)
+- Hardened authenticated GitHub repository metadata validation. The generic repository reader now requires explicit, internally consistent `private` and `visibility` values while preserving verified private-repository support for ordinary Coding Mode and publication. Hydrogen uses a separate strict public-repository reader before any source ref/tree/blob retrieval.
+- Bound each Hydrogen start authorization to the exact repository identity, pinned commit SHA and SHA-256 digest of the screened source snapshot. Carried this binding through start authorization, worker dispatch and the coding chain; immediately before every Interactions API request, the adapter re-reads authenticated public visibility and confirms the exact pinned commit. Missing credentials, private/unknown visibility, commit mismatch or snapshot substitution fail closed.
+- Added atomic input-TPM reservations using a deliberately conservative local preflight estimate (serialized request UTF-8 bytes plus framing headroom). Pending reservations count at their estimate; provider-reported usage replaces it after settlement. Estimates are stored separately and are never described as Google-reported tokens. Unknown usage blocks TPM-limited requests; failed dispatches are settled unknown or retain the pending estimate, and failures before dispatch release only their own reservation.
+- Replaced the synthetic `ContinuationInterruptedError` method-call test with a stream-shaped regression: a valid `requires_continuation` event is received, the next HTTP stream is interrupted, and the latest valid provider cursor is resumed without replaying original input. Incomplete/malformed cursor metadata is discarded as a unit so the verified local workspace checkpoint can start a fresh interaction; non-cursor history remains DLP-screened. Existing checkpoints after completed host edits remain the recovery source.
+- Added end-to-end regressions for authenticated visibility failures before blob retrieval, snapshot/identity binding, visibility revocation before first dispatch and between hops, private repository compatibility, TPM overshoot and exact-boundary admission, concurrent reservations, provider usage reconciliation, settlement failure, cursor checkpoint fallback and authorization pass-through.
+- Updated Coding Mode documentation to reflect the pinned SDK contract and distinguish provider usage from local estimates. Reviewed README Free Tier / paid-model separation; no README or dependency change was necessary. No paid-model routing, automatic HTTP retries, paid fallback or GitHub publication authorization controls were changed.
+- Validation evidence: GitHub Actions `Project checks` run #2020 on implementation/index head `c9034d6cbfd815b0d6501714b438f71328ef21a6` completed successfully. The workflow's `scripts/check.py` step reported **586 tests, OK**; workplace-memory, GitHub publication/draft-PR, Coding Mode authorization/replay, and frontend lifecycle focused stages passed; `node --check static/coding.js` passed; `scripts/generate_code_map.py` ran twice and exact-diff verification passed for `REPOSITORY_MAP.md`, `DEPENDENCY_MAP.md`, `FUNCTION_INDEX.md`, and `FEATURE_CODE_MAP.md`. The session has no attached local worktree, so the literal local `git diff --check` command was not run. No live Google inference, GitHub Keychain access, Docker execution, or macOS credential operation was performed.
 
-- Added a WAL-mode concurrent-writer regression. After the reader fetches the metadata row and establishes its SQLite read snapshot, a separate connection changes the persisted content from TEXT to a 300,000-byte continuation-only BLOB. The reader continues to see the original TEXT snapshot, and the body query retains its `typeof(content) = 'text'` predicate. The test verifies the committed database row is now BLOB while the admitted reader result contains only the original snapshot value.
-- Final implementation/test/index SHA: `df23850f999617c2293aa6d9cda3f463244d3c90`. GitHub Actions push run [#49259206125](https://github.com/Yang-128/frisbee/actions/runs/49259206125) and pull-request run [#49259218004](https://github.com/Yang-128/frisbee/actions/runs/49259218004) both passed. The storage regression suite passed **29 tests**; other focused suites passed: workplace-memory security **111**, chat retry **14**, coding-chain **11**, and workplace memory **3**. The complete repository check passed **420 tests, OK**, with Python compilation and JavaScript syntax validation. Both generated-index passes and the PR-wide whitespace check passed.
+## 2026-12-15 — Synchronize Hydrogen Free Tier integration with main
 
-## 2026-12-14 — Enforce message TEXT storage class and strict UTF-8 before memory materialization (PR #169)
-
-- Follow-up root cause: SQLite TEXT affinity does not prevent BLOB values, and counting non-continuation bytes does not validate UTF-8. A BLOB made entirely of continuation bytes could therefore be counted as zero code points and pass into the complete-body query before a later Python type/length check.
-- `save_message()` now rejects non-string Python content without coercion. Idempotent SQLite BEFORE INSERT and BEFORE UPDATE triggers reject non-TEXT storage classes for all ordinary SQL writers. The migration does not rebuild `messages`, preserving existing message bodies, attachments, project associations, timestamps, indexes and foreign-key behavior; historical rows are independently checked and rejected at retrieval.
-- Workplace-memory metadata now includes `typeof(content)` and the NUL-safe BLOB byte length. Non-TEXT rows are rejected before chunk retrieval. The reader fails closed for databases whose SQLite encoding is not UTF-8, then strictly decodes every candidate through an incremental UTF-8 decoder over at-most-8-KiB BLOB chunks. Invalid leading/continuation bytes, overlong sequences and truncated final sequences are rejected before the complete four-column projection. Multibyte sequences may span chunk boundaries; Python code-point accounting includes embedded U+0000.
-- The complete-body query remains exactly `conversation_id, role, content, created_at` and additionally requires `typeof(content) = 'text'`. Metadata, chunk inspection and body retrieval share one SQLite read snapshot. The 500-row/250,000-character limits and independent `messages_scanned`, `content_chars_processed` and `budget_exhausted` semantics are preserved.
-- Added adversarial database tests for rejected Python bytes/objects, trigger-enforced BLOB rejection, legacy BLOB values (including 300,000 continuation bytes), valid UTF-8 BLOB rejection, malformed UTF-8 TEXT, valid multi-NUL TEXT, multibyte sequences crossing consecutive 8-KiB boundaries, exact aggregate edges, empty content, UTF-16 database rejection, cursor/connection-level SQL/parameter/chunk instrumentation, and startup migrations encountering malformed legacy rows. Retry coverage also rejects a newer user turn associated with another project key.
-- This follow-up supersedes the earlier entry's conditional-count description: every candidate TEXT value is strictly decoded before body retrieval (except a byte-length lower bound that already proves it cannot fit). Legacy title migrations now read only 512-byte BLOB prefixes and skip non-TEXT or invalid UTF-8 values.
-- Validation of implementation and generated-index SHA `ca170dace2b668ad4858c296ae060b1bc2589c0e` passed on both GitHub Actions events: push run [#49258508675](https://github.com/Yang-128/frisbee/actions/runs/49258508675) and pull-request run [#49258517301](https://github.com/Yang-128/frisbee/actions/runs/49258517301). Focused suites passed: workplace-memory security **111**, chat retry **14**, project-memory storage **28**, coding-chain **11**, and workplace memory **3**. `python scripts/check.py` passed the full repository suite (**419 tests, OK**), Python compilation and JavaScript syntax checks; both consecutive generated-index passes had clean `git diff --exit-code` checks, and the PR-wide `git diff --check` passed.
-
-## 2026-12-14 — Close pre-materialization workplace-memory content-budget bypass (PR #169)
-
-- Root cause: SQLite `length(TEXT)` stops at the first U+0000. The former SQL `CASE` therefore returned a complete NUL-prefixed oversized body, and the aggregate Python `len()` check ran only after cursor retrieval had already materialized each candidate body. The intended 250,000-character ceiling was not a materialization boundary.
-- Retrieval now uses a metadata-first query capped at 500 exact-`frisbee`, user/assistant rows. It measures the NUL-inclusive UTF-8 byte length with `length(CAST(content AS BLOB))`. When bytes alone do not prove the row fits the remaining character budget, `_count_project_memory_utf8_codepoints()` reads at most 8 KiB BLOB chunks, counts UTF-8 code points (including U+0000 and all bytes after it), and stops immediately when the remaining budget is exceeded. Rows that fit are then fetched one at a time through the unchanged four-column body projection: `conversation_id, role, content, created_at`. Metadata, bounded counting and body reads share one SQLite read snapshot. No rejected full body enters the Python retrieval result.
-- `messages_scanned` includes an over-budget candidate; `content_chars_processed` counts only accepted bodies; `budget_exhausted` marks either content-budget truncation or additional history beyond the 500-row ceiling. The metadata-only 501st-row probe remains bounded. The five-conversation and two-excerpt retention limits, 760-character post-sanitization excerpt cap, ranking/tie-breakers, latest-associated timestamp ranking, issue-number bonus, complete-source PGP/YAML/PEM/token sanitization, fail-closed PGP behavior, and 18,000-character coding-context serialization cap are unchanged.
-- Retry snapshot validation now checks the latest user-message ID across all project associations inside the same SQLite snapshot. A deleted or mutated target, changed project association, changed image/document, or newer user turn outside the selected project is rejected with HTTP 409 before provider dispatch; no older-user fallback is introduced.
-- Added database-backed regressions for NUL at the beginning, middle and end; SQLite's truncated TEXT length versus actual content; aggregate exhaustion before the next full-body query; exact 250,000 Unicode code points; exact 500-row/no-extra and 500-row/extra boundaries; and the metadata/exhaustion counters. Added retry regressions for deletion, content/scope/image/document mutation, and a newer unassociated user turn. Existing isolation, unassociated-message, oversized-message, exact-projection and sanitization/provider-boundary fixtures remain.
-- Validation on exact source/test/index commit `0c964d7daa0e4db130eba2d651246eae34e10a30`: GitHub Actions push run [#49251585100](https://github.com/Yang-128/frisbee/actions/runs/49251585100) passed. Focused suites: workplace-memory security **111 tests**; chat-intent/retry **14 tests**; project-memory storage **18 tests**; coding-chain **11 tests**. The complete repository check passed **409 tests, OK**, including Python source compilation and JavaScript syntax checks. Both generations of all four repository indexes completed with their immediately following `git diff --exit-code` checks passing; inventory remained **136 files**. The permanent workflow now also runs `test_workplace_memory.py` as a dedicated focused suite.
-
-## 2026-12-14 — Final validation for consolidated project-memory remediation (PR #169)
-
-- Exact source/test validation commit: `2817fc09242b76047b89b3bf6c3bb133bea920a1`.
-- GitHub Actions push run [#49245035679](https://github.com/Yang-128/frisbee/actions/runs/49245035679) completed successfully. The focused workplace-memory security suite passed **111 tests**; retry/chat-intent passed **13 tests**; project-memory storage passed **14 tests**; coding-chain passed **11 tests**. The complete repository check passed **404 tests, OK**.
-- The permanent workflow regenerated all four repository indexes twice. Both generations completed and each corresponding `git diff --exit-code` verification passed. Repository inventory: **136 files**. The same full-check job completed Python/source and JavaScript syntax validation.
-- The full suite included the existing unsaved-document retry history regression after its mock was updated to supply the stable message ID and use the ID-bound transcript loader. No failures or errors remained.
-- The development-log-inclusive final head `74d2e966dcaa5c09141a3e1a4d4e31eccc979bfb` also passed GitHub Actions PR run [#49245316440](https://github.com/Yang-128/frisbee/actions/runs/49245316440): all workflow stages succeeded, including the 111/13/14/11 focused suites, both generated-index checks, and the complete **404-test** repository check. The corresponding push run [#49245307395](https://github.com/Yang-128/frisbee/actions/runs/49245307395) also passed. PR #169 remained open and unmerged.
-
-## 2026-12-14 — Remediate Frisbee workplace-memory retry identity, retrieval bounds and scope metadata (PR #169)
-
-- Finding 1 — Retry identity/concurrency: `get_latest_user_message()` now returns the message primary key. Retry processing carries that ID into `get_conversation_for_retry()`, which validates the target against the latest eligible user message while loading the transcript inside one SQLite read snapshot. The handler rechecks target ID and selected content/scope/attachment values and returns HTTP 409 when the target changed; it never selects a different last-user row as a fallback. Attachment validation/reuse remains bound to the selected target. Edited unsaved retries still clear persisted project association and attachments.
-- Finding 2 — Workplace-memory resource bounds: project-memory retrieval now iterates a cursor with a 500-message ceiling and a 250,000-character aggregate content budget. The query retains the exact four-column projection (`conversation_id`, `role`, `content`, `created_at`), exact `project_key='frisbee'` and user/assistant filters. A single source message larger than the content ceiling is rejected whole through a SQL `CASE` sentinel; it is not clipped before sanitization or materialized into the returned rows. Search retains only the current conversation, five highest-ranked completed conversations and two excerpts per conversation, with the 760-character cap applied after the unchanged full-source redaction pipeline. Scan statistics and an explicit partial-coverage note are returned when either budget is exhausted. The coding-chain JSON serialization ceiling remains 18,000 characters.
-- Finding 3 — Stale identity: result scope metadata now derives its label from canonical `PROJECT_MEMORY_KEY`, returning Frisbee rather than the former product name. The legacy key remains migration-only and is not accepted on active paths.
-- Preserved existing guarantees: idempotent legacy-key migration and NULL associations; original message content, images, documents and timestamps; default-off chat/coding memory opt-ins; scoped intent/provider transcript boundaries and tool filtering; and PGP, YAML, PEM and selected-token sanitization. Retrieved memory remains untrusted historical evidence.
-- Added regressions for the deterministic A-to-B concurrent retry race (HTTP 409, provider not called, B's content/images/document/project key unchanged); stable-ID retry snapshots; row and aggregate-content ceilings; oversized single-message rejection; large histories and candidate-retention bounds; partial-coverage metadata; redaction before excerpt clipping; canonical Frisbee scope; ranking behavior; and the unchanged 18,000-character coding context cap. Existing adversarial PGP matrices were retained and their memory-retrieval fixtures were migrated to the bounded metadata contract.
-- Focused validation on source commit `54b96b86c9d2786726715ad3c07f4e0c9cd85214`, GitHub Actions run [#49244301188](https://github.com/Yang-128/frisbee/actions/runs/49244301188): workplace-memory security **111 tests, OK**; chat-intent/retry **13 tests, OK**; project-memory storage **14 tests, OK**; coding-chain **11 tests, OK**. These focused results total **149 tests**. The complete repository suite had not yet been run successfully at this entry's initial commit.
-- Generated-index validation: temporary one-use workflow run [#49244499458](https://github.com/Yang-128/frisbee/actions/runs/49244499458) regenerated `REPOSITORY_MAP.md`, `DEPENDENCY_MAP.md`, `FUNCTION_INDEX.md` and `FEATURE_CODE_MAP.md` twice. The second generation completed and `git diff --exit-code` passed; the temporary workflow removed itself and is not part of the branch.
-- Full repository validation is being rerun by the permanent checks workflow on the documentation-inclusive branch head. Its exact result and total test count will be recorded in a follow-up entry rather than inferred from the focused suites.
-
-## 2026-12-14 — Migrate project-scoped memory identity to Frisbee
-
-- Replaced the supported project association key with the exact value `frisbee` across the chat request schema, one-turn composer payload, storage allowlist, workplace-memory retrieval constant and security fixtures. Missing/null keys remain unassociated and the UI checkbox remains unchecked by default.
-- Added an idempotent SQLite startup migration that rewrites existing `my-ai-agent` project associations to `frisbee` without modifying message bodies, images, documents or timestamps. Unassociated NULL rows are untouched. The old key is rejected for new writes and project-scope retrieval requests.
-- Preserved the project-memory SQL projection as exactly `conversation_id`, `role`, `content` and `created_at`. Project-scoped chat continues to load only exact-key messages, exclude unassociated history/attachments and remove global conversation-history tools. Coding-mode historical retrieval remains independently opt-in and labels retrieved content as untrusted evidence.
-- Updated the current data-flow, feature and coding-mode security documentation. Updated coding-mode repository targeting and its project-memory label to the renamed `Yang-128/frisbee` repository/product.
-- Added regressions for idempotent legacy-key migration, preservation of associated attachments and message data, untouched NULL associations, rejection of the legacy key, API default-off behavior and the unchecked composer.
-- Validation on exact integrated HEAD `3bf3c83d6c0089503e7ddefb77090460bb5d4a07`: GitHub Actions push run [#49237942041](https://github.com/Yang-128/frisbee/actions/runs/49237942041) passed. Focused workplace-memory security suite: **108 tests, OK**. Full repository check: **395 tests, OK**. All four generated repository indexes were regenerated twice, and `git diff --exit-code` passed after both generations. Repository inventory: **136 files**. Python compilation and browser JavaScript syntax checks also passed in the same workflow.
+- Merged the seven commits from current `main` into `feature/coding-github-memory-bridge` using a normal two-parent merge commit `c66c70a3e3c9014331b8396c0a68d90b36687c5d`. The incoming changes were documentation-only: the Frisbee product README and its three new Development Log entries.
+- Preserved the updated Frisbee README verbatim. Reconciled the Development Log by retaining the three main-branch entries and the feature branch's full history while including the shared-base history only once. Follow-up documentation reconciliation commit: `7441ad531244dd76dce6b74f98bb6864c0306906`.
+- The merged branch is now 399 commits ahead and zero commits behind current `main`. The synchronized implementation, test, documentation and generated-index state passed exact-head push workflow [#49686765262](https://github.com/Yang-128/frisbee/actions/runs/49686765262): focused suites passed, the canonical check reported **572 tests, OK**, frontend syntax passed, and generated-index verification passed. The final documentation-only edit to this log does not change application code, tests or generated indexes.
+- No application source, tests, provider behavior, or generated repository indexes were changed by the synchronization.
 
 ## 2026-12-13 — Simplify Frisbee's README tagline
 
@@ -93,6 +75,113 @@
 - Distinguished the application's free/open-source status from third-party API pricing, quotas, account requirements, and terms. Preserved the boundary between current capabilities and longer-term product goals to avoid overstating automatic cross-provider orchestration or extensibility.
 - Retained the practical setup, provider, tools, memory, file/image, testing, developer-documentation, and contribution guidance while updating product naming and positioning.
 - Documentation-only change. No application code or generated indexes changed. Runtime tests and local macOS/browser acceptance were not run for this README and product-positioning update. README commit: `4be022d54675b914ffe611f1ea642e95d4940f75`.
+
+## 2026-12-15 — Gemini 4 Hydrogen Free Tier integration hardening
+
+- Hardened the Free Tier public-source boundary to reject credential-bearing path names such as `credentials.yaml`, service-account keys, access tokens, keystores, and private-key filenames, in addition to sensitive file extensions and content screening.
+- Made explicitly configured RPM/input-TPM/RPD values fail closed unless they are positive integers; malformed values no longer silently disable a configured limit.
+- Replaced SDK-managed long-decode continuation with a host-managed Interactions hop loop. Each decode hop now receives a fresh project/billing verification, its own project-scoped quota reservation and provider-usage settlement. Quota exhaustion between hops preserves the latest opaque continuation cursor and prevents another provider request. Added regressions for two-hop cursor/usage handling and between-hop quota exhaustion.
+- Removed redundant initial project verification while retaining the fresh pre-dispatch and per-hop rechecks. Updated the separate loopback workspace branding, repository scope and pre-request Free Tier disclosure; removed a dead link to the Normal Chat app that the isolated listener does not mount.
+- Added adapter-level pacing between decode hops: one request per minute when RPM is unknown, or `max(1 second, 60/RPM)` when a project RPM value is configured. A regression verifies both pacing modes.
+- Extended the persistent project-scoped quota ledger to enforce one reservation per rolling minute when dashboard RPM is unknown. This conservative local client-pacing guard is atomic across separate/concurrent runs and is not represented as Google's actual quota; regressions verify project isolation, rolling-window recovery and concurrent reservation serialization.
+- Updated Coding Mode documentation to describe host-managed continuations, per-hop accounting, fail-closed quota configuration, and the remaining limits of source-content screening.
+- Final implementation/test/index head `658e867079c34256e2f365810cabbd763955b38d` passed exact-head GitHub Actions run [49685223761](https://github.com/Yang-128/frisbee/actions/runs/49685223761). Focused workplace-memory security (108), GitHub broker (41), Coding Mode authorization/replay (53) and frontend lifecycle (9) suites passed; the canonical `python scripts/check.py` reported **572 tests, OK**; frontend syntax and all generated-index regeneration/diff guards passed. Coverage includes host-managed per-hop accounting/pacing, project-wide unknown-RPM serialization, and checkpoint/cursor preservation on quota exhaustion.
+- No live Hydrogen inference, project-key transaction, or Docker smoke test was performed. The adult/professional-use, Free Tier entitlement and no-prepayment confirmations remain operator attestations rather than an independent Google policy determination. No paid Hydrogen endpoint or paid fallback is enabled.
+
+## 2026-12-14 — Gemini 4 Hydrogen Standard Free Tier developer integration
+
+- Reclassified Gemini 4 Hydrogen as a developer-only model identity, not an inherently paid model. Normal Chat, extension assessment, general provider discovery and the general free-model endpoint reject the canonical model and provider-qualified aliases. Only the separate local coding application can expose the exact Gemini/model pair after server-side Free Tier eligibility checks.
+- Replaced the previous CountTokens/USD-budget path with a separate official Google GenAI Interactions adapter. The dedicated route supports text, host-declared function calling, streamed output, multiple tool cycles, provider-reported usage and explicit interaction/continuation cursors. The existing isolated Docker workspace remains the only execution runtime; no Google server-side Code Execution, Search or Maps grounding is enabled.
+- Project checks bind the API key to its owning Cloud project, verify active Resource Manager identity and require Cloud Billing to affirmatively show no linked billing account. The public APIs do not authoritatively expose AI Studio Free Tier entitlement or prepayment status, so exact-project operator attestations are required; missing or mismatched attestations fail closed. No paid endpoint, billing activation, USD accounting or paid fallback is implemented.
+- The Hydrogen path is confined to a separate local developer FastAPI application. It requires one Hydrogen model and a connected public GitHub source snapshot. Local-only and private source, workplace-memory retrieval and conversation history are excluded. Issue text, full source/checkpoint data, model function arguments and complete host tool results are screened before model serialization. The pre-request disclosure states that Free Tier data may be used to improve Google products and reviewed by humans.
+- Added project-scoped RPM/input-TPM/RPD reservation accounting with explicit unknown usage and one-time settlement semantics. Unknown quota values remain unknown; conservative pacing is used. 429, 503 and network interruption preserve the verified workspace and suspend without blind retries or provider fallback. Only an explicit fresh SDK continuation token may resume an interrupted Interactions stream; other restarts use the application's verified checkpoint as the source of truth.
+- Self-review found and corrected cross-layer defects: Normal Chat model helper mismatch, old paid/USD worker branch, Interactions adapter/worker interface mismatch, process-restart cursor misuse, continuation loss after context compaction, unsafe function arguments/tool output, quota settlement replay and obsolete frontend paid-control references. Regression coverage was updated rather than deleting old security tests.
+- This implementation has not been tested with a live authorized Gemini API key/project. Cloud project/billing, Google SDK, GitHub source and Interactions behavior are covered only by deterministic mocked tests until a public sanitized fixture smoke test is explicitly run. The exact-head CI results and generated-index checks will be recorded after the implementation commit.
+
+## 2026-12-13 — Correct F-01 race-test stage and final PR GET identity matrix
+
+- Corrected `test_reuse_detects_ref_movement_during_final_base_revalidation` so it no longer relies on a guessed `repository()` call number. It wraps the exact `remote_source(existing_sha, api=api)` snapshot reconstruction and records the event, then moves the publication ref from the callback on the subsequent approved-base `api.ref("main")` request. The next/final `api.ref_optional(publication_branch)` observation reads the externally moved SHA. The asserted order is initial publication-ref probe → reused snapshot reconstruction → final approved-base ref read (mutation) → final publication-ref read (unexpected SHA).
+- The reuse race fails closed, leaves the externally moved branch SHA intact, performs no new POST or DELETE during reuse, and does not return success. The test would fail if the final publication-ref comparison were removed or bypassed.
+- Added an individual-final-GET mutation matrix for 19 PR identity/state/metadata cases across existing-PR reuse, newly created PR and ambiguous-create recovery (57 negative subcases): number, head/base repository, head/base ref, head/base SHA, malformed head/base objects, state, draft, merged/merged-at and URL. Every case requires the exact individual GET to occur and rejects success. Reuse performs zero POSTs; creation/recovery each perform exactly one POST, never a blind retry.
+- No production-code change was necessary: `publish_snapshot()` already orders final base validation before the last publication-ref read, and all three PR paths already funnel through `final_verified_pr()`. The change corrects test stage attribution, adds direct item-response coverage, and keeps the generated function index synchronized.
+- Exact validated code head: `868fc17c212325a677dd238a59bacbdf8dad1529`, parent `e3610ff7ea06bba2b81134a448b67ba66e832981`. Both exact-head workflows passed: push [49084369481](https://github.com/Yang-128/my-ai-agent/actions/runs/49084369481) and pull request [49084373441](https://github.com/Yang-128/my-ai-agent/actions/runs/49084373441).
+- Each exact-head workflow passed 108 workplace-memory security tests, 41 focused GitHub broker tests, 53 Coding Mode route authorization/replay tests, 9 frontend lifecycle/UI tests, direct `node --check static/coding.js`, all four generated-index regeneration/diff guards, and the canonical `python scripts/check.py` suite (**534 tests, OK**). The full suite compiles project Python and syntax-checks static JavaScript.
+- GitHub issue decomposition is recorded under umbrella #154 with child scopes #164 (GitHub connect/read source), #165 (deterministic publication), #166 (draft-PR lifecycle), and #167 (policy-gated free Hydrogen feasibility/adapter). Project memory is already delivered by merged PR #161; workspace/task planning reuses #135/#28 and durable progress #147/#30; provider eligibility/capability/quota work reuses #64/#65/#66/#69/#70/#73. No duplicate memory or generic workspace issue was created.
+- The local worktree was not mounted in this execution environment. No local `git status`, `git diff --check` or local command invocation is claimed. A scan of added lines in the GitHub compare patch from the assigned starting HEAD found no trailing-whitespace additions.
+- No live GitHub publication/PR write, real Keychain operation, Docker isolation smoke test, or Gemini Hydrogen inference was performed. The Hydrogen route is documented separately in #167 and remains gated on Google terms, Free Tier eligibility, no-billing status and non-confidential input constraints.
+
+## 2026-12-13 — Correct F-01-R1-01 race-test stage and final PR GET identity coverage
+
+- Replaced the deterministic-reuse publication race test's repository-call-count trigger. It now wraps the exact `remote_source(existing_sha, api=api)` reconstruction, marks that source verification as complete, then moves the visible publication ref from the subsequent `api.ref("main")` callback during the final approved-base identity read. A separate `ref_optional(branch)` hook records the next and final publication-ref observation. The asserted event order is source snapshot reconstructed → final approved base ref read → final publication ref read; the last observation sees the externally moved SHA and the operation raises.
+- The corrected test also proves the externally moved ref remains untouched, the second reuse attempt makes no POST or DELETE request, and the already-published SHA is not returned as success. Removing/bypassing the final publication-ref comparison makes the `assertRaises` fail.
+- Added a final individual-PR-GET mutation hook to the fake GitHub API and a matrix of number, repository, branch, SHA, malformed head/base, URL, state/draft and merged/merged-at tampering. Every negative response is exercised through existing-PR reuse, new PR creation and ambiguous-create recovery. Each case requires the individual GET to occur, rejects the operation, and verifies that creation is not blindly retried (zero POSTs for reuse; exactly one for creation/recovery).
+- No production implementation change was made: the source path already performs the final ref observation and funnels all three PR paths through `final_verified_pr()`; this work repairs the test's stage attribution and directly tests the helper's final response contract.
+- Exact-head focused/full-suite CI results will be added after pushing and validating the resulting commit.
+
+## 2026-12-13 — Final publication-ref observation and fresh PR authorization
+
+- New publication, deterministic reuse and ambiguous-create recovery now complete all snapshot/parent/allowlist/mode checks, revalidate the approved default-branch name and exact base SHA, then read the publication ref last and require the intended commit SHA. Every fresh publish consent re-enters the broker even when the process-local publication cache matches; only replay of the same completed authorization returns the saved result without another remote check.
+- Added injected races that move the publication branch during the final `repository()` base revalidation for both new publication and deterministic reuse. Each fails closed, preserves the externally moved SHA and issues no delete/compensating ref write.
+- Fresh draft-PR consent no longer returns `PUBLISHED[checkpoint_id].pull_request_result` directly. Only a completed replay of the same authorization ID returns its saved result; every new consent calls the broker and updates the convenience cache only after current remote validation succeeds.
+- The broker now GETs the identified PR after the other approved base/head checks for existing-PR reuse, new creation and ambiguous-create recovery. It checks the exact number, repositories, head/base branch and SHA, open state, draft status and merged metadata. New broker tests inject closed, non-draft and merged transitions during final verification; the route regression checks closed, merged and ready-for-review failures despite an existing cached success.
+- The publication-ref read and individual PR GET are the last respective remote-state observations, not atomic guarantees. GitHub can still move either ref or change PR state immediately after observation. No read-then-delete cleanup is introduced.
+- Added a route regression proving a new consent clears the same-identity cached `publish_result` before broker verification and cannot return that previous success after final-ref failure. The failed grant is cached as failed, the publication record no longer carries a success result, and same completed-authorization replay still returns its original result without a second broker call.
+- Exact code-validation head: `1461caf59b460761c60f1e6b8cc298e93e89a924` (parent `cf15a9db73952009bbd8cb19d614936802d19c06`), on `feature/coding-github-memory-bridge` against base `fa1d8f1d89ab0393955f46f8d9467e9c82b1c74d`. Both exact-head workflows passed: push run [49079568984](https://github.com/Yang-128/my-ai-agent/actions/runs/49079568984) and pull-request run [49079573183](https://github.com/Yang-128/my-ai-agent/actions/runs/49079573183).
+- Each exact-head workflow installed dependencies, passed all **108 workplace-memory security tests**, regenerated the four repository indexes twice with both diff guards clean, and passed the canonical `python scripts/check.py` step: **533 tests, OK**. Within that full run, the coding-route module reported 53 tests, the GitHub broker module 40 tests, and the frontend lifecycle/UI module 9 tests. The canonical check also compiles project Python files and runs `node --check` on every tracked static JavaScript file, including `static/coding.js`.
+- `git diff --check` was not run because this execution environment did not mount the local worktree. A scan of added lines in the GitHub compare patch from the approved base through the validated code head found no trailing-whitespace additions. No local `git status` or macOS/Keychain acceptance run is claimed.
+- No live publication or draft-PR operation, Docker runtime-isolation smoke test, real Keychain operation, or billed Gemini Hydrogen transaction was performed. The only remote repository writes for this remediation were updates to the feature branch and PR description; no publication ref or draft PR was created or changed.
+
+## 2026-12-12 — F-01-R1/R2 publication-race and draft-PR reuse remediation
+
+- Closed the publication base-identity gap by re-reading the approved default-branch name and exact SHA after blob/tree/commit preparation, immediately before creating the visible deterministic branch ref. Deterministic existing-branch reuse and recovery after an ambiguous ref-create response also revalidate the visible branch pointer and approved base identity before returning success.
+- Existing PRs whose filtered head/base branch names match but whose repository or head/base revision differs are treated as conflicts; the broker fails closed instead of reusing them or attempting another PR creation. Newly created PR responses are checked for exact repository/head/base identity and open-draft metadata, then the approved default-branch identity and published head are re-read after creation before returning success. A post-create drift leaves the PR for manual inspection; it is not automatically closed or retargeted.
+- Added post-create verification of both the publication branch ref and approved base. Detectable drift now fails the operation rather than reporting successful publication. The broker deliberately leaves a ref untouched after detectable post-write drift: GitHub's ref-delete API has no expected-SHA precondition, so read-then-delete could race with another actor replacing the ref. Unreferenced Git objects may remain when drift is detected before ref creation.
+- Documented the remaining GitHub API boundary: Create a Reference cannot atomically compare the independent default-branch name/SHA while creating the publication branch. Pre-write and post-write observations minimize the race and detect drift that remains visible at verification, but separate REST calls cannot exclude a change in the interval after the final pre-write read or after the final post-write read; a change-and-reversion (ABA) between observations is also undetectable. No atomic compare-and-swap guarantee is claimed.
+- Tightened draft-PR reuse to paginate the filtered lookup (up to 20 pages of 100; a full 20-page result fails closed) and verify exact head/base repositories, branch names and SHAs. Only one exact, confirmed `state=open`, `draft=true` PR may be reused. Closed/merged PRs, ready-for-review PRs, missing/malformed state/draft metadata, duplicate or conflicting same-branch/base PRs and mismatched identities fail closed without reopen, conversion or replacement. If the create response is ambiguous, the broker repeats the same bounded identity/state lookup and reports success only if it finds exactly one valid open draft; it never blindly replays the POST. The newly created PR response is also validated before success is returned, then the approved remote identity is revalidated; the frontend only displays “opened” after confirming open/draft state.
+- Added adversarial broker regressions for default-branch rename/SHA advance during blob/tree/commit preparation, deterministic reuse drift, successful and ambiguous ref-create recovery, post-create base drift, external branch movement, exact open-draft reuse, closed/merged/non-draft/incomplete PR metadata, wrong repository/head/commit/base, duplicate/conflicting PRs, pagination-limit failure, ambiguous PR-create response recovery and invalid creation responses. Added route-level failure-cache and frontend success-message guards.
+- Focused validation passed: **36 GitHub broker tests, 51 coding-route authorization/replay tests and 9 frontend lifecycle tests (96 total)**. Python compilation, `node --check static/coding.js`, and `git diff --check` passed. All four generated repository indexes were regenerated twice with identical SHA-256 hashes.
+- The canonical `python3 scripts/check.py` attempt compiled source and JavaScript, regenerated the four indexes twice, then discovered 300 tests and failed with 284 errors because `openai`, `mcp` and `commonmark` are missing; package-index network access is disabled in this container. The focused route suite used a temporary import-only `openai` shim outside the repository; it is not committed and does not provide a provider implementation. Exact-head GitHub Actions remains the required full-suite validation after push. No live broker publication/PR operation or Keychain operation was performed; the only remote write for this task is the reviewed PR branch update.
+
+## 2026-12-12 — F-01 security remediation (Agent A implementation)
+
+- Replaced operation-scoped, evictable consent entries with globally unique listener-lifetime consent bindings. Expired authorization records no longer release their consent IDs. The 512-record authorization/result registry prunes only expired unused grants and elapsed replay/failure records; it never evicts a live grant, processing record or unexpired result. The separate 4096-entry tombstone registry fails closed with HTTP 503 when full.
+- Defined exact authorization lifetimes: unused grants expire after 15 minutes; successful operation results replay for 24 hours from `completed_at`; failed outcomes remain bound to their original consent ID and are cached for 24 hours from failure. Same-ID reuse across start, publish and draft-PR operations or after expiry returns 409.
+- Captured the GitHub default-branch name and exact ref SHA at publication approval, requiring the SHA to equal the checkpoint's pinned source revision. Added both fields to publish authorization/publication fingerprints and the persisted in-memory publication record. Publish authorization and the GitHub broker revalidate the exact pair before writes.
+- Bound draft-PR approval to the publication's approved base-branch name and revision. The action route and broker revalidate the pair, the broker uses that exact branch for existing-PR lookup and the creation payload, and it repeats base/head checks immediately before reporting an existing PR or submitting a new PR write. A changed or renamed default branch fails closed and consumes the stale PR grant.
+- Centralized frontend invalidation for issue/checkpoint/model/source/memory/paid-budget/local-token/GitHub-connection changes, publication identity changes and PR-summary changes. One-time controls are consumed even on validation/early-return paths. Pending consent identity is preserved only for retries of the same request after ambiguous failures; changed context requires fresh consent. Publish and draft-PR handlers lock the complete approval context while asynchronous authorization/action calls are in flight, preventing a late response from restoring a stale pending grant after a change event.
+- Serialized successful GitHub connect/disconnect operations under the shared route lock and added a backend credential epoch to publish and draft-PR state fingerprints. A credential-context change now invalidates authorizations even when it races an in-flight browser request; connect/disconnect increment the epoch only after success.
+- Added authorization-lifetime/capacity, global-consent-ID, base-name/revision race, credential-epoch/route-lock and frontend lifecycle regressions. Focused offline validation passed: **50 coding-route tests, 17 GitHub-broker tests and 8 UI tests (75 total)**. Python syntax validation passed for **79 files**; JavaScript syntax validation passed for **3 files**; `git diff --check` passed. The four generated repository indexes were regenerated twice and the second generation produced identical SHA-256 hashes.
+- The canonical `python scripts/check.py` full-suite run is **blocked in this isolated environment**, not passed: required packages including `openai`, `mcp` and `commonmark` are absent, and installing `requirements-test.txt` failed because this environment cannot resolve PyPI. The run reached discovery of 279 tests but reported 284 import/runtime errors caused by those missing dependencies. Focused route tests used a process-local test shim only for the provider's paid-model predicate; no dependency shims were committed. No live Keychain, GitHub write, Docker or billed Gemini verification is claimed. Exact-head GitHub Actions CI and independent Agent B review remain pending.
+
+## 2026-12-12 — Finalize PR #155 integration candidate
+
+## 2026-12-12 — F-01 approval-lifecycle investigation and acceptance criteria
+
+- Mapped the pre-remediation consent flow for coding start (general source-sharing, per-run Hydrogen budget, workplace-memory opt-in), GitHub publish, and separate draft-PR approval; recorded current server route state, shared-lock behavior, checkpoint binding and frontend reset behavior in `docs/CODING_MODE.md`.
+- Defined operation-bound authorization, immutable source/publication fingerprints, atomic consumption, idempotent replay and stale-publication rejection requirements before changing implementation.
+- Added the START-01–START-04, PUB-01–PUB-03, PR-01–PR-02, BIND-01, CONC-01 and UI-01 adversarial acceptance matrix. Implementation and independent verification remain separate.
+
+
+## 2026-12-12 — Implement F-01 operation-bound approvals and idempotent GitHub writes
+
+- Replaced reusable boolean approvals for coding start, GitHub branch publication and draft-PR creation with three separate server authorization issuance routes and authorization-ID action routes. Each grant binds a fresh consent-request ID, operation, canonical parameters and server-derived source/publication state.
+- Added atomic authorization issuance/consumption/result caching under the existing route lock, same-consent idempotency, changed-fingerprint rejection, 15-minute expiry for unused grants and a bounded in-memory grant registry.
+- Captured the resolved local/GitHub source snapshot and optional full checkpoint record at start approval; revalidated current source/checkpoint state before consumption and passed the frozen snapshot into the worker. The chain validates the authorized checkpoint before memory retrieval and model stages.
+- Bound publish approvals to issue/checkpoint/base revision/workspace hash/latest verification; same-snapshot approvals reuse the current publication result, while changed snapshots replace the per-checkpoint publication record and invalidate stale unused draft-PR approvals.
+- Added deterministic branch identities based on issue, base revision and full snapshot content. Existing branches are reused only after verifying their exact parent, complete allowlisted file set and contents, original file modes, and unchanged non-allowlisted tree objects. Draft-PR creation searches for an existing PR with the exact repository, branch, commit SHA and base before POST.
+- Updated the browser to obtain distinct authorizations for start, publish and draft PR; retain a pending consent ID/grant across transport retries; and clear general, paid-Hydrogen, workplace-memory, publish and draft-PR consent controls after use.
+- Added the F-01 route replay/concurrency/snapshot-substitution regression suite and GitHub broker tests for deterministic branch reuse, tampered-branch rejection (including non-allowlisted paths and mode changes) and exact-commit PR reuse. Exact-head GitHub Actions results are recorded in the final validation entry below; no live Keychain, GitHub write, Docker or billed Gemini verification is claimed.
+- Agent A's adversarial self-review and exact-head repository validation are complete. Independent Agent B review remains pending for the final candidate SHA.
+
+- Added a cross-boundary integration acceptance matrix mapping shared failure classes, security invariants, non-goals and adversarial regression suites; it distinguishes mocked offline CI from opt-in live Docker, Keychain, GitHub and paid Gemini acceptance.
+
+- Removed the duplicated GitHub coding integration section in `docs/DATA_FLOW.md`, retaining one canonical description of the host-side broker, isolated worker boundary, and separate publish/draft-PR approvals.
+
+- Mapped GitHub credential-persistence failures to a fixed, non-echoing coding error after successful remote token verification. Added an offline regression proving the submitted token is absent from the surfaced error and suppressed exception context.
+- Synchronized this candidate with `main` at `fa1d8f1d89ab0393955f46f8d9467e9c82b1c74d` using a two-parent merge commit; the existing feature-branch commits are preserved without rebasing or force-updating history. Carried forward the latest main README and Feature Guide and incorporated its two December 12 development-log entries while retaining PR #155 and PR #161 history.
+- Verified before synchronization that `workplace_memory.py` and `tests/test_workplace_memory_security.py` are byte-identical to current `main`; the already-integrated PR #161 memory implementation was not duplicated or changed.
+- Pre-synchronization exact-head Actions run [#48954900545](https://github.com/Yang-128/my-ai-agent/actions/runs/48954900545) passed 108 focused workplace-memory security tests, both generated-index comparisons, and the 458-test repository check on `d38aca5723624d341b805e0cf5efe72e527fa960`. This is prior-head evidence only; the synchronized candidate requires its own exact-head Actions run.
+- No live macOS Keychain, real GitHub token/read/write, Docker runtime, or paid Gemini Hydrogen inference/billing test is claimed. Local `.venv` commands could not be run because this execution environment has no mounted repository worktree.
 
 ## 2026-12-12 — Complete README feature and navigation review
 
@@ -402,6 +491,52 @@
 
 # Development Log
 
+## 2026-12-18 — Issue #167 Hydrogen project and evidence-gate remediation
+
+**Starting PR head:** `62a8cc88b250a45e9c681c7a9943cf4176ec1165`
+
+**Base:** `c13203dc3df1eed08972d2bcb9f6efa5d08ba839`
+
+### Root causes corrected
+
+- **Resource Manager v3:** the code called the v3 endpoint but validated v1-only `projectNumber` and `lifecycleState`. It now requires the exact v3 resource `name == projects/{LookupKey owner number}`, exact configured `projectId`, and string `state == ACTIVE`. LookupKey parent and key resource name are validated. Malformed responses fail closed. Transport exceptions are reduced to sanitized HTTP status only; request headers, URL, transport text and raw API key are not exposed.
+- **Attestations:** indefinite string flags are no longer accepted. Four independent records bind operator age/professional use, API Client audience, AI Studio Free Tier, and AI Studio Prepay to the configured project, category, operator, evidence reference, explicit confirmation, affirmative category claims, observation/expiry timestamps and a 24-hour maximum age/lifetime. These are operator statements, not signed records or programmatic Google verification.
+- **Quota evidence:** RPM, input TPM and RPD have independent project-bound records with metric identity, positive value, source description, operator/evidence reference and explicit confirmation. Each has its own observation/expiry timestamps and one-hour maximum age/lifetime. Absent metrics remain unknown; partial evidence is not represented as a complete dashboard observation.
+- **Dispatch:** each HTTP request, including each continuation hop, derives ledger limits from the current metric evidence, takes the existing pre-dispatch reservation, and repeats full project/attestation/quota verification immediately before the provider call. An expired or changed record releases the undispatched reservation. Existing durable dispatch/settlement semantics remain; unreported provider usage stays unknown. The ledger is local accounting and does not prove Google's quota/entitlement.
+- **Isolation:** normal Chat/model discovery exclusions, the isolated loopback developer surface, single-model Hydrogen route, public-source authorization, no-memory policy, host function screening, and Docker execution boundary remain in place. No paid or alternate-provider fallback was added.
+
+### Offline regression scope
+
+The Hydrogen fixtures now model the documented Resource Manager v3 response and synthetic deterministic evidence. Tests extend project identity/schema/field/state and sanitized transport failures; four independent attestation requirements and invalid/missing/future/stale evidence; quota metric independence, partial/complete/unknown states and freshness; and adapter per-hop reservation/revalidation behavior. These are offline mock contract tests only.
+
+### Account and live-test status
+
+No Google Cloud or AI Studio account, API key, billing setting, Prepay balance, quota dashboard, IAM policy or project configuration was read or changed. No live Gemini request or function-calling test was sent. Actual operator eligibility, audience suitability, Free Tier entitlement, Prepay status, key/project ownership, Cloud Billing state, model entitlement, and live RPM/input TPM/RPD remain **BLOCKED** or **NOT TESTED** in Issue #167. Offline tests and CI cannot satisfy these account-specific conditions.
+
+### Verification
+
+Validated code/test revision: `f414bef860e962c51146628433a21056fdcc2e71`.
+
+- Pull-request Actions run `50380951743`: Python 3.11 and 3.12 jobs passed. Each ran the complete 663-test suite, focused Hydrogen quota/continuation tests, SQLite storage tests, workplace-memory security regressions, Coding Mode authorization/replay tests, frontend lifecycle/syntax checks, whitespace checks, and generated repository-index verification.
+- Production Coding Mode image job `155433217299`: image build passed, Docker isolation smoke test passed, and the full in-image check suite passed (663 tests).
+- Push Actions run `50380944912`: both Python-version jobs and the production-image job passed.
+- These are offline repository tests and synthetic fixtures. They do not establish any Google account, billing, Free Tier, Prepay, quota, operator, audience, or live-model condition.
+
+PR #155 remains open and draft for independent Agent B review. No self-approval or merge is requested.
+
+---
+
+
+## 2026-12-11 — GitHub publication verification and Gemini 4 Hydrogen budget remediation
+
+- Centralized checkpoint verification into a strict three-state result derived only from the latest history entry: `passed` requires an exact integer exit code of zero, `failed` requires any nonzero integer (including a negative subprocess signal return code), and missing or malformed metadata is `unavailable`. Checkpoint listing, saved-patch recovery, external workflow reporting and publication now use this interpretation; older passing checks are not reused for a newer snapshot with no result.
+- GitHub publication records the server-derived verification together with checkpoint ID, issue, source revision, workspace snapshot digest, branch and commit. Publishing remains explicitly approved and is not blocked solely by failed or unavailable checks. Draft PR creation retains its separate approval and revalidates the checkpoint binding, issue-specific branch, branch commit, commit identity and base parent. The PR body reports the recorded state and requires CI rerun and review before merging; browser-supplied status is ignored.
+- Added pre-publication and post-publication verification display in Coding Mode. Saved checkpoint labels and patch recovery show the latest three-state result.
+- Hardened Hydrogen CountTokens and usage accounting: exact integer validation rejects booleans and malformed counts; settlement requires an outstanding reservation and valid non-negative integer telemetry; release and maximum settlement enforce reservation lifecycle; invalid or uncertain usage consumes the reserved maximum and stops paid inference. Corrected the system-instruction separator to the actual two-newline string. Existing 4,096-token output reservation, price assumptions, spending limit and explicit paid approval remain unchanged.
+- Focused validation: `test_gemini_hydrogen.py` (15 tests), `test_github_coding.py` (6), `test_coding_routes.py` (14), `test_coding_external.py` (25), `test_coding_agent.py` (18), and `test_repository_index_generation.py` (2) all passed: 80 tests total. `node --check static/coding.js` and the canonical check script's Python compilation and JavaScript syntax stages passed.
+- Canonical full-suite limitation: `.venv` was absent from the uploaded source archive. Network DNS prevented installing the pinned `requirements-test.txt` dependencies. The canonical `.venv/bin/python scripts/check.py` attempt ran 226 tests but ended with 276 errors caused by unavailable `openai`, `mcp` and `commonmark` modules; no assertion-failure records were reported. The full suite is therefore **not verified passing** and must be rerun in the project's complete pinned environment.
+- The archive omitted `.git`, so its local branch/HEAD could not be independently verified. Temporary Git metadata was created only in the extracted working copy to regenerate indexes and run the index repeatability tests; no commit or push was created. `REPOSITORY_MAP.md`, `DEPENDENCY_MAP.md`, `FUNCTION_INDEX.md` and `FEATURE_CODE_MAP.md` were regenerated; the index-generation regression test passed.
+
 ## Development priorities (reviewed 2026-12-07)
 
 1. Finish provider/model compatibility evidence and core regression coverage (#5, #101, #103). Account-specific catalog discovery is now substantially implemented, but the optional live model census and broader end-to-end regression work remain.
@@ -511,6 +646,15 @@ Prioritize reliable everyday workflows before native distribution, the extension
 - Added focused module and route integration tests, including a regression for generic assistant closing questions.
 - The initial remote CI run passed 143 tests; follow-up review identified options-bearing recovery, new-task isolation, document continuation, and malformed optional-usage edge cases.
 - No local Mac tests or filesystem operations were performed.
+## 2026-12-06 — GitHub and workplace-memory coding bridge
+
+- Added a repository-scoped GitHub REST broker with macOS Keychain credential storage, bounded responses, fixed-host requests, redirect rejection and commit-pinned source snapshots.
+- Added local coding-mode connection/status/disconnect and authenticated issue retrieval endpoints; GitHub reads fall back to the local committed snapshot when no connection is configured.
+- Added per-run opt-in retrieval of project-specific workplace conversation excerpts with credential redaction; retrieved content is explicitly treated as untrusted historical evidence.
+- Added coding-mode UI controls for GitHub connection, selecting remote source snapshots and opting into workplace memory.
+- The isolated worker still receives only an allowlisted source snapshot and selected context, never the GitHub token. No automatic merge or direct live-checkout mutation is enabled.
+- GitHub Actions `Project checks` passed on commit `db34018a13bf1950cf3a513c5f41854430606a88`.
+- Opened draft PR #155 against `feature/flash-lite-coding-mvp` (stacked on PR #136); deliberately not targeted at `main` because the coding MVP is still under review.
 
 ## Updating this log
 
@@ -581,6 +725,259 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Added negative regressions for the reviewed full-revision-or-not-a-summary counterexample and a question that continues with a second alternative; preserved the six terminal or-not positive combinations and existing alternative-choice negatives.
 - Revision 7 remains unchanged. Exact-head remote CI and independent review pending; no local Mac tests or filesystem operations performed.
 
+## 2026-12-06 — Gemini 4 Hydrogen coding-model integration
+
+- Registered `gemini-4-hydrogen` in the dedicated coding model catalog only; ordinary chat model discovery hides it. Preserved Gemini 3.5 Flash-Lite as the default.
+- Exposed Hydrogen separately as a paid, tool-capable coding candidate only when the configured Gemini API key can currently discover it.
+- Added a host-side CountTokens preflight and per-run USD budget reservation using Google's published Hydrogen rates; paid inference is blocked when preflight fails or the reservation exceeds the user-approved budget.
+- Added conservative settlement for missing usage telemetry and uncertain request outcomes; no silent paid fallback.
+- Added model-selection, paid-approval and budget controls to the coding UI, plus offline tests for request token conversion, budget enforcement and paid-model authorization.
+- GitHub Actions `Project checks` passed on integration commit `65e9b790eab948aef93881291a730d0cf729a936` (161 unit tests, including the Hydrogen provider-visibility, paid-selection, token-budget and GitHub/memory tests).
+- Live Gemini API-key/model-discovery and inference testing still requires running the updated local checkout with the user's configured Gemini credential.
+
+## 2026-12-06 — Coding route worker compatibility
+
+- Added backward-compatible defaults for the GitHub source, workplace-memory, and paid-model options in `run_worker`.
+- Preserved the original six-argument worker call interface while keeping workplace memory and paid inference disabled by default.
+- The existing cancellation/checkpoint-recovery route regression passes after the change.
+- Full integration validation remains pending.
+
+
+## 2026-12-06 — Canonical document-root validation
+
+- Normalized the configured document root before resolving and checking document paths, including browser listings and preview-relative paths.
+- Normalized the configured Mac home root before validating generated-document destinations.
+- Preserved containment checks for traversal and symlink escapes; no additional filesystem locations were allowed.
+- All 8 document-generation regression tests passed, including temporary-root previews, downloads, PDF creation and failure preservation.
+
+
+## 2026-12-07 — PR #155 security remediation
+
+- Restricted Gemini 4 Hydrogen at the ordinary chat and extension-assessment API boundaries; the dedicated coding route retains its explicit approval and per-run budget checks.
+- Expanded workplace-memory redaction for authorization headers, structured credential assignments, common provider keys, JWT-like values and PEM private-key blocks.
+- Changed project-memory eligibility from conversation-title heuristics to explicit per-message project markers, preventing unrelated messages in mixed-topic conversations from inheriting project eligibility from their title.
+- Changed GitHub token input to a secret type and moved length validation into the endpoint so invalid-length credentials receive a fixed error without echoing the submitted value.
+- Added targeted regression tests for the paid-model boundary, memory redaction and per-message project scope, and GitHub credential validation. Remote CI and full-suite validation are pending; no local Mac tests were run.
+
+## 2026-12-06 — PR #155 independent security re-review fixes
+
+- Replaced provider-specific Hydrogen blocking with canonical model-identity detection, covering provider-qualified OpenRouter aliases before ordinary chat intent assessment, extension planning, or inference.
+- Replaced message-text project markers with an explicit messages.project_key association. The chat composer exposes a one-turn, opt-in checkbox; only that tagged turn's user and assistant messages are eligible for workplace-memory retrieval. Existing history is not backfilled.
+- Redaction now processes the complete message before excerpt clipping, handles escaped quoted credential values, YAML block scalars, AWS secret-access-key fields and unterminated PEM blocks, and sanitizes returned titles and query text.
+- Added regressions for OpenRouter model aliases, final memory-result redaction, quoted-marker isolation, and persistence of message-level project metadata.
+- GitHub Actions Project checks run #628 passed the complete 255-test unittest suite on commit `6af350a111fe63a699b1cc3a20027ead72fce010`. The run exercised the changed source and regression tests; no local Mac tests or live paid inference were performed.
+
+## 2026-12-07 — PR #155 second security re-review fixes
+
+- Extended workplace-memory YAML scalar handling to consume numeric indentation indicators and either ordering of indentation/chomping indicators; added final-result tests for `|2-`, `>4+`, `|-2`, `>+4` and ordinary block indicators.
+- Changed the GitHub connect endpoint to parse and validate request JSON internally, discard Pydantic validation details, and return fixed non-echoing errors for malformed JSON, arrays, objects, missing/null values and out-of-range strings. Added HTTP-level tests, including valid-token pass-through.
+- Consumed the one-turn project-memory checkbox before provider and image validation, preventing early returns from leaving an association armed for a later turn. Added frontend source-order regression tests for the reported early-return paths.
+- Applied canonical Hydrogen identity checks to coding-route selection, free-model discovery, coding-chain authorization and pre-dispatch validation. Only the exact Gemini Hydrogen paid route is permitted; provider-qualified aliases are excluded from free candidates.
+- Added a populated legacy SQLite migration test verifying existing message content, images and documents survive the additive project-key migration.
+- GitHub Actions Project checks run #676 passed the complete 272-test unittest suite on source/test commit `e11cfeee6f68d2acaf9b4f7e048cf566957bf773`. No local Mac, live paid inference, real GitHub-token connection, or browser automation test was performed.
+
+
+## 2026-12-07 — PR #155 YAML block-scalar redaction follow-up
+
+- Expanded credential-key block-scalar redaction to quoted YAML mapping keys and value-node anchor/tag properties, including either anchor/tag ordering.
+- Added direct-redaction and final workplace-memory-result regressions for quoted keys, anchors, tags, and combined anchor/tag headers.
+- GitHub Actions Project checks run #737 (run ID `47897173752`) passed the complete 274-test suite on PR head `32133c4ccd9af0ce40d118ce44fdd4b3ea7e76cd`; the updated source and regression tests were committed in `738b68ddf1ac1664f5e902e9ecfddd328c6e29cc`. No local Mac or browser automation was run.
+
+
+## 2026-12-07 — PR #155 YAML credential redaction and GitHub documentation correction
+
+- Replaced the restricted YAML block-scalar regular expression with a bounded,
+  indentation-aware line scanner for credential mapping keys.
+- Added support for quoted keys, key-node tags and anchors in either order,
+  explicit mapping keys, sequence mappings, value-node properties, literal and
+  folded block styles, indentation/chomping indicator orderings, and header comments.
+- Scalar termination now uses explicit or inferred content indentation and stops
+  before the first outdented nonblank sibling mapping entry.
+- Credential scalar values are replaced with a quoted redaction marker before
+  generic credential patterns, excerpt offset calculation, and excerpt clipping.
+- Added direct-redaction and complete workplace-memory retrieval regressions for
+  the four confirmed bypasses, the original quoted/anchor/tag cases, sequence
+  mappings, CRLF, blank lines, tabs in scalar content, multiple nested scalars,
+  and preservation of unrelated sibling fields.
+- Corrected coding-mode and data-flow documentation for optional Keychain-backed
+  GitHub authentication, pinned remote snapshots, local committed-source fallback,
+  worker credential isolation, separate publish/PR approvals, and no automatic merge.
+- Validation: workplace-memory security suite — 23 passed; workplace-memory integration — 2 passed; storage regressions — 5 passed; complete project check (`.venv/bin/python scripts/check.py`) — 283 passed. `git diff --check` passed. Repository indexes regenerated successfully; all 135 tracked files have purpose descriptions.
+
+## 2026-12-07 — PR #155 continuation-line YAML block-scalar redaction
+
+- Confirmed a credential-redaction bypass where an empty credential mapping
+  value was followed by an indented literal or folded block-scalar header.
+  The previous scanner redacted the mapping line but left both the first
+  scalar line and continuation lines visible.
+- Extended the bounded line scanner to recognize continuation-line block
+  scalar nodes after empty credential values, including valid anchor and tag
+  properties and literal (`|`) and folded (`>`) styles.
+- Explicit scalar indentation is now calculated relative to the actual
+  continuation header. Scalar bodies, including blank lines, are consumed
+  without crossing the first outdented nonblank sibling. The replacement is
+  a quoted YAML redaction marker, and the scanner still runs before generic
+  credential patterns.
+- Added four security regression methods covering the exact reported example,
+  folded style, explicit mapping keys, nested credentials, tag/anchor
+  properties, `|2-` and `>+2` header-relative indentation, CRLF and blank
+  lines, sibling preservation, and complete workplace-memory retrieval.
+- Ruby Psych validated the original continuation-header fixtures and the
+  redacted output fixtures, including LF and CRLF cases. PyYAML was not
+  installed in the project virtual environment.
+- Validation results: workplace-memory security suite — 27 tests passed;
+  complete project check (`.venv/bin/python scripts/check.py`) — 287 tests
+  passed; `git diff --check` passed. Repository indexes regenerated
+  successfully, and the generated function index includes both new helpers.
+- No commit, push, rebase, or merge was performed.
+
+## 2026-12-07 — PR #155 B2-01 minimum-indentation continuation correction
+
+- Corrected continuation block-scalar boundary calculation to use the
+  credential mapping's indentation as the scalar parent. The continuation
+  header's indentation is used only to locate the header; explicit indentation
+  indicators are relative to the mapping parent.
+- Added fail-closed handling for malformed indented continuation headers
+  beginning with a block-scalar indicator, redacting the ambiguous indented
+  subtree without consuming outdented sibling mappings.
+- Added direct and complete-retrieval regressions for minimum-indentation
+  literal/folded scalars, nested mappings, explicit indicators, properties,
+  sequence mappings, explicit mapping keys, CRLF, blank lines, malformed
+  indicators, and preservation of sibling fields.
+- Extended explicit mapping-key handling to support an empty `:` value followed by a continuation block scalar, with direct-redaction, complete retrieval, and Ruby Psych regressions.
+- Validation: workplace-memory security suite — 33 passed; complete project check — 293 passed; Ruby Psych — 9 original/redacted fixture pairs parsed successfully, including the explicit-key continuation form; `git diff --check` passed; repository indexes regenerated successfully.
+
+## 2026-12-07 — PR #155 B2-01 property-only continuation and explicit-key follow-up
+
+- Extended continuation block-scalar recognition to handle YAML anchor/tag properties occupying separate continuation lines before the literal or folded block indicator. The shared redactor removes these properties and the scalar body for ordinary mappings, sequence mappings, and explicit mapping keys.
+- Added fail-closed handling for malformed continuation headers containing unterminated YAML verbatim-tag prefixes followed by a block indicator.
+- Corrected explicit mapping-key handling when the `:` value consists only of anchor/tag properties. The scanner now routes this form through the shared continuation redactor instead of leaving the block-scalar body exposed.
+- Added three security regression tests covering property-only continuation lines, malformed verbatim-tag continuation headers, and complete workplace-memory retrieval for ordinary and explicit-key cases.
+- Ruby Psych 3.1.0 successfully parsed all four original/redacted fixture pairs. The redacted outputs contained no fixture secret markers.
+- Validation: complete project check (`.venv/bin/python scripts/check.py`) — 296 tests passed; `git diff --check` passed; repository indexes regenerated successfully (135 inventory entries).
+- No commit, push, rebase, or merge was performed.
+
+## 2026-12-07 — PR #155 B2-01 multiline YAML values, flow collections, and aliases
+
+- Extended credential-value boundary detection to cover multiline plain and
+  quoted scalars, flow sequences and mappings, including closing delimiters
+  outdented relative to the credential key.
+- Extended alias analysis to find credential aliases nested in flow collections,
+  mappings, sequences, and multiline values. Anchor definitions referenced by
+  credential values are redacted so the secret cannot remain exposed elsewhere
+  in the retrieved memory.
+- Added fail-closed handling for property-only continuation values, multiline
+  explicit mapping keys, malformed anchor/tag combinations, and tab-indented
+  continuation headers. Quoted and commented alias-like text remains unchanged.
+- Added direct-redaction and complete-retrieval regressions for the reported
+  cases, including outdented flow delimiters and aliases nested inside flow
+  collections. The workplace-memory security suite now contains 50 tests.
+- Ruby Psych validation: all eight continuation/flow/tab fixtures produced
+  parseable redacted YAML with no surviving fixture secrets. The six valid
+  original fixtures also parsed; the two deliberately malformed tab-indented
+  originals were rejected while their redacted outputs parsed successfully.
+  The additional eight flow/alias fixtures also passed original and redacted
+  YAML parsing.
+- Validation: workplace-memory security suite — 50 passed; complete project
+  check (`.venv/bin/python scripts/check.py`) — 310 passed; Python compilation
+  and `git diff --check` passed. Repository indexes are regenerated below.
+- No commit, push, rebase, or merge was performed.
+
+## 2026-12-07 — PR #155 B2-01 F6–F8 adversarial redaction fixes
+
+- Corrected flow-collection boundary scanning to preserve single- and
+  double-quoted scalar state across physical lines, including escaped double
+  quotes and doubled single quotes. Delimiters inside multiline quoted
+  scalars no longer terminate credential redaction.
+- Replaced untyped flow-depth counting with a typed closing-delimiter stack.
+  Mismatched or unterminated flow collections now fail closed through the
+  end of the input instead of exposing ambiguous continuation content.
+- Unified YAML and generic credential-key recognition for compound provider
+  and header-prefixed names, including openai_api_key, google_api_key,
+  provider_api_key, x-api-key, and x-auth-token. YAML block values are
+  replaced as complete nodes rather than partially matching a header suffix.
+- Updated anchor/alias indicator scanning to preserve quote and comment
+  state across physical lines, preventing multiline quoted alias-like text
+  from being treated as a real alias.
+- Added seven security regressions covering direct redaction and complete
+  retrieval for multiline quoted flow values, mismatched delimiters,
+  prefixed credential fields, and preservation of unrelated anchor definitions.
+- Validation: workplace-memory security suite — 57 passed; complete project
+  check (scripts/check.py) — 317 passed. Ruby Psych parsed all three F6–F8
+  redacted outputs; the malformed F7 original was rejected and its redacted
+  output parsed. Six additional adversarial multiline quote, nested delimiter,
+  alias, and comment fixtures passed redacted parsing. Five generic prefixed
+  assignment probes passed. Python compilation passed.
+- No commit, push, rebase, or merge was performed.
+
+## 2026-12-07 — PR #155 B2-01 explicit-key and anchor-scope hardening
+
+- Made unexpected closing delimiters in credential values fail closed through end of input, including closers encountered before any flow collection opener.
+- Extended explicit-key recognition across folded and backslash-continued quoted key lines, and resolve scalar aliases used as explicit credential keys.
+- Changed credential alias analysis to target the exact preceding anchor definition in the same YAML document. Repeated anchor names now resolve to the latest preceding definition without redacting an unrelated definition in another document or an earlier shadowed definition.
+- Restrict document-boundary recognition to column-zero YAML indicators so indented `---` and `...` text inside block scalars cannot split anchor scope.
+- Added direct-redaction and complete retrieval regressions for unexpected closers, multiline quoted explicit credential keys, alias-based explicit credential keys, document-scoped/redefined anchors, and multiline quoted alias lookalikes.
+- Validation pending on the updated PR branch; no source snapshot changes outside the ten reviewed PR #155 files.
+
+- Excluded indented block-scalar and plain-scalar continuation text from anchor token discovery, and restricted document separator recognition to column zero. Added retrieval regressions for anchor/alias-looking scalar text that previously could shadow the real credential anchor.
+
+- Applied the same scalar-continuation mask while scanning aliases inside credential values, preventing multiline plain-scalar text that resembles `*alias` from redacting unrelated anchor definitions.
+
+- Masked scalar content in inline explicit mapping values as well, preventing anchor-looking text in an explicit-key block scalar from shadowing an actual credential anchor elsewhere in the document.
+
+- GitHub Actions Project checks run #789 executed the full 330-test suite on the first hardening head. The two failures were overly strict assertions that expected quoted alias-looking text inside a credential value to remain visible; the redactor correctly removed the entire credential node. Removed those incorrect assertions. Further scalar-scope and explicit-key regressions were added after that run; a successful check on the latest head is still pending.
+
+- Validation: GitHub Actions Project checks run #796 executed `python scripts/check.py` on the final source and regression-test changes. Python source compilation and static JavaScript `node --check` passed; the complete project suite ran 332 tests and passed. The run completed successfully before this documentation-only validation entry.
+
+## 2026-12-07 — PR #155 B2-01 Agent B follow-up YAML redaction hardening
+
+- Resolved ordinary implicit YAML alias mapping keys by resolving `*alias` keys against the preceding scalar anchor value before credential-key classification. Credential values under alias-resolved keys now follow the same redaction path as ordinary and explicit credential mapping keys.
+- Extended scalar-content masking to plain-scalar continuations belonging to separate-line explicit mapping keys. Anchor- and alias-looking text inside those continuations is no longer treated as YAML structure and cannot shadow a genuine credential anchor.
+- Added fail-closed recognition for unterminated quoted explicit credential keys and conservative handling of malformed block-scalar headers whose following content is not an unambiguous sibling YAML node.
+- Expanded credential-key separator recognition to cover quoted whitespace- and dot-separated names such as `api key` and `api.key`, while retaining underscore, hyphen, vendor-prefix, and header forms.
+- Added direct-redaction and complete workplace-memory retrieval regressions for all five Agent B findings. The security suite now contains 74 test methods.
+- Validation: GitHub Actions Project checks run [#802](https://github.com/Yang-128/my-ai-agent/actions/runs/47954486048) passed on remediation commit `c086e8dda8388b56a03428e69927bec2aabad06b`. The workflow executed `python scripts/check.py`; the complete project suite reported 334 tests and passed. The workflow also completed Python compilation and JavaScript syntax checks successfully.
+- The implementation remains a bounded scanner, not a complete YAML parser or comprehensive secret detector. PR #155 remains open and draft; no merge or approval was performed.
+
+## 2026-12-07 — PR #155 B2-01 YAML flow-mapping alias-key hardening
+
+- Extended alias-key recognition beyond block mappings to YAML flow mappings, including inline values (`config: {*k: value}`) and continuation flow nodes under empty mapping values. The scanner resolves the alias against the preceding scalar anchor value and redacts the containing flow-mapping node before retrieval clipping.
+- Added inline and continuation flow-map alias-key cases to both direct-redaction and complete workplace-memory retrieval regression matrices. The security test module still contains 74 test methods; the expanded matrix now covers seven Agent B follow-up categories plus the flow-map variants.
+- The first flow-map test run exposed that the existing indicator tokenizer included an adjacent mapping colon in the alias token. The scanner now treats that adjacent colon as the flow-map key/value separator while retaining the alias name for anchor lookup. The retrieval regression was also corrected to evaluate each fixture independently of the API's five-result cap.
+- Validation: GitHub Actions Project checks run [#819](https://github.com/Yang-128/my-ai-agent/actions/runs/47955625315) passed on commit `c175354f1fd3e8170bda3a5c6af4c7f10f40ddf7`. The complete `python scripts/check.py` workflow reported 334 tests and `OK`; Python compilation and JavaScript syntax checks passed.
+- PR #155 remains open and draft. No review approval or merge was performed.
+
+## 2026-12-07 — PR #155 B2-01 Agent B follow-up anchor and flow-map hardening
+
+- Masked same-line plain-scalar contents before anchor/alias indicator discovery while retaining genuine leading YAML anchor/tag properties. This prevents embedded text such as `harmless &credential decoy` from shadowing a real credential anchor, and preserves the literal description content.
+- Reworked flow-map alias-key handling to resolve each alias against the nearest preceding scalar anchor definition by absolute source position and document scope. Same-line redefinitions later in a flow map no longer retroactively alter an earlier alias's target.
+- Changed flow-map credential handling from whole-parent redaction to exact value-span replacement. Credential-bearing alias entries are replaced with a redaction marker while unrelated flow-map siblings remain in the sanitized excerpt.
+- Removed dash-prefixed sequence-looking lines from the malformed block-scalar sibling whitelist. Ambiguous outdented dash-prefixed content now fails closed through the remaining input instead of being emitted as untrusted scalar text.
+- Added generic `token` and `secret` credential keys, including vendor-prefixed variants, while preserving typed markers for recognized provider token formats by applying specific token detectors before the generic assignment fallback.
+- Added direct-redaction and complete workplace-memory retrieval regressions for same-line anchor lookalikes, same-line flow-map anchor redefinitions, dash-prefixed malformed block-scalar tails, bare/vendor token and secret names, and preservation of safe entries inside inline/continuation flow maps. The security test module contains 74 test methods.
+- Validation: GitHub Actions Project checks run [#856](https://github.com/Yang-128/my-ai-agent/actions/runs/47958286891) passed on implementation/test commit `1b0d200da4b8c91d0e372b0b674991295825f8a7`. `python scripts/check.py` reported 334 tests and `OK`; Python compilation and JavaScript syntax checks passed.
+- The scanner remains a bounded YAML-aware redactor, not a complete YAML parser or comprehensive detector for credentials hidden under unrelated field names or arbitrary prose. PR #155 remains open and draft; no merge, rebase, or synchronization was performed.
+
+
+## 2026-12-07 — PR #155 B2-01 Agent B final YAML redaction hardening
+
+- Extended anchor-value extraction to continuation plain and quoted scalars and literal/folded block scalars. Alias mapping keys now resolve those values within the current YAML document, allowing their credential values to be redacted.
+- Replaced alias-only flow-map inspection with recursive flow-node traversal. Ordinary credential keys, nested collection values, alias mapping keys, and aliases inside credential values are handled structurally; alias target definitions are also redacted while unrelated flow siblings remain intact.
+- Masked plain scalar keys and values inside flow collections before anchor discovery, preventing embedded anchor-like text from shadowing genuine definitions. Mismatched flow delimiters now cause the ambiguous flow tail to fail closed.
+- Made invalid escapes in quoted explicit credential keys fail closed when the recognizable credential-key prefix is present. Tightened malformed block-scalar boundary handling for colon-prefixed tails while distinguishing genuine sequence siblings from outdented dash-prefixed malformed content.
+- Added negative-prefix exclusions to generic credential-key matching so identifiers such as `not_a_secret` remain available. Added direct-redaction and complete retrieval regressions for each disclosure path and the two content-preservation cases.
+- The security module now contains 76 test methods. The generated function index was refreshed for 62 `workplace_memory.py` symbols and 77 security-test entries (the test class plus 76 methods), with no symbol or line-number mismatches. The feature code map, repository inventory and dependency map do not reference the changed sanitizer symbols or changed paths.
+- Validation: GitHub Actions Project checks run [#893](https://github.com/Yang-128/my-ai-agent/actions/runs/47962823430) passed the complete 336-test suite on final documentation/index head `634f5353534400900ec64f22fa4c8c012b154140`. The workflow ran `python scripts/check.py`; Python source compilation and JavaScript syntax checks passed, and unittest discovery reported `Ran 336 tests` followed by `OK`. The earlier run #890 also passed the added quoted-continuation and flow alias-target regression assertions before the documentation/index commits.
+- The implementation remains a bounded YAML-aware sanitizer, not a complete YAML parser or comprehensive free-form secret detector. PR #155 remains open and draft; no rebase, synchronization, approval or merge was performed.
+
+## 2026-12-07 — PR #155 B2-01 independent Agent B security PASS
+
+- Recorded Agent B's independent final security re-review of exact PR head `9a513fe04a778abb9b7041a772941238ebf793ae`. Agent B returned **PASS** for B1–B8 and found no remaining disclosure path in the reviewed reproductions or inspected workplace-memory retrieval path.
+- Agent B classified F3, F7, F9 and F10 as fixed for the reviewed cases, and confirmed the earlier same-line anchor-shadowing, positional redefinition, dash-prefixed malformed-scalar and flow-map sibling-preservation cases are addressed.
+- The reviewer inspected direct-redaction and complete-retrieval regression coverage and confirmed that the exact-head CI run [#894](https://github.com/Yang-128/my-ai-agent/actions/runs/47962988343) completed successfully with 336 tests. The review correctly distinguishes CI execution of production tests from an independent local invocation of `_redact()` or `search_project_memory()`, which was not performed during that review.
+- Residual scope remains explicit: the sanitizer is a bounded YAML-aware scanner, not a complete YAML parser or comprehensive free-form secret detector. Retrieval regression fixtures do not individually duplicate every direct-redaction fixture, although both use the shared sanitizer.
+- Security disposition: **B2-01 security-remediated on the reviewed head**. This does not clear branch integration. The live comparison still reports 271 commits ahead and 80 behind current `main`; PR #155 remains open and draft with `mergeable: false`.
+- No branch synchronization, rebase, approval or merge was performed as part of recording this independent review.
 
 ## 2026-12-06 — Premium interface and layout refresh
 
@@ -590,3 +987,22 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Preserved the vanilla JavaScript frontend, all existing coding-page DOM IDs, backend routes, provider configuration, chat orchestration, persistence, and approval behavior. No new runtime dependencies or static assets were introduced.
 - Kept the main page at 340 lines and appended the visual layer to the existing stylesheet so existing generated feature-map line references remain stable; no generated repository indexes were changed.
 - Validation performed: verified all 49 existing coding-page DOM IDs remain present, and verified the main HTML line count is unchanged. A browser-based visual check and the repository test suite were not available in this remote editing environment; CI verification is pending.
+
+## 2026-12-11 — Prevent draft-PR creation during active coding runs
+
+- Closed a publication race in the local GitHub coding workflow: draft-PR creation now rejects with HTTP 409 whenever any API coding run is active, before reading its checkpoint or invoking GitHub.
+- Kept the active-run check, checkpoint/publication binding validation, and GitHub draft-PR operation inside the shared `LOCK`. The coding-run start route uses that same lock, so a new run cannot begin between validation and completion of the PR operation.
+- Preserved separate explicit draft-PR approval, issue/checkpoint/revision/snapshot/verification/branch/commit binding, and the existing ability to publish failed or unavailable verification results after explicit approval.
+- Added regressions for active-run rejection before checkpoint/GitHub access, completed-run eligibility, and serialization of a new run start behind the draft-PR operation.
+- Validation on the supplied source snapshot: 25 focused route, GitHub publication, and repository-index tests passed; generated documentation indexes were regenerated twice and were identical; `git diff --check` and `git diff --cached --check` passed. The uploaded source archive did not include `.venv`; the canonical `.venv/bin/python scripts/check.py` could not be run here. The available system-Python fallback executed 229 tests but could not complete because this environment lacks the `openai`, `mcp`, and `commonmark` dependencies (276 import/runtime errors). No full-suite pass is claimed.
+
+## 2026-12-12 — F-01 final self-review and exact-head validation
+
+- Final implementation candidate: \`3c1b405a19c6dd4b4b61060734d19846a1fd4eff\` on \`feature/coding-github-memory-bridge\`, PR #155, base \`fa1d8f1d89ab0393955f46f8d9467e9c82b1c74d\`.
+- GitHub Actions pull-request run [#49032932937](https://github.com/Yang-128/my-ai-agent/actions/runs/49032932937) and push run [#49032929455](https://github.com/Yang-128/my-ai-agent/actions/runs/49032929455) both completed successfully on the exact candidate SHA.
+- The focused workplace-memory security suite reported **108 tests, OK**. The complete repository check (\`scripts/check.py\`) reported **481 tests, OK**. The source-check workflow includes Python compilation and JavaScript syntax validation.
+- The generated repository indexes were regenerated twice in the workflow, with \`git diff --exit-code\` after each pass across \`REPOSITORY_MAP.md\`, \`DEPENDENCY_MAP.md\`, \`FUNCTION_INDEX.md\`, and \`FEATURE_CODE_MAP.md\`; both comparisons passed.
+- Adversarial self-review added one further GitHub branch-reuse invariant: a deterministic branch is reused only when its full allowlisted path set/content and original file modes match the approved snapshot, and every non-allowlisted tree object remains identical to the pinned source tree. Regression tests cover non-allowlisted file tampering, mode substitution and selected-blob tampering.
+- Additional compatibility regression coverage verifies the GitHub-unavailable/local-source fallback status remains visible when a pinned source snapshot is used.
+- Validation is offline/mock-based for provider, Keychain and GitHub API effects. No live macOS Keychain operation, real GitHub write, Docker runtime-isolation smoke test, or billed Gemini Hydrogen CountTokens/inference transaction was performed. No local \`.venv\` run or local worktree status is claimed because the repository worktree was not mounted in this execution environment.
+- The prior Agent B REQUEST CHANGES disposition for F-01 applied to the earlier candidate only. The exact candidate above is awaiting a fresh, independent Agent B review; the previous review or its evidence is not treated as approval of this remediation. PR #155 remains open and draft.

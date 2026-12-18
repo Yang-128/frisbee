@@ -56,6 +56,41 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             }),
         )
 
+    def test_paid_coding_only_model_is_rejected_by_chat_before_client_creation(self):
+        request = chat.ChatRequest(
+            conversation_id="conversation-1",
+            message="Hello",
+            provider="gemini",
+            model="gemini-4-hydrogen",
+        )
+        with (
+            patch.object(chat, "get_conversation", return_value=self.conversation),
+            patch.object(chat, "validate_images", return_value=[]),
+            patch.object(chat, "get_provider_client") as get_client,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                chat.chat(request)
+
+        self.assertEqual(raised.exception.status_code, 403)
+        get_client.assert_not_called()
+
+    def test_paid_coding_only_model_is_rejected_by_extension_assessment(self):
+        request = chat.ExtensionDecisionRequest(
+            message="Choose tools",
+            provider="gemini",
+            model="gemini-4-hydrogen",
+        )
+        with (
+            patch.object(chat, "get_all_tool_definitions") as get_tools,
+            patch.object(chat, "ai_decide_extensions") as decide,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                chat.decide_extensions(request)
+
+        self.assertEqual(raised.exception.status_code, 403)
+        get_tools.assert_not_called()
+        decide.assert_not_called()
+
     def test_clarification_is_persisted_without_starting_execution(self):
         patches = self._common_patches()
         with patches[0], patches[1], patches[2], patches[3] as save, patches[4] as start, patches[5], patch.object(

@@ -1,8 +1,10 @@
-# My AI Agent — Developer Documentation
+# Frisbee — Developer Documentation
 
 ## Documentation index
 - [Extension manifest specification](EXTENSION_MANIFEST.md)
 
+
+- [Experimental coding mode](CODING_MODE.md) — GitHub issue-to-patch workflow and sandbox setup
 
 - [Architecture](ARCHITECTURE.md)
 - [Repository map](REPOSITORY_MAP.md) — generated

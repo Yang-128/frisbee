@@ -3,7 +3,7 @@ import json
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from coding_agent import execute_action, run_issue, rate_limit_delay, MODEL, issue_plan, report_plan_progress, pending_plan, TOOLS, compact_messages, provider_error_category
 from coding_sandbox.policy import allowed_source
@@ -14,6 +14,7 @@ class FakeWorkspace:
     def __init__(self, files, stop):
         self.files = dict(files)
         self.commands = []
+        self.actions = []
 
     def __enter__(self):
         return self
@@ -22,6 +23,7 @@ class FakeWorkspace:
         pass
 
     def action(self, operation, **args):
+        self.actions.append((operation, dict(args)))
         if operation == "read_file":
             return self.files[args["path"]]
         if operation == "replace":
@@ -188,6 +190,138 @@ class CodingTests(unittest.TestCase):
                             for c in client.chat.completions.create.call_args_list))
         usage.assert_called_with(40, 20, final=True)
 
+    def test_hydrogen_resume_keeps_checkpointed_workspace_edit_without_replaying_tool(self):
+        before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
+        interrupted = RuntimeError("stream interrupted after workspace edit")
+        interrupted.status_code = 503
+        first_client = Mock()
+        first_client.create.side_effect = [
+            completion(
+                {"path": "chat.py", "old": "False", "new": "True"},
+                tool="coding_replace",
+            ),
+            interrupted,
+        ]
+        first_workspace = FakeWorkspace(before, threading.Event())
+        saved = []
+        first = run_issue(
+            167, threading.Event(), Mock(),
+            fetch=lambda _: {"number": 167, "title": "Public fixture",
+                             "body": "Repair the public parser fixture."},
+            source=lambda: ("a" * 40, before),
+            workspace_factory=lambda *_: first_workspace,
+            client_factory=lambda: first_client, usage=Mock(),
+            pause=Mock(return_value=True), provider="gemini",
+            model="gemini-4-hydrogen", interval=0,
+            checkpoint=lambda revision, files, progress: saved.append(
+                (revision, dict(files), dict(progress))
+            ),
+        )
+        self.assertTrue(saved)
+        edit_checkpoint = next(
+            record for record in saved if record[2]["reason"] == "edit saved"
+        )
+        self.assertEqual(edit_checkpoint[1]["chat.py"], "return True\n")
+        self.assertEqual(
+            [operation for operation, _args in first_workspace.actions].count("replace"),
+            1,
+        )
+
+        # Restore exactly the host-side checkpoint after the interrupted hop.
+        # The provider continuation is not needed to preserve the completed edit.
+        restored_workspace = FakeWorkspace(edit_checkpoint[1], threading.Event())
+        resumed_client = Mock()
+        resumed_client.create.return_value = completion(text="Continue from checkpoint.")
+        resumed = run_issue(
+            167, threading.Event(), Mock(),
+            fetch=lambda _: {"number": 167, "title": "Public fixture",
+                             "body": "Repair the public parser fixture."},
+            source=lambda: ("a" * 40, before),
+            workspace_factory=lambda *_: restored_workspace,
+            client_factory=lambda: resumed_client, usage=Mock(),
+            pause=Mock(return_value=True), provider="gemini",
+            model="gemini-4-hydrogen", interval=0,
+            initial=edit_checkpoint[1], handoff=[edit_checkpoint[2]],
+        )
+        self.assertEqual(restored_workspace.files["chat.py"], "return True\n")
+        self.assertFalse(any(
+            operation in {"replace", "create_file"}
+            for operation, _args in restored_workspace.actions
+        ))
+        self.assertIn("+return True", resumed["patch"])
+        resumed_client.create.assert_called_once()
+
+    def test_hydrogen_rejects_sensitive_function_arguments_before_host_or_activity_log(self):
+        before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
+        client = Mock()
+        client.create.return_value = completion(
+            {"argv": ["python", "-c", "print('AWS_SECRET_ACCESS_KEY=secret-value')"]},
+            tool="coding_run_command",
+        )
+        workspace = FakeWorkspace(before, threading.Event())
+        events = []
+        with self.assertRaisesRegex(CodingError, "sensitive model tool arguments"):
+            run_issue(
+                167, threading.Event(),
+                lambda kind, data: events.append((kind, data)),
+                fetch=lambda _: {"number": 167, "title": "Public fixture",
+                                 "body": "Repair the public parser fixture."},
+                source=lambda: ("a" * 40, before),
+                workspace_factory=lambda *_: workspace,
+                client_factory=lambda: client, usage=Mock(),
+                pause=Mock(return_value=True), provider="gemini",
+                model="gemini-4-hydrogen", interval=0,
+            )
+        self.assertEqual(workspace.commands, [])
+        self.assertEqual(workspace.files, before)
+        self.assertFalse(any(kind == "tool" for kind, _ in events))
+        self.assertFalse(any(kind == "result" for kind, _ in events))
+        client.create.assert_called_once()
+
+    def test_hydrogen_checkpoints_workspace_before_rejecting_sensitive_tool_output(self):
+        before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
+
+        class SecretOutputWorkspace(FakeWorkspace):
+            def command(self, argv, timeout=60):
+                self.commands.append(argv)
+                self.files["chat.py"] = "return True\n"
+                return {
+                    "exit_code": 0,
+                    "stdout": "AWS_SECRET_ACCESS_KEY=secret-value",
+                    "stderr": "",
+                    "truncated": False,
+                }
+
+        client = Mock()
+        client.create.return_value = completion(
+            {"argv": ["python", "-m", "unittest"]},
+            tool="coding_run_command",
+        )
+        workspace = SecretOutputWorkspace(before, threading.Event())
+        checkpoint = Mock()
+        events = []
+        with self.assertRaisesRegex(CodingError, "sensitive host tool output"):
+            run_issue(
+                167, threading.Event(),
+                lambda kind, data: events.append((kind, data)),
+                fetch=lambda _: {"number": 167, "title": "Public fixture",
+                                 "body": "Repair the public parser fixture."},
+                source=lambda: ("a" * 40, before),
+                workspace_factory=lambda *_: workspace,
+                client_factory=lambda: client, usage=Mock(),
+                pause=Mock(return_value=True), provider="gemini",
+                model="gemini-4-hydrogen", interval=0, checkpoint=checkpoint,
+            )
+        self.assertEqual(workspace.files["chat.py"], "return True\n")
+        self.assertEqual(checkpoint.call_args.args[1]["chat.py"], "return True\n")
+        self.assertEqual(
+            checkpoint.call_args.args[2]["reason"],
+            "tool output rejected by Free Tier data policy",
+        )
+        self.assertTrue(any(kind == "tool" for kind, _ in events))
+        self.assertFalse(any(kind == "result" for kind, _ in events))
+        client.create.assert_called_once()
+
     def test_rate_limit_retry_keeps_edits_and_does_not_replay_tools(self):
         before = {"chat.py": "return False\n", "scripts/check.py": "pass\n"}
         error = RuntimeError("rate limited")
@@ -211,6 +345,8 @@ class CodingTests(unittest.TestCase):
         self.assertEqual(result["usage"]["requests"], 2)
         self.assertEqual(result["usage"]["rate_retries"], 1)
         self.assertIn("+return True", result["patch"])
+        self.assertEqual([operation for operation, _args in workspace.actions].count("replace"), 1)
+        self.assertEqual(client.chat.completions.create.call_count, 3)
         self.assertTrue(any(c.args[1] == 65 for c in pause.call_args_list))
         self.assertEqual(before["chat.py"], "return False\n")
 
@@ -234,6 +370,69 @@ class CodingTests(unittest.TestCase):
         self.assertIn("+return True", result["patch"])
         self.assertEqual(result["usage"]["rate_retries"], 0)
         self.assertEqual(client.chat.completions.create.call_count, 2)
+
+    def test_hydrogen_429_is_quota_blocked_and_not_retried(self):
+        before = {"chat.py": "answer = False\n", "scripts/check.py": "pass\n"}
+        error = RuntimeError("quota exhausted")
+        error.status_code = 429
+        client = Mock()
+        client.create.side_effect = error
+        checkpoints = []
+        result = run_issue(
+            123, threading.Event(), Mock(),
+            fetch=lambda _: {"number": 123, "title": "Fixture", "body": "Fix output."},
+            source=lambda: ("a" * 40, before),
+            workspace_factory=FakeWorkspace,
+            client_factory=lambda: client,
+            usage=Mock(),
+            pause=Mock(return_value=True),
+            provider="gemini", model="gemini-4-hydrogen",
+            checkpoint=lambda *args: checkpoints.append(args),
+        )
+        client.create.assert_called_once()
+        self.assertEqual(result["status"], "quota_blocked")
+        self.assertTrue(result["usage"]["quota_blocked"])
+        self.assertTrue(checkpoints)
+
+    def test_hydrogen_503_stops_without_automatic_retry(self):
+        before = {"chat.py": "answer = False\n", "scripts/check.py": "pass\n"}
+        error = RuntimeError("temporarily unavailable")
+        error.status_code = 503
+        client = Mock()
+        client.create.side_effect = error
+        result = run_issue(
+            123, threading.Event(), Mock(),
+            fetch=lambda _: {"number": 123, "title": "Fixture", "body": "Fix output."},
+            source=lambda: ("a" * 40, before),
+            workspace_factory=FakeWorkspace,
+            client_factory=lambda: client,
+            usage=Mock(),
+            pause=Mock(return_value=True),
+            provider="gemini", model="gemini-4-hydrogen",
+        )
+        client.create.assert_called_once()
+        self.assertEqual(result["status"], "temporarily_unavailable")
+
+    def test_hydrogen_missing_usage_is_unknown_and_not_recorded_as_provider_usage(self):
+        before = {"chat.py": "answer = False\n", "scripts/check.py": "pass\n"}
+        client = Mock()
+        response = completion(text="No changes.")
+        response.usage = SimpleNamespace(prompt_tokens=None, completion_tokens=None)
+        client.create.return_value = response
+        usage = Mock()
+        result = run_issue(
+            123, threading.Event(), Mock(),
+            fetch=lambda _: {"number": 123, "title": "Fixture", "body": "Fix output."},
+            source=lambda: ("a" * 40, before),
+            workspace_factory=FakeWorkspace,
+            client_factory=lambda: client,
+            usage=usage,
+            pause=Mock(return_value=True),
+            provider="gemini", model="gemini-4-hydrogen",
+        )
+        self.assertTrue(result["usage"]["usage_unknown"])
+        self.assertEqual(result["usage"]["usage_source"], "unknown")
+        usage.assert_not_called()
 
     def test_retry_delay_is_bounded(self):
         error = SimpleNamespace(body=None, response=SimpleNamespace(headers={"Retry-After": "3600"}))

@@ -34,11 +34,77 @@ jobs:
           python -m unittest discover -s tests -p 'test_storage_project_memory.py' -v
           python -m unittest discover -s tests -p 'test_coding_chain.py' -v
           python -m unittest discover -s tests -p 'test_workplace_memory.py' -v
-      - name: Verify generated repository indexes
-        run: |
-          python scripts/generate_code_map.py
-          git diff --exit-code -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
-          python scripts/generate_code_map.py
-          git diff --exit-code -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
+      - name: Run focused GitHub publication and draft-PR broker tests
+        run: python -m unittest discover -s tests -p 'test_github_coding.py' -v
+      - name: Run Coding Mode authorization and replay tests
+        run: python -m unittest discover -s tests -p 'test_coding_routes.py' -v
+      - name: Run frontend lifecycle tests
+        run: python -m unittest discover -s tests -p 'test_project_memory_ui.py' -v
+      - name: Check Coding Mode frontend syntax
+        run: node --check static/coding.js
+      - name: Run focused Hydrogen quota and continuation tests
+        run: python -m unittest discover -s tests -p 'test_gemini_hydrogen.py' -v
+      - name: Run focused SQLite storage tests
+        run: python -m unittest discover -s tests -p 'test_storage.py' -v
+      - name: Check PR diff whitespace
+        run: git diff --check origin/main...HEAD
       - name: Check source and run unit tests
         run: python scripts/check.py
+
+
+      - name: Verify generated repository indexes
+        run: |
+          set -e
+          INDEX_DRIFT=0
+          python scripts/generate_code_map.py
+          if ! git diff --quiet -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md; then
+            INDEX_DRIFT=1
+          fi
+          python scripts/generate_code_map.py
+          if ! git diff --quiet -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md; then
+            INDEX_DRIFT=1
+          fi
+          if [ "$INDEX_DRIFT" -ne 0 ]; then
+            echo "::error::Generated repository indexes are stale; applying this exact diff is required."
+            git --no-pager diff -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
+            exit 1
+          fi
+
+  coding-image:
+    name: Coding worker image (production build + full suite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the production Coding Mode image
+        run: python scripts/build_coding_image.py
+      - name: Smoke-test the production Docker isolation boundary
+        run: python scripts/smoke_coding_sandbox.py
+      - name: Run commonmark import and the complete check suite inside the production image
+        shell: bash
+        run: |
+          set -euo pipefail
+          container_name="frisbee-coding-image-check"
+          cleanup() {
+            docker rm -f "$container_name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run -d --rm --pull=never --name "$container_name" \
+            --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 128 \
+            --memory 1024m --cpus 2 --ipc none --init \
+            --user 10001:10001 --log-driver none \
+            --tmpfs /workspace:rw,nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0700 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --entrypoint /bin/sleep my-ai-agent-coding:local 900
+          git archive --format=tar HEAD | \
+            docker exec -i -u 10001:10001 -w /workspace "$container_name" \
+              tar -xf - -C /workspace
+          docker exec -u 10001:10001 -w /workspace "$container_name" \
+            python -c "import commonmark; print('commonmark import OK:', commonmark.__file__)"
+          docker exec -u 10001:10001 -w /workspace "$container_name" \
+            python scripts/check.py

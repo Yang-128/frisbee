@@ -23,7 +23,23 @@ EXCLUDED_NAMES = {
     "pending_gmail_messages.json", ".DS_Store",
 }
 
+def _snapshot_files():
+    """Enumerate safe files when the worker has a source snapshot but no .git metadata."""
+    return sorted(
+        path.relative_to(ROOT).as_posix()
+        for path in ROOT.rglob("*")
+        if not path.is_symlink() and path.is_file()
+        and safe_path(path.relative_to(ROOT).as_posix())
+    )
+
+
 def git_output(*args):
+    # The isolated coding worker receives a commit-pinned source archive, not
+    # a .git directory. Inventory that exact materialized snapshot instead of
+    # treating it as an empty repository. Normal developer checkouts continue
+    # to use Git's tracked/untracked state.
+    if not (ROOT / ".git").exists():
+        return _snapshot_files() if args == ("ls-files",) else []
     result = subprocess.run(
         ["git", *args], cwd=ROOT, text=True,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -41,6 +57,9 @@ def safe_path(value):
 def file_purpose(name):
     """Return a useful description for every file eligible for the inventory."""
     purposes = {
+        "gemini_hydrogen_free.py": "Provides the policy-gated Gemini Hydrogen Standard Free Tier Interactions API adapter, project/billing verification, and data screening for the isolated developer Coding Mode.",
+        "coding_app.py": "Isolated local Developer Coding Mode FastAPI surface; excludes general chat and enables Hydrogen only after server-side Free Tier checks.",
+        "github_coding.py": "Implements the authenticated GitHub broker used by Coding Mode to read repository content and issues, publish approved changes, and manage pull requests.",
         "docs/EXTENSION_MANIFEST.md": "Extension package format and manifest contract.",
         "CONTRIBUTING.md": "Contribution workflow and bug reporting.",
         ".github/pull_request_template.md": "Pull request checklist.",
@@ -84,7 +103,7 @@ def file_purpose(name):
         "scripts/build_coding_image.py": "Builds the isolated coding sandbox image.",
         "scripts/smoke_coding_sandbox.py": "Smoke tests the coding sandbox.",
         "school_timetable.py": "School timetable parsing and scheduling logic.",
-        "storage.py": "SQLite persistence for conversations, messages, and usage.",
+        "storage.py": "SQLite persistence for conversations, project memory, provider usage, and the transactional Hydrogen Free Tier quota ledger.",
         "task_approval.py": "Google Tasks proposal and approval handling.",
         "workflows.py": "Validated saved-workflow definitions and chat prompts.",
         "test_mcp.py": "MCP client/server smoke-test script.",
@@ -207,7 +226,7 @@ def inventory():
 def python_symbols(path):
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError):
         return []
 
     result = []
@@ -306,7 +325,7 @@ def rust_symbols(path):
 def imports(path):
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError):
         return set()
 
     found = set()
@@ -509,6 +528,47 @@ def generate_feature_code_map():
         "- **Persistence and retrieval:** `storage.py` maintains an incrementally readable `messages.content_bytes` BLOB mirror, strictly validates storage class and UTF-8 through `Connection.blobopen()` reads of at most 8,192 bytes before full-body materialization, and applies the same validation boundary to ordinary conversation, retry and project transcript readers. Startup title migrations consume only a 512-byte mirror prefix. Project-memory retrieval enforces exact project-key and permitted-role filters in SQL, the exact four-column body projection, and the 500-row/250,000-character budgets. `chat.py` revalidates and reserves retry snapshots under `BEGIN IMMEDIATE`; database triggers block concurrent message/attachment/project mutations through provider dispatch. Retry completion atomically inserts the assistant response and deletes the reservation in one `BEGIN IMMEDIATE` transaction, preventing a new user turn from interleaving between release and response persistence; insert failure rolls back and retains the reservation. Empty or whitespace-only final provider output is a failed retry unless the application produced approval/digest content; its visible error response uses the same atomic completion. Tool-call-only intermediate responses continue through the tool loop. Successful retry state is recorded before chunks are yielded, so a client disconnect cannot leave a committed retry running. Pre-stream setup failures and streaming termination release the reservation through idempotent cleanup. The reservation is process-scoped and requires a single application process per shared SQLite database. `workplace_memory.py` omits conversation-level title/activity metadata and redacts complete message content before excerpt clipping with a case-insensitive line-oriented PGP armor state machine. Strict standalone private/secret key and subkey delimiters are separated from broader malformed-header candidates; recognizable missing, truncated, embedded, punctuated, suffixed, or split-line private openers fail closed from the affected physical line. Nested/ambiguous armor and malformed, mismatched, premature, repeated, orphan, or missing footer structures fail closed. Post-footer prose, quotations, and Markdown examples containing BEGIN PGP are not structural boundaries; only independently validated complete public/private armor establishes one. Valid standalone public armor and unambiguous safe context are preserved. This is bounded delimiter sanitization, not arbitrary-secret detection.",
         "- **Coding-mode opt-in:** `static/coding.html` and `static/coding.js` send an independent default-off run option; `coding_routes.py`, `coding_chain.py`, and `coding_agent.py` carry bounded, explicitly untrusted historical context to the model.",
         "- **Regression coverage:** `tests/test_storage_project_memory.py`, `tests/test_workplace_memory.py`, `tests/test_workplace_memory_security.py`, `tests/test_chat_intent_assessment.py`, and `tests/test_project_memory_ui.py` cover storage projection, mixed-scope body/title/timestamp isolation, retry attachment snapshot reuse, retrieval, redaction, and opt-in boundaries.",
+        "",
+    ])
+
+    section("Dedicated local application", "coding_app.py", [
+        (r"hydrogen_free_surface", "Server-only Free Tier developer-surface flag"),
+        (r"include_router", "Coding-only router registration"),
+    ])
+    section("Hydrogen Free Tier project and Interactions adapter", "gemini_hydrogen_free.py", [
+        (r"^def verify_project\b", "API-key project identity, Cloud Billing and model verification"),
+        (r"^def assert_safe_text\b", "Issue/context secret and personal-data screening"),
+        (r"^def assert_safe_snapshot\b", "Public source/checkpoint snapshot screening"),
+        (r"^def safe_tool_result\b", "Function argument and tool-output screening"),
+        (r"^class GeminiHydrogenFreeAdapter", "Official Google GenAI Interactions adapter"),
+        (r"^    def create\(", "Streaming, function calling, usage and continuation"),
+    ])
+    section("Coding route authorization and data boundary", "coding_routes.py", [
+        (r"^def hydrogen_free_surface\b", "Dedicated application authorization"),
+        (r"^def _validate_start\b", "Canonical model/surface/fallback/memory restrictions"),
+        (r"^def _start_snapshot\b", "Public source and checkpoint sanitization"),
+        (r"^def authorize_start\b", "One-time server-side start authorization"),
+    ])
+    section("Coding orchestration and recovery", "coding_chain.py", [
+        (r"^def hydrogen_free_candidate\b", "Verified Free Tier developer candidate"),
+        (r"^def hydrogen_quota_info\b", "Project/model-specific quota values and unknown state"),
+        (r"^def authorize\b", "Dispatch-time project and model revalidation"),
+        (r"^def run_chain\b", "Single-model Hydrogen routing and checkpoint continuation"),
+    ])
+    section("Normal Chat exclusion", "chat.py", [
+        (r"^def decide_extensions\b", "Extension-assessment server-side Hydrogen denial"),
+        (r"^def chat\b", "Normal Chat server-side Hydrogen denial"),
+    ])
+
+    output.extend([
+        "## Gemini 4 Hydrogen Standard Free Tier",
+        "",
+        "- **Surface:** coding_app.py is the isolated local developer application. The standard Frisbee application keeps hydrogen_free_surface=False; the dedicated server alone sets it true. Hydrogen is not included in the general model catalog or /api/free-models.",
+        "- **Identity:** providers.py classifies gemini-4-hydrogen as developer-only by canonical model identity, independent of provider-qualified aliases or :free suffixes.",
+        "- **Eligibility:** gemini_hydrogen_free.py resolves the API-key owner, validates Resource Manager v3 name/projectId/state, disabled Cloud Billing, model availability, and four separate time-bounded project-bound operator attestations. AI Studio tier, Prepay, operator eligibility and API Client audience remain operator-attested, not Google API verified.",
+        "- **Data boundary:** Hydrogen uses a verified public GitHub source snapshot only. Issue text, source, checkpoints, model function arguments and host tool results are screened before Interactions serialization; workplace memory is rejected.",
+        "- **Execution:** the official GenAI Interactions adapter declares host-side functions only; coding_agent.py validates and executes them in the existing Docker workspace. Provider interaction/continuation IDs are cursors, not task authority.",
+        "- **Quota and recovery:** RPM, input TPM and RPD each require independent project-bound timestamped operator evidence and are revalidated before every initial/continuation HTTP dispatch. Unknown metrics stay unknown; storage.py tracks local reservations and provider-reported input usage, not Google's entitlement or quota. 429/503/network failures checkpoint without retry or fallback.",
         "",
     ])
 
