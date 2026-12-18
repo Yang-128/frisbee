@@ -321,6 +321,63 @@ class GitHubBrokerTests(unittest.TestCase):
             f"{repo_prefix}/git/blobs/{blob_sha}"
         ), 3)
 
+    def test_remote_source_rejects_tampered_blob_before_returning_snapshot(self):
+        import hashlib
+
+        expected = b"print('good')\n"
+        tampered = b"print('evil')\n"
+        self.assertEqual(len(expected), len(tampered))
+        blob_sha = hashlib.sha1(
+            b"blob " + str(len(expected)).encode() + b"\0" + expected
+        ).hexdigest()
+        requested_urls = []
+
+        def handler(request):
+            requested_urls.append(str(request.url))
+            path = request.url.path
+            if path.endswith("/repos/" + github_coding.REPOSITORY):
+                return httpx.Response(200, json={
+                    "full_name": github_coding.REPOSITORY,
+                    "private": False, "visibility": "public",
+                    "default_branch": "main",
+                })
+            if path.endswith("/git/ref/heads/main"):
+                return httpx.Response(200, json={"object": {"sha": "a" * 40}})
+            if path.endswith("/git/commits/" + "a" * 40):
+                return httpx.Response(200, json={
+                    "sha": "a" * 40, "tree": {"sha": "b" * 40},
+                })
+            if path.endswith("/git/trees/" + "b" * 40):
+                return httpx.Response(200, json={
+                    "sha": "b" * 40, "truncated": False, "tree": [
+                        {"path": path, "mode": "100644", "type": "blob",
+                         "sha": blob_sha, "size": len(expected)}
+                        for path in ("app.py", "chat.py", "scripts/check.py")
+                    ],
+                })
+            if path.endswith("/git/blobs/" + blob_sha):
+                # GitHub claims the expected identity and size, but returns
+                # different bytes. The Git-object hash must reject them.
+                return httpx.Response(200, json={
+                    "sha": blob_sha, "size": len(expected), "encoding": "base64",
+                    "content": base64.b64encode(tampered).decode(),
+                })
+            return httpx.Response(404, json={"message": "not found"})
+
+        with github_coding.GitHubAPI(
+            "x" * 40, transport=httpx.MockTransport(handler),
+        ) as api, self.assertRaises(CodingError):
+            github_coding.remote_source(api=api)
+
+        repo_prefix = f"{github_coding.API_BASE}/repos/{github_coding.REPOSITORY}"
+        self.assertTrue(all(
+            url == repo_prefix or url.startswith(repo_prefix + "/")
+            for url in requested_urls
+        ))
+        self.assertEqual(
+            requested_urls.count(f"{repo_prefix}/git/blobs/{blob_sha}"), 1,
+        )
+
     def test_authenticated_repository_visibility_fails_closed_before_refs_trees_or_blobs(self):
         cases = [
             {"private": True, "visibility": "private"},
