@@ -91,7 +91,7 @@ class GitHubAPI:
 
         url = httpx.URL(API_BASE + path)
         normalized_path = unquote(url.path)
-        if (url.origin != httpx.URL(API_BASE).origin
+        if (url.scheme != "https" or url.host != "api.github.com" or url.port not in (None, 443)
                 or (normalized_path != prefix and not normalized_path.startswith(prefix + "/"))
                 or "\\" in normalized_path
                 or any(segment in {".", ".."} for segment in normalized_path.split("/"))):

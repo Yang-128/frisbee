@@ -88,7 +88,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          container_name="frisbee-coding-image-check-\${GITHUB_RUN_ID}-\${GITHUB_RUN_ATTEMPT}"
+          container_name="frisbee-coding-image-check"
           cleanup() {
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
