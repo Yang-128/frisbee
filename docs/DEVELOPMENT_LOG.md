@@ -515,7 +515,14 @@ No Google Cloud or AI Studio account, API key, billing setting, Prepay balance, 
 
 ### Verification
 
-Pending exact-head Actions and production Docker-image results. PR #155 must remain open and draft for independent Agent B review; no self-approval or merge is requested.
+Validated code/test revision: `f414bef860e962c51146628433a21056fdcc2e71`.
+
+- Pull-request Actions run `50380951743`: Python 3.11 and 3.12 jobs passed. Each ran the complete 663-test suite, focused Hydrogen quota/continuation tests, SQLite storage tests, workplace-memory security regressions, Coding Mode authorization/replay tests, frontend lifecycle/syntax checks, whitespace checks, and generated repository-index verification.
+- Production Coding Mode image job `155433217299`: image build passed, Docker isolation smoke test passed, and the full in-image check suite passed (663 tests).
+- Push Actions run `50380944912`: both Python-version jobs and the production-image job passed.
+- These are offline repository tests and synthetic fixtures. They do not establish any Google account, billing, Free Tier, Prepay, quota, operator, audience, or live-model condition.
+
+PR #155 remains open and draft for independent Agent B review. No self-approval or merge is requested.
 
 ---
 
