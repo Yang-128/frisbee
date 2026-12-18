@@ -98,7 +98,7 @@ def project_get(*, billing=None, project=None, key_parent=None, models=None):
                 "name": f"projects/{PROJECT_NUMBER}/locations/global/keys/key-id",
             })
         if url == RESOURCE_MANAGER + PROJECT_NUMBER:
-            return Response(project or {
+            return Response(project if project is not None else {
                 "name": f"projects/{PROJECT_NUMBER}",
                 "projectId": PROJECT_ID, "state": "ACTIVE",
             })
@@ -1154,7 +1154,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             [text_delta("first "), stream_event(hop1)],
             [text_delta("second"), stream_event(hop2)],
         ])))
-        verifier = Mock(side_effect=[VERIFIED, VERIFIED, VERIFIED])
+        verifier = Mock(side_effect=[VERIFIED, VERIFIED, VERIFIED, VERIFIED])
         adapter = GeminiHydrogenFreeAdapter(
             "fixture-key", client=sdk, verifier=verifier,
             initial_verification=VERIFIED, pace=lambda _seconds: None,
@@ -1188,7 +1188,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             [call.args for call in settle.call_args_list],
             [("quota-event-hop-1", 15), ("quota-event-hop-2", 25)],
         )
-        self.assertEqual(verifier.call_count, 3)
+        self.assertEqual(verifier.call_count, 4)
 
     def test_decode_continuation_paces_each_hop_for_unknown_and_configured_rpm(self):
         for rpm, expected_interval in (("", 60.0), ("20", 3.0)):
@@ -1210,7 +1210,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 verification = ProjectVerification(
                     PROJECT_ID, PROJECT_NUMBER, True, False, True, quota,
                 )
-                verifier = Mock(side_effect=[verification, verification, verification])
+                verifier = Mock(side_effect=[verification, verification, verification, verification])
                 pace = Mock()
                 adapter = GeminiHydrogenFreeAdapter(
                     "fixture-key", client=sdk, verifier=verifier,

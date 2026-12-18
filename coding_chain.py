@@ -92,6 +92,7 @@ def catalog(*, allow_hydrogen_free=False):
     if allow_hydrogen_free:
         hydrogen = hydrogen_free_candidate()
         if hydrogen:
+            hydrogen.setdefault("quota", hydrogen_quota_info())
             models.append(hydrogen)
         else:
             unavailable.append("gemini-4-hydrogen")

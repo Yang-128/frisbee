@@ -720,7 +720,11 @@ class GeminiHydrogenFreeAdapter:
                     # Continuation HTTP hops count as separate requests. Pace
                     # each hop even when the dashboard RPM value is unknown.
                     self._pace(hop_interval)
-                latest_verification = self._verifier(self.api_key)
+                # The create-entry verification is the pre-reservation view for
+                # hop one; each later continuation hop obtains a new view here.
+                latest_verification = (
+                    verification if first_hop else self._verifier(self.api_key)
+                )
                 latest_project_id = _get(latest_verification, "project_id")
                 if latest_project_id != self._verified_project_id:
                     raise HydrogenFreeTierError(
@@ -770,6 +774,10 @@ class GeminiHydrogenFreeAdapter:
                         input_tpm_limit=input_tpm_limit, rpd_limit=rpd_limit,
                     )
                     dispatch_started = True
+                except HydrogenFreeTierError:
+                    # Preserve sanitized evidence-gate diagnostics. The outer
+                    # handler releases this reservation before any HTTP dispatch.
+                    raise
                 except Exception:
                     error = HydrogenFreeTierError(
                         "The configured Free Tier quota is exhausted or cannot be verified."

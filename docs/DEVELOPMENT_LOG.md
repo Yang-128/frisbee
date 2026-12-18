@@ -493,7 +493,8 @@
 
 ## 2026-12-18 — Issue #167 Hydrogen project and evidence-gate remediation
 
-**Starting PR head:** `62a8cc88b250a45e9c681c7a9943cf4176ec1165`  
+**Starting PR head:** `62a8cc88b250a45e9c681c7a9943cf4176ec1165`
+
 **Base:** `c13203dc3df1eed08972d2bcb9f6efa5d08ba839`
 
 ### Root causes corrected
