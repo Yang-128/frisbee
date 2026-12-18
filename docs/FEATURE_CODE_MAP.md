@@ -154,12 +154,12 @@
 
 ### Hydrogen Free Tier project and Interactions adapter — `gemini_hydrogen_free.py`
 
-- **L99** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
-- **L117** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
-- **L135** Function argument and tool-output screening: `def safe_tool_result(value):`
-- **L231** API-key project identity, Cloud Billing and model verification: `def verify_project(api_key, *, access_token=None, http_get=None):`
-- **L363** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
-- **L447** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+- **L100** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
+- **L118** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
+- **L136** Function argument and tool-output screening: `def safe_tool_result(value):`
+- **L232** API-key project identity, Cloud Billing and model verification: `def verify_project(api_key, *, access_token=None, http_get=None, now=None, quota_only=False):`
+- **L484** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L568** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
 
 ### Coding route authorization and data boundary — `coding_routes.py`
 
@@ -171,9 +171,9 @@
 ### Coding orchestration and recovery — `coding_chain.py`
 
 - **L35** Verified Free Tier developer candidate: `def hydrogen_free_candidate():`
-- **L55** Project/model-specific quota values and unknown state: `def hydrogen_quota_info():`
-- **L105** Dispatch-time project and model revalidation: `def authorize(selection):`
-- **L153** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
+- **L54** Project/model-specific quota values and unknown state: `def hydrogen_quota_info(verification=None):`
+- **L102** Dispatch-time project and model revalidation: `def authorize(selection):`
+- **L146** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
 
 ### Normal Chat exclusion — `chat.py`
 
