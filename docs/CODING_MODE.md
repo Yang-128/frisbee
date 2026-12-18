@@ -10,7 +10,7 @@ The workflow supports open issues in `Yang-128/frisbee`, selected source files, 
 
 1. Review this branch and the committed source that may be sent to Gemini. Keep API keys, personal data and local database contents out of Git. Only use accounts whose free-tier/billing settings you have verified. Provider eligibility and rate limits are account-specific; this version does not guarantee free billing.
 2. Install and start a trusted local Docker-compatible Linux engine (e.g. Docker Desktop if eligible). This is a new prerequisite; a Git worktree alone does not isolate executable code. The Docker socket must not be exposed remotely. Only a local Unix-socket Docker context is accepted.
-3. From the source checkout with its Python environment set up, explicitly build the worker image. The build uses network access to fetch base images and install the reviewed project's runtime and test requirements; its build context contains only the Dockerfile, trusted worker helpers, and the two requirements manifests, not the checkout. The host/server environment is unchanged. The image includes \`requirements-test.txt\` because the worker runs the mandatory full \`scripts/check.py\` suite in-container (including the \`commonmark\` test dependency). Ordinary Coding Mode and Gemini Hydrogen share the same \`DockerWorkspace\` image and do not use separate dependency sets.
+3. From the source checkout with its Python environment set up, explicitly build the worker image. The build uses network access to fetch base images and install the reviewed project's runtime and test requirements; its build context contains only the Dockerfile, trusted worker helpers, and the two requirements manifests, not the checkout. The host/server environment is unchanged. The image includes `requirements-test.txt` because the worker runs the mandatory full `scripts/check.py` suite in-container (including the `commonmark` test dependency). Ordinary Coding Mode and Gemini Hydrogen share the same `DockerWorkspace` image and do not use separate dependency sets.
 
        .venv/bin/python scripts/build_coding_image.py
 
@@ -53,6 +53,14 @@ network access. Publishing a reviewed checkpoint to a new issue-specific branch
 requires explicit approval. Opening a draft pull request from that published
 branch requires a separate explicit approval. Neither action merges a pull
 request, and no automatic merge is enabled.
+
+### Remote source object integrity
+
+The trusted GitHub broker accepts request paths only within the fixed HTTPS origin `api.github.com` and the exact `/repos/Yang-128/frisbee` path. Before the authenticated HTTP request, it rejects absolute/network paths, backslashes, raw and repeatedly percent-encoded dot segments, and any path that escapes the repository after HTTPX URL normalization. The final normalized URL is checked for the expected HTTPS scheme, API host, permitted port, and repository path boundary.
+
+Commit, tree and blob object identifiers are validated as complete lowercase hexadecimal Git object IDs (40-character SHA-1 or 64-character SHA-256) before they are interpolated into API paths. A returned tree must identify the exact requested tree; every tree entry must have a supported Git object type and valid object ID. Blob responses must repeat the requested object ID and exact tree-declared byte size. After strict Base64 decoding, the decoded byte length and canonical Git blob hash (`blob <length>\\0<content>`) must match the requested object ID before UTF-8 decoding or source-snapshot admission. Invalid or inconsistent metadata/content fails closed.
+
+Mocked-transport regressions cover malformed tree/blob identifiers, raw/encoded/multiply-encoded traversal, actual requested URL boundaries, tree identity mismatch, blob SHA and size mismatch, tampered bytes, invalid Base64/UTF-8, and a valid source blob. These tests prove invalid requests are rejected before dispatch and malformed content never becomes model context; they do not represent a live GitHub API transaction.
 
 Publication verification is derived only from the latest checkpoint history
 entry, so a test result from an older source snapshot is never reused. An exact
@@ -169,13 +177,13 @@ When workplace memory is enabled, the coding worker's system instructions explic
 
 ### Coding worker image dependencies
 
-The repository-index generator also supports the worker's deliberate no-\`.git\` source snapshot: when Git metadata is absent, it inventories only regular, non-symlink files outside the same excluded cache, secret and runtime-data paths. Normal local checkouts continue to use \`git ls-files\` and Git status.
+The repository-index generator also supports the worker's deliberate no-`.git` source snapshot: when Git metadata is absent, it inventories only regular, non-symlink files outside the same excluded cache, secret and runtime-data paths. Normal local checkouts continue to use `git ls-files` and Git status.
 
 
 
-The production image build script copies \`requirements-test.txt\` into its isolated build context and installs it. That manifest includes \`requirements.txt\` plus the test-only dependencies needed by the mandatory full in-container check suite. This keeps \`commonmark\` and other test-only requirements out of the host/server installation while ensuring normal Coding Mode and Hydrogen execute the same tested image.
+The production image build script copies `requirements-test.txt` into its isolated build context and installs it. That manifest includes `requirements.txt` plus the test-only dependencies needed by the mandatory full in-container check suite. This keeps `commonmark` and other test-only requirements out of the host/server installation while ensuring normal Coding Mode and Hydrogen execute the same tested image.
 
-The GitHub Actions \`coding-image\` job builds the image with the production script, runs the existing Docker isolation smoke test, verifies \`commonmark\` imports inside the built image, then streams the exact checked-out Git archive into a fresh network-disabled, read-only-root worker container and executes \`python scripts/check.py\` there. This automated check is distinct from a live macOS Keychain, GitHub write, or Hydrogen provider acceptance test.
+The GitHub Actions `coding-image` job builds the image with the production script, runs the existing Docker isolation smoke test, verifies `commonmark` imports inside the built image, then streams the exact checked-out Git archive into a fresh network-disabled, read-only-root worker container and executes `python scripts/check.py` there. This automated check is distinct from a live macOS Keychain, GitHub write, or Hydrogen provider acceptance test.
 
 ## Integration acceptance matrix and shared failure classes
 
