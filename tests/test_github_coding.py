@@ -318,7 +318,7 @@ class GitHubBrokerTests(unittest.TestCase):
             for url in requested_urls
         ))
         self.assertEqual(requested_urls.count(
-            f"{repo_prefix}git/blobs/{blob_sha}"
+            f"{repo_prefix}/git/blobs/{blob_sha}"
         ), 3)
 
     def test_authenticated_repository_visibility_fails_closed_before_refs_trees_or_blobs(self):
