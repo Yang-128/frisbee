@@ -146,7 +146,7 @@ class GitHubBrokerTests(unittest.TestCase):
         with github_coding.GitHubAPI(
             "x" * 40, transport=httpx.MockTransport(handler),
         ) as api:
-            for sha in ("../other/repo", "a" * 39, "g" * 40, "a" * 40 + "/../../x", "%2e%2e"):
+            for sha in ("../other/repo", "a" * 39, "g" * 40, "a" * 40 + "/../../x", "%2e%2e", "x" * 64, "g" * 64):
                 with self.subTest(kind="tree", sha=sha), self.assertRaises(CodingError):
                     api.tree(sha)
                 with self.subTest(kind="blob", sha=sha), self.assertRaises(CodingError):
@@ -263,6 +263,41 @@ class GitHubBrokerTests(unittest.TestCase):
         ) as api:
             self.assertEqual(api.blob(sha, len(raw)), raw.decode())
         self.assertEqual(requested_urls, [expected_url])
+
+    def test_sha256_blob_request_verifies_content_and_rejects_tampering(self):
+        import hashlib
+
+        raw = "SHA-256 source ✓\n".encode("utf-8")
+        object_header = b"blob " + str(len(raw)).encode("ascii") + b"\0"
+        expected_sha = hashlib.sha256(object_header + raw).hexdigest()
+        tampered = raw[:-1] + (b"!" if raw[-1:] != b"!" else b"?")
+        payload = {
+            "sha": expected_sha,
+            "size": len(raw),
+            "encoding": "base64",
+            "content": base64.b64encode(raw).decode("ascii"),
+        }
+        requested_urls = []
+        expected_url = (
+            f"{github_coding.API_BASE}/repos/{github_coding.REPOSITORY}"
+            f"/git/blobs/{expected_sha}"
+        )
+        transport = httpx.MockTransport(
+            lambda request: (
+                requested_urls.append(str(request.url))
+                or httpx.Response(200, json=payload)
+            )
+        )
+
+        with github_coding.GitHubAPI("x" * 40, transport=transport) as api:
+            self.assertEqual(api.blob(expected_sha, len(raw)), raw.decode("utf-8"))
+            self.assertEqual(requested_urls, [expected_url])
+
+            requested_urls.clear()
+            payload["content"] = base64.b64encode(tampered).decode("ascii")
+            with self.assertRaises(CodingError):
+                api.blob(expected_sha, len(raw))
+            self.assertEqual(requested_urls, [expected_url])
 
     def test_client_does_not_follow_redirects(self):
         def handler(request):
