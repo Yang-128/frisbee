@@ -28,7 +28,7 @@ def _snapshot_files():
     return sorted(
         path.relative_to(ROOT).as_posix()
         for path in ROOT.rglob("*")
-        if path.is_file() and not path.is_symlink()
+        if not path.is_symlink() and path.is_file()
         and safe_path(path.relative_to(ROOT).as_posix())
     )
 
