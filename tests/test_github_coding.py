@@ -279,7 +279,7 @@ class GitHubBrokerTests(unittest.TestCase):
         }
         requested_urls = []
         expected_url = (
-            f"{github_coding.API_BASE}/repos/{github_coding.REPOSITORY}"
+            f"https://api.github.com/repos/{github_coding.REPOSITORY}"
             f"/git/blobs/{expected_sha}"
         )
         transport = httpx.MockTransport(
