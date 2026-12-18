@@ -98,7 +98,7 @@ class GitHubAPI:
             raise CodingError("GitHub request URL escaped the fixed repository path.")
         raw = bytearray()
         try:
-            with self.client.stream(method, API_BASE + path, json=payload) as response:
+            with self.client.stream(method, url, json=payload) as response:
                 status = response.status_code
                 if status == 401:
                     raise CodingError("GitHub rejected the token. Reconnect with a valid fine-grained token.")
