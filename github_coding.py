@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 import uuid
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 import httpx
 from coding_checkpoints import validate_verification
 from coding_sandbox.policy import allowed_source, MAX_FILE_BYTES, MAX_SOURCE_BYTES, MAX_FILES
@@ -16,6 +16,20 @@ REPOSITORY = "Yang-128/frisbee"
 API_BASE = "https://api.github.com"
 MAX_TREE_ENTRIES = 8000
 TOKEN_ACCOUNT = "github"
+
+
+def _validated_git_object_sha(value, label):
+    """Accept only full Git SHA-1/SHA-256 object IDs before URL construction."""
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", value):
+        raise CodingError(f"GitHub returned an invalid {label} object ID.")
+    return value
+
+
+def _git_blob_object_sha(raw, object_id):
+    """Calculate the canonical Git blob object ID using its declared hash format."""
+    header = b"blob " + str(len(raw)).encode("ascii") + b"\0"
+    digest = hashlib.sha1 if len(object_id) == 40 else hashlib.sha256
+    return digest(header + raw).hexdigest()
 
 
 class GitHubAPI:
@@ -47,9 +61,41 @@ class GitHubAPI:
 
     def request(self, method, path, payload=None, *, limit=8_000_000, not_found_ok=False):
         prefix = "/repos/" + REPOSITORY
-        if (not isinstance(path, str) or not (path == prefix or path.startswith(prefix + "/"))
-                or path.startswith("//") or "://" in path or "\r" in path or "\n" in path):
+        if (not isinstance(path, str) or not path or path.startswith("//")
+                or "://" in path or "\r" in path or "\n" in path
+                or "\\" in path):
             raise CodingError("GitHub request path is not allowed.")
+        try:
+            parts = urlsplit(path)
+        except ValueError:
+            raise CodingError("GitHub request path is not allowed.") from None
+        if parts.scheme or parts.netloc or parts.fragment:
+            raise CodingError("GitHub request path is not allowed.")
+
+        decoded_path = parts.path
+        # Decode repeatedly before URL construction so raw, encoded and
+        # multiply-encoded dot segments cannot be normalized by HTTPX/server.
+        for _ in range(5):
+            decoded = unquote(decoded_path)
+            if decoded == decoded_path:
+                break
+            decoded_path = decoded
+        else:
+            raise CodingError("GitHub request path uses excessive URL encoding.")
+        if decoded_path != prefix and not decoded_path.startswith(prefix + "/"):
+            raise CodingError("GitHub request path is outside the fixed repository.")
+        if "\\" in decoded_path or any(
+            segment in {".", ".."} for segment in decoded_path.split("/")
+        ):
+            raise CodingError("GitHub request path contains an unsafe path segment.")
+
+        url = httpx.URL(API_BASE + path)
+        normalized_path = unquote(url.path)
+        if (url.origin != httpx.URL(API_BASE).origin
+                or (normalized_path != prefix and not normalized_path.startswith(prefix + "/"))
+                or "\\" in normalized_path
+                or any(segment in {".", ".."} for segment in normalized_path.split("/"))):
+            raise CodingError("GitHub request URL escaped the fixed repository path.")
         raw = bytearray()
         try:
             with self.client.stream(method, API_BASE + path, json=payload) as response:
@@ -152,32 +198,50 @@ class GitHubAPI:
                 "html_url": value.get("html_url", ""), "updated_at": value.get("updated_at", "")}
 
     def commit(self, revision):
-        if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40,64}", revision):
-            raise CodingError("Invalid GitHub source revision.")
+        revision = _validated_git_object_sha(revision, "commit")
         value = self.request("GET", f"/repos/{REPOSITORY}/git/commits/{revision}", limit=200_000)
-        if value.get("sha") != revision or not isinstance((value.get("tree") or {}).get("sha"), str):
+        if (not isinstance(value, dict) or value.get("sha") != revision
+                or not isinstance(value.get("tree"), dict)):
             raise CodingError("GitHub commit did not match the pinned source revision.")
+        _validated_git_object_sha(value["tree"].get("sha"), "commit tree")
         return value
 
     def tree(self, tree_sha):
+        tree_sha = _validated_git_object_sha(tree_sha, "tree")
         value = self.request("GET", f"/repos/{REPOSITORY}/git/trees/{tree_sha}?recursive=1")
+        if not isinstance(value, dict) or value.get("sha") != tree_sha:
+            raise CodingError("GitHub returned a tree with an unexpected object ID.")
         entries = value.get("tree")
         if value.get("truncated") or not isinstance(entries, list) or len(entries) > MAX_TREE_ENTRIES:
             raise CodingError("GitHub source tree is incomplete or exceeds the limit.")
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("type") not in {"blob", "tree", "commit"}:
+                raise CodingError("GitHub returned a malformed source tree entry.")
+            _validated_git_object_sha(entry.get("sha"), "tree entry")
         return entries
 
     def blob(self, sha, size):
+        sha = _validated_git_object_sha(sha, "blob")
         if type(size) is not int or size < 0 or size > MAX_FILE_BYTES:
             raise CodingError("A selected GitHub source file exceeds the size limit.")
         value = self.request("GET", f"/repos/{REPOSITORY}/git/blobs/{sha}", limit=MAX_FILE_BYTES * 2)
-        if value.get("encoding") != "base64" or not isinstance(value.get("content"), str):
+        if not isinstance(value, dict) or value.get("sha") != sha:
+            raise CodingError("GitHub returned a blob with an unexpected object ID.")
+        if type(value.get("size")) is not int or value["size"] != size:
+            raise CodingError("GitHub returned a source blob with an unexpected size.")
+        encoded = value.get("content")
+        if value.get("encoding") != "base64" or not isinstance(encoded, str):
             raise CodingError("GitHub returned an unsupported source blob.")
+        # GitHub may line-wrap Base64; accept only ASCII whitespace as wrapping.
+        encoded = encoded.replace("\r", "").replace("\n", "").replace(" ", "").replace("\t", "")
         try:
-            raw = base64.b64decode(value["content"], validate=True)
+            raw = base64.b64decode(encoded, validate=True)
         except (ValueError, binascii.Error):
             raise CodingError("GitHub returned an invalid source blob.") from None
-        if len(raw) > MAX_FILE_BYTES:
-            raise CodingError("A selected GitHub source file exceeds the size limit.")
+        if len(raw) != size or len(raw) > MAX_FILE_BYTES:
+            raise CodingError("GitHub returned source blob bytes that do not match the tree size.")
+        if _git_blob_object_sha(raw, sha) != sha:
+            raise CodingError("GitHub source blob content does not match its Git object ID.")
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError:
