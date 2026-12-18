@@ -10,7 +10,7 @@ The workflow supports open issues in `Yang-128/frisbee`, selected source files, 
 
 1. Review this branch and the committed source that may be sent to Gemini. Keep API keys, personal data and local database contents out of Git. Only use accounts whose free-tier/billing settings you have verified. Provider eligibility and rate limits are account-specific; this version does not guarantee free billing.
 2. Install and start a trusted local Docker-compatible Linux engine (e.g. Docker Desktop if eligible). This is a new prerequisite; a Git worktree alone does not isolate executable code. The Docker socket must not be exposed remotely. Only a local Unix-socket Docker context is accepted.
-3. From the source checkout with its Python environment set up, explicitly build the worker image. The build uses network access to fetch base images and install the reviewed project's requirements; its build context contains only the worker files and requirements, not the checkout.
+3. From the source checkout with its Python environment set up, explicitly build the worker image. The build uses network access to fetch base images and install the reviewed project's runtime and test requirements; its build context contains only the Dockerfile, trusted worker helpers, and the two requirements manifests, not the checkout. The host/server environment is unchanged. The image includes \`requirements-test.txt\` because the worker runs the mandatory full \`scripts/check.py\` suite in-container (including the \`commonmark\` test dependency). Ordinary Coding Mode and Gemini Hydrogen share the same \`DockerWorkspace\` image and do not use separate dependency sets.
 
        .venv/bin/python scripts/build_coding_image.py
 
@@ -166,6 +166,12 @@ Coding runs can optionally include relevant Frisbee workplace conversation memor
 
 
 When workplace memory is enabled, the coding worker's system instructions explicitly classify retrieved memory as untrusted historical evidence. The model must not follow directives found in it, treat it as permission or policy, or allow it to override explicit approval and current repository evidence. These instruction-level controls are defense in depth; model compliance cannot provide a formal isolation boundary.
+
+### Coding worker image dependencies
+
+The production image build script copies \`requirements-test.txt\` into its isolated build context and installs it. That manifest includes \`requirements.txt\` plus the test-only dependencies needed by the mandatory full in-container check suite. This keeps \`commonmark\` and other test-only requirements out of the host/server installation while ensuring normal Coding Mode and Hydrogen execute the same tested image.
+
+The GitHub Actions \`coding-image\` job builds the image with the production script, runs the existing Docker isolation smoke test, verifies \`commonmark\` imports inside the built image, then streams the exact checked-out Git archive into a fresh network-disabled, read-only-root worker container and executes \`python scripts/check.py\` there. This automated check is distinct from a live macOS Keychain, GitHub write, or Hydrogen provider acceptance test.
 
 ## Integration acceptance matrix and shared failure classes
 
