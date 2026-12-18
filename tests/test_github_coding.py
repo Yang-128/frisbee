@@ -312,8 +312,11 @@ class GitHubBrokerTests(unittest.TestCase):
         self.assertEqual(revision, "a" * 40)
         self.assertEqual(set(files), {"app.py", "chat.py", "scripts/check.py"})
         self.assertNotIn(".env", files)
-        repo_prefix = f"{github_coding.API_BASE}/repos/{github_coding.REPOSITORY}/"
-        self.assertTrue(all(url.startswith(repo_prefix) for url in requested_urls))
+        repo_prefix = f"{github_coding.API_BASE}/repos/{github_coding.REPOSITORY}"
+        self.assertTrue(all(
+            url == repo_prefix or url.startswith(repo_prefix + "/")
+            for url in requested_urls
+        ))
         self.assertEqual(requested_urls.count(
             f"{repo_prefix}git/blobs/{blob_sha}"
         ), 3)
