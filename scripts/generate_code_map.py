@@ -23,7 +23,23 @@ EXCLUDED_NAMES = {
     "pending_gmail_messages.json", ".DS_Store",
 }
 
+def _snapshot_files():
+    """Enumerate safe files when the worker has a source snapshot but no .git metadata."""
+    return sorted(
+        path.relative_to(ROOT).as_posix()
+        for path in ROOT.rglob("*")
+        if path.is_file() and not path.is_symlink()
+        and safe_path(path.relative_to(ROOT).as_posix())
+    )
+
+
 def git_output(*args):
+    # The isolated coding worker receives a commit-pinned source archive, not
+    # a .git directory. Inventory that exact materialized snapshot instead of
+    # treating it as an empty repository. Normal developer checkouts continue
+    # to use Git's tracked/untracked state.
+    if not (ROOT / ".git").exists():
+        return _snapshot_files() if args == ("ls-files",) else []
     result = subprocess.run(
         ["git", *args], cwd=ROOT, text=True,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,

@@ -1,6 +1,8 @@
 """Regression tests for complete and repeatable generated repository indexes."""
 import re
+import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from scripts import generate_code_map
@@ -16,6 +18,24 @@ GENERATED_DOCS = (
 
 
 class RepositoryIndexGenerationTests(unittest.TestCase):
+    def test_git_output_enumerates_safe_source_snapshot_without_git_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "docs").mkdir()
+            (root / "node_modules").mkdir()
+            (root / "src" / "main.py").write_text("value = 1\n", encoding="utf-8")
+            (root / "docs" / "guide.md").write_text("guide\n", encoding="utf-8")
+            (root / ".env").write_text("TOKEN=not-for-index\n", encoding="utf-8")
+            (root / "node_modules" / "library.js").write_text("secret\n", encoding="utf-8")
+
+            with patch.object(generate_code_map, "ROOT", root):
+                self.assertEqual(
+                    generate_code_map.git_output("ls-files"),
+                    ["docs/guide.md", "src/main.py"],
+                )
+                self.assertEqual(generate_code_map.git_output("status", "--short"), [])
+
     def test_python_test_method_is_attributed_to_its_actual_class(self):
         symbols = generate_code_map.python_symbols(
             ROOT / "tests" / "test_project_memory_ui.py"

@@ -169,6 +169,10 @@ When workplace memory is enabled, the coding worker's system instructions explic
 
 ### Coding worker image dependencies
 
+The repository-index generator also supports the worker's deliberate no-\`.git\` source snapshot: when Git metadata is absent, it inventories only regular, non-symlink files outside the same excluded cache, secret and runtime-data paths. Normal local checkouts continue to use \`git ls-files\` and Git status.
+
+
+
 The production image build script copies \`requirements-test.txt\` into its isolated build context and installs it. That manifest includes \`requirements.txt\` plus the test-only dependencies needed by the mandatory full in-container check suite. This keeps \`commonmark\` and other test-only requirements out of the host/server installation while ensuring normal Coding Mode and Hydrogen execute the same tested image.
 
 The GitHub Actions \`coding-image\` job builds the image with the production script, runs the existing Docker isolation smoke test, verifies \`commonmark\` imports inside the built image, then streams the exact checked-out Git archive into a fresh network-disabled, read-only-root worker container and executes \`python scripts/check.py\` there. This automated check is distinct from a live macOS Keychain, GitHub write, or Hydrogen provider acceptance test.
