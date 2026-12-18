@@ -2,6 +2,7 @@
 FROM node:22-bookworm AS node
 FROM python:3.12-bookworm
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY requirements.txt /opt/coding/requirements.txt
 COPY requirements-test.txt /opt/coding/requirements-test.txt
 RUN python -m pip install --no-cache-dir -r /opt/coding/requirements-test.txt
 COPY policy.py worker.py /opt/coding/
