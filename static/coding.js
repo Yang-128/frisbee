@@ -160,13 +160,18 @@ byId("discover").addEventListener("click", async () => {
       select.replaceChildren(new Option(id === "model-1" ? "Default (Gemini Flash-Lite)" : "None", ""));
       catalogModels.forEach((m, i) => {
         const q = m.quota || {};
+        const provenance = q.source === "operator_attested_all_metrics"
+          ? "all metrics operator-attested (not Google-verified)"
+          : q.source === "operator_attested_partial"
+            ? "partial operator-attested observations (not Google-verified)"
+            : "quota values unknown";
         const quota = m.developer_only
-          ? " · RPM " + (q.rpm ?? "unknown") + " / input TPM " +
-            (q.input_tpm ?? "unknown") + " / RPD " + (q.rpd ?? "unknown")
+          ? " · " + provenance + " · RPM " + (q.rpm ?? "unknown") +
+            " / input TPM " + (q.input_tpm ?? "unknown") + " / RPD " + (q.rpd ?? "unknown")
           : "";
         select.add(new Option(
           m.provider + " / " + m.name +
-          (m.developer_only ? " — Free Tier · Developer only" + quota : " — free-listed") +
+          (m.developer_only ? " — Standard Free Tier price · Developer only · account entitlement not Google-verified" + quota : " — free-listed") +
           " (" + m.model + ")", String(i)
         ));
       });

@@ -491,6 +491,33 @@
 
 # Development Log
 
+## 2026-12-18 — Issue #167 Hydrogen project and evidence-gate remediation
+
+**Starting PR head:** `62a8cc88b250a45e9c681c7a9943cf4176ec1165`  
+**Base:** `c13203dc3df1eed08972d2bcb9f6efa5d08ba839`
+
+### Root causes corrected
+
+- **Resource Manager v3:** the code called the v3 endpoint but validated v1-only `projectNumber` and `lifecycleState`. It now requires the exact v3 resource `name == projects/{LookupKey owner number}`, exact configured `projectId`, and string `state == ACTIVE`. LookupKey parent and key resource name are validated. Malformed responses fail closed. Transport exceptions are reduced to sanitized HTTP status only; request headers, URL, transport text and raw API key are not exposed.
+- **Attestations:** indefinite string flags are no longer accepted. Four independent records bind operator age/professional use, API Client audience, AI Studio Free Tier, and AI Studio Prepay to the configured project, category, operator, evidence reference, explicit confirmation, affirmative category claims, observation/expiry timestamps and a 24-hour maximum age/lifetime. These are operator statements, not signed records or programmatic Google verification.
+- **Quota evidence:** RPM, input TPM and RPD have independent project-bound records with metric identity, positive value, source description, operator/evidence reference and explicit confirmation. Each has its own observation/expiry timestamps and one-hour maximum age/lifetime. Absent metrics remain unknown; partial evidence is not represented as a complete dashboard observation.
+- **Dispatch:** each HTTP request, including each continuation hop, derives ledger limits from the current metric evidence, takes the existing pre-dispatch reservation, and repeats full project/attestation/quota verification immediately before the provider call. An expired or changed record releases the undispatched reservation. Existing durable dispatch/settlement semantics remain; unreported provider usage stays unknown. The ledger is local accounting and does not prove Google's quota/entitlement.
+- **Isolation:** normal Chat/model discovery exclusions, the isolated loopback developer surface, single-model Hydrogen route, public-source authorization, no-memory policy, host function screening, and Docker execution boundary remain in place. No paid or alternate-provider fallback was added.
+
+### Offline regression scope
+
+The Hydrogen fixtures now model the documented Resource Manager v3 response and synthetic deterministic evidence. Tests extend project identity/schema/field/state and sanitized transport failures; four independent attestation requirements and invalid/missing/future/stale evidence; quota metric independence, partial/complete/unknown states and freshness; and adapter per-hop reservation/revalidation behavior. These are offline mock contract tests only.
+
+### Account and live-test status
+
+No Google Cloud or AI Studio account, API key, billing setting, Prepay balance, quota dashboard, IAM policy or project configuration was read or changed. No live Gemini request or function-calling test was sent. Actual operator eligibility, audience suitability, Free Tier entitlement, Prepay status, key/project ownership, Cloud Billing state, model entitlement, and live RPM/input TPM/RPD remain **BLOCKED** or **NOT TESTED** in Issue #167. Offline tests and CI cannot satisfy these account-specific conditions.
+
+### Verification
+
+Pending exact-head Actions and production Docker-image results. PR #155 must remain open and draft for independent Agent B review; no self-approval or merge is requested.
+
+---
+
 
 ## 2026-12-11 — GitHub publication verification and Gemini 4 Hydrogen budget remediation
 

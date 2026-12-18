@@ -33,56 +33,53 @@ def free_candidates(provider):
 
 
 def hydrogen_free_candidate():
-    """Expose Hydrogen only after the project Free Tier and billing gate passes."""
+    """Expose Hydrogen only after fresh project and independent operator-evidence gates pass."""
     from providers import provider_enabled, provider_key
     from gemini_hydrogen_free import verify_project
     if not provider_enabled("gemini") or not provider_key("gemini"):
         return None
     try:
         verified = verify_project(provider_key("gemini"))
-        if hydrogen_quota_info()["source"] != "unknown":
-            verify_quota_refresh(verified.project_id)
+        quota = hydrogen_quota_info(verified)
     except Exception:
         return None
     return {
         "provider": "gemini", "model": "gemini-4-hydrogen",
-        "name": "Gemini 4 Hydrogen — Free Tier (Developer Coding Mode)",
+        "name": "Gemini 4 Hydrogen — Standard Free Tier price (account entitlement not Google-verified)",
         "context_length": 1_048_576, "free_tier": True, "developer_only": True,
-        "project_id": verified.project_id,
+        "project_id": verified.project_id, "quota": quota,
     }
 
 
-def hydrogen_quota_info():
-    names = {
-        "rpm": "GEMINI_HYDROGEN_FREE_RPM",
-        "input_tpm": "GEMINI_HYDROGEN_FREE_INPUT_TPM",
-        "rpd": "GEMINI_HYDROGEN_FREE_RPD",
+def hydrogen_quota_info(verification=None):
+    """Return per-metric observation provenance; absence is explicit unknown."""
+    unknown = {
+        "rpm": None, "input_tpm": None, "rpd": None,
+        "metrics": {
+            "rpm": {"status": "unknown", "value": None},
+            "input_tpm": {"status": "unknown", "value": None},
+            "rpd": {"status": "unknown", "value": None},
+        },
+        "source": "unknown",
+        "provenance": "operator_attested_not_provider_verified",
     }
-    values = {}
-    for metric, env_name in names.items():
-        raw = os.getenv(env_name, "").strip()
-        try:
-            value = int(raw) if raw else None
-        except ValueError:
-            value = None
-        values[metric] = value if value is not None and value > 0 else None
-    values["source"] = "operator_ai_studio_dashboard" if any(
-        values[key] is not None for key in ("rpm", "input_tpm", "rpd")
-    ) else "unknown"
-    return values
+    if verification is None:
+        return unknown
+    quota = getattr(verification, "quota", None)
+    if (not isinstance(quota, dict)
+            or quota.get("provenance") != "operator_attested_not_provider_verified"):
+        return unknown
+    return quota
 
 
 def verify_quota_refresh(project_id):
-    """Require a recent project-bound AI Studio quota review before resume."""
-    if os.getenv("GEMINI_HYDROGEN_QUOTA_CHECKED_PROJECT", "").strip() != project_id:
-        raise CodingError("Review the AI Studio quota dashboard and bind the check to GEMINI_HYDROGEN_QUOTA_CHECKED_PROJECT before resuming.")
-    try:
-        checked = datetime.fromisoformat(os.getenv("GEMINI_HYDROGEN_QUOTA_CHECKED_AT", "").replace("Z", "+00:00"))
-    except ValueError:
-        raise CodingError("The Hydrogen quota recheck timestamp is missing or invalid.") from None
-    age = (datetime.now(timezone.utc) - checked.astimezone(timezone.utc)).total_seconds() if checked.tzinfo else float("inf")
-    if age < 0 or age > 3600:
-        raise CodingError("The Hydrogen quota dashboard check must be refreshed within one hour.")
+    """Repeat project/evidence validation; this is not a Google quota verification."""
+    from providers import provider_key
+    from gemini_hydrogen_free import verify_project
+    verified = verify_project(provider_key("gemini"))
+    if verified.project_id != project_id:
+        raise CodingError("The Hydrogen quota evidence belongs to a different project.")
+    return hydrogen_quota_info(verified)
 
 
 def catalog(*, allow_hydrogen_free=False):
@@ -95,7 +92,6 @@ def catalog(*, allow_hydrogen_free=False):
     if allow_hydrogen_free:
         hydrogen = hydrogen_free_candidate()
         if hydrogen:
-            hydrogen["quota"] = hydrogen_quota_info()
             models.append(hydrogen)
         else:
             unavailable.append("gemini-4-hydrogen")
@@ -114,21 +110,17 @@ def authorize(selection):
         if not provider_enabled("gemini") or not api_key:
             raise CodingError("The Gemini provider must be enabled with a configured API key for Hydrogen Free Tier.")
         verified = verify_project(api_key)
-        if hydrogen_quota_info()["source"] != "unknown":
-            verify_quota_refresh(verified.project_id)
+        hydrogen_quota_info(verified)
         return
     if not any(item["model"] == model for item in free_candidates(provider)):
         raise CodingError("Selected model is not currently verified as free, available and tool-capable.")
 
 
 def model_interval(provider, model):
-    # Unknown Hydrogen RPM is paced at one request/minute. No quota is invented.
+    # Conservative host-turn pacing; the adapter independently validates and
+    # applies any current RPM observation to each underlying HTTP hop.
     if model == "gemini-4-hydrogen":
-        try:
-            rpm = float(os.getenv("GEMINI_HYDROGEN_FREE_RPM", ""))
-            return max(1.0, 60.0 / rpm) if rpm > 0 else 60.0
-        except (TypeError, ValueError):
-            return 60.0
+        return 60.0
     from storage import get_daily_usage
     from storage import get_gemini_limits
     for row in get_daily_usage():
@@ -177,8 +169,7 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             raise CodingError("Gemini 4 Hydrogen Free Tier requires a start-authorized, snapshot-bound public GitHub source.")
         from gemini_hydrogen_free import verify_project
         verified = verify_project(provider_key("gemini"))
-        if hydrogen_quota_info()["source"] != "unknown":
-            verify_quota_refresh(verified.project_id)
+        hydrogen_quota_info(verified)
     if source is None:
         connected_github = use_github_source and github_connected()
         if use_github_source and not connected_github:
@@ -214,10 +205,6 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             from gemini_hydrogen_free import assert_safe_history, assert_safe_snapshot, safe_tool_result
             current = assert_safe_snapshot(current)
             assert_safe_history(history)
-            if history and history[-1].get("quota_status") in {
-                "blocked", "temporarily_unavailable", "eligibility_or_request_failed",
-            }:
-                verify_quota_refresh(os.getenv("GEMINI_HYDROGEN_PROJECT_ID", "").strip())
         if authorized_checkpoint_version is not None:
             from external_development import snapshot_version
             if snapshot_version(current) != authorized_checkpoint_version:

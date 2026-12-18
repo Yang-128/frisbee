@@ -9,7 +9,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -94,6 +94,7 @@ class ProjectVerification:
     model_available: bool
     billing_enabled: bool
     free_tier_operator_confirmed: bool
+    quota: dict | None = None
 
 
 def assert_safe_text(value: str, *, label="input") -> str:
@@ -228,23 +229,129 @@ def _access_token():
     return token
 
 
-def verify_project(api_key, *, access_token=None, http_get=None):
-    """Verify API-key ownership, active project identity, no Cloud Billing and model access.
-
-    AI Studio Free Tier entitlement and prepayment aren't exposed via an authoritative
-    public API, so two exact-project operator attestations are required after checking AI Studio.
-    """
+def verify_project(api_key, *, access_token=None, http_get=None, now=None, quota_only=False):
+    """Verify project identity and current operator evidence; attestations are not Google API verification."""
     if not isinstance(api_key, str) or not api_key.strip():
         raise HydrogenFreeTierError("A Gemini API key is required.")
     project_id = os.getenv("GEMINI_HYDROGEN_PROJECT_ID", "").strip()
     if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project_id):
         raise HydrogenFreeTierError("Set GEMINI_HYDROGEN_PROJECT_ID to the dedicated Gemini project ID.")
-    if os.getenv("FRISBEE_HYDROGEN_ADULT_PROFESSIONAL_USE", "").casefold() != "true":
-        raise HydrogenFreeTierError("Adult professional developer use has not been confirmed for this local Coding Mode.")
-    if os.getenv("GEMINI_HYDROGEN_FREE_TIER_CONFIRMED_PROJECT", "").strip() != project_id:
-        raise HydrogenFreeTierError("Confirm this exact project shows Gemini Hydrogen Free Tier in AI Studio.")
-    if os.getenv("GEMINI_HYDROGEN_NO_PREPAY_CONFIRMED_PROJECT", "").strip() != project_id:
-        raise HydrogenFreeTierError("Confirm this exact project has no AI Studio prepayment or paid credits.")
+    if now is None:
+        current = datetime.now(timezone.utc)
+    elif isinstance(now, datetime) and now.tzinfo is not None and now.utcoffset() is not None:
+        current = now.astimezone(timezone.utc)
+    else:
+        raise HydrogenFreeTierError("Hydrogen evidence validation requires a timezone-aware clock.")
+
+    attestations = (
+        ("FRISBEE_HYDROGEN_OPERATOR_ATTESTATION", "operator_age_professional_use",
+         {"operator_at_least_18": True, "professional_business_use": True}),
+        ("FRISBEE_HYDROGEN_API_CLIENT_AUDIENCE_ATTESTATION", "api_client_audience",
+         {"not_directed_to_or_likely_accessed_by_under_18": True}),
+        ("GEMINI_HYDROGEN_FREE_TIER_ATTESTATION", "ai_studio_free_tier",
+         {"free_tier_confirmed": True}),
+        ("GEMINI_HYDROGEN_PREPAY_ATTESTATION", "ai_studio_prepay",
+         {"no_prepay_confirmed": True}),
+    )
+    for env_name, category, required_claims in attestations:
+        guidance = {
+            "operator_age_professional_use": "Confirm an adult operator and eligible professional/business developer use.",
+            "api_client_audience": "Confirm the API Client is not directed to or likely accessed by under-18 users.",
+            "ai_studio_free_tier": "Inspect this exact project in AI Studio and record its Free Tier status.",
+            "ai_studio_prepay": "Inspect this exact project in AI Studio and record its Prepay status.",
+        }[category]
+        try:
+            evidence = json.loads(os.getenv(env_name, ""))
+        except (TypeError, ValueError):
+            raise HydrogenFreeTierError(
+                f"{env_name} is missing or malformed. {guidance} Add a fresh project-bound JSON attestation."
+            ) from None
+        if (not isinstance(evidence, dict)
+                or type(evidence.get("schema_version")) is not int or evidence["schema_version"] != 1
+                or evidence.get("project_id") != project_id or evidence.get("category") != category
+                or evidence.get("operator_confirmation") is not True
+                or not isinstance(evidence.get("operator_id"), str)
+                or not evidence["operator_id"].strip() or len(evidence["operator_id"]) > 128
+                or not isinstance(evidence.get("evidence_ref"), str)
+                or not evidence["evidence_ref"].strip() or len(evidence["evidence_ref"]) > 500
+                or not isinstance(evidence.get("claims"), dict)
+                or any(evidence["claims"].get(key) is not expected for key, expected in required_claims.items())
+                or any(pattern.search(evidence.get("evidence_ref", "")) for pattern in _SECRET_PATTERNS)
+                or any(pattern.search(evidence.get("operator_id", "")) for pattern in _SECRET_PATTERNS)):
+            raise HydrogenFreeTierError(
+                f"{env_name} is not a matching explicit project-bound operator attestation. {guidance}"
+            )
+        try:
+            observed_raw, expiry_raw = evidence.get("observed_at"), evidence.get("expires_at")
+            if not isinstance(observed_raw, str) or not isinstance(expiry_raw, str):
+                raise ValueError
+            observed = datetime.fromisoformat(observed_raw.replace("Z", "+00:00"))
+            expiry = datetime.fromisoformat(expiry_raw.replace("Z", "+00:00"))
+            if observed.tzinfo is None or observed.utcoffset() is None or expiry.tzinfo is None or expiry.utcoffset() is None:
+                raise ValueError
+            observed, expiry = observed.astimezone(timezone.utc), expiry.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            raise HydrogenFreeTierError(f"{env_name} requires timezone-aware observed_at and expires_at timestamps.") from None
+        if (observed > current or expiry <= current or expiry <= observed
+                or current - observed > timedelta(hours=24)
+                or expiry - observed > timedelta(hours=24)):
+            raise HydrogenFreeTierError(f"{env_name} is future-dated, expired, or older than 24 hours. {guidance}")
+
+    metrics, present = {}, 0
+    for metric, env_name in (
+        ("rpm", "GEMINI_HYDROGEN_RPM_EVIDENCE"),
+        ("input_tpm", "GEMINI_HYDROGEN_INPUT_TPM_EVIDENCE"),
+        ("rpd", "GEMINI_HYDROGEN_RPD_EVIDENCE"),
+    ):
+        raw = os.getenv(env_name, "")
+        if not raw.strip():
+            metrics[metric] = {"status": "unknown", "value": None}
+            continue
+        try:
+            evidence = json.loads(raw)
+        except (TypeError, ValueError):
+            raise HydrogenFreeTierError(f"{env_name} is malformed; record this metric independently from the AI Studio quota dashboard.") from None
+        if (not isinstance(evidence, dict)
+                or type(evidence.get("schema_version")) is not int or evidence["schema_version"] != 1
+                or evidence.get("project_id") != project_id or evidence.get("metric") != metric
+                or evidence.get("source") != "ai_studio_dashboard"
+                or type(evidence.get("value")) is not int or evidence["value"] <= 0
+                or evidence.get("operator_confirmation") is not True
+                or not isinstance(evidence.get("operator_id"), str)
+                or not evidence["operator_id"].strip() or len(evidence["operator_id"]) > 128
+                or not isinstance(evidence.get("evidence_ref"), str)
+                or not evidence["evidence_ref"].strip() or len(evidence["evidence_ref"]) > 500
+                or any(pattern.search(evidence.get("evidence_ref", "")) for pattern in _SECRET_PATTERNS)
+                or any(pattern.search(evidence.get("operator_id", "")) for pattern in _SECRET_PATTERNS)):
+            raise HydrogenFreeTierError(f"{env_name} is not valid independent project-bound evidence for {metric}.")
+        try:
+            observed_raw, expiry_raw = evidence.get("observed_at"), evidence.get("expires_at")
+            if not isinstance(observed_raw, str) or not isinstance(expiry_raw, str):
+                raise ValueError
+            observed = datetime.fromisoformat(observed_raw.replace("Z", "+00:00"))
+            expiry = datetime.fromisoformat(expiry_raw.replace("Z", "+00:00"))
+            if observed.tzinfo is None or observed.utcoffset() is None or expiry.tzinfo is None or expiry.utcoffset() is None:
+                raise ValueError
+            observed, expiry = observed.astimezone(timezone.utc), expiry.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            raise HydrogenFreeTierError(f"{env_name} requires timezone-aware observed_at and expires_at timestamps.") from None
+        if (observed > current or expiry <= current or expiry <= observed
+                or current - observed > timedelta(hours=1)
+                or expiry - observed > timedelta(hours=1)):
+            raise HydrogenFreeTierError(f"{env_name} is future-dated, expired, or older than one hour; refresh only this metric.")
+        present += 1
+        metrics[metric] = {
+            "status": "operator_attested", "value": evidence["value"],
+            "observed_at": observed.isoformat(), "expires_at": expiry.isoformat(),
+        }
+    quota = {
+        "rpm": metrics["rpm"]["value"], "input_tpm": metrics["input_tpm"]["value"],
+        "rpd": metrics["rpd"]["value"], "metrics": metrics,
+        "source": "unknown" if present == 0 else ("operator_attested_all_metrics" if present == 3 else "operator_attested_partial"),
+        "provenance": "operator_attested_not_provider_verified",
+    }
+    if quota_only:
+        return ProjectVerification(project_id, "", True, False, True, quota)
 
     headers = {"Authorization": "Bearer " + (access_token or _access_token())}
     get = http_get or httpx.get
@@ -253,20 +360,27 @@ def verify_project(api_key, *, access_token=None, http_get=None):
                            timeout=15, follow_redirects=False)
         key_response.raise_for_status()
         key_data = key_response.json()
-        parent = key_data.get("parent", "") if isinstance(key_data, dict) else ""
-        match = re.fullmatch(r"projects/([0-9]+)/locations/global", parent)
-        if not match or not key_data.get("name"):
+        if not isinstance(key_data, dict):
+            raise HydrogenFreeTierError("Google did not return a valid Gemini API-key ownership response.")
+        parent = key_data.get("parent")
+        match = re.fullmatch(r"projects/([0-9]+)/locations/global", parent) if isinstance(parent, str) else None
+        key_name = key_data.get("name")
+        if (not match or not isinstance(key_name, str)
+                or not re.fullmatch(r"projects/" + match.group(1) + r"/locations/global/keys/[^/]+", key_name)):
             raise HydrogenFreeTierError("Google did not verify the Gemini key's owning project.")
         project_number = match.group(1)
-
         project_response = get(RESOURCE_MANAGER + project_number, headers=headers,
                                timeout=15, follow_redirects=False)
         project_response.raise_for_status()
         project = project_response.json()
-        if (not isinstance(project, dict) or project.get("projectId") != project_id
-                or project.get("lifecycleState") != "ACTIVE"
-                or str(project.get("projectNumber", "")) != project_number):
-            raise HydrogenFreeTierError("The Gemini API key does not belong to the configured active project.")
+        if (not isinstance(project, dict)
+                or not isinstance(project.get("name"), str)
+                or project.get("name") != f"projects/{project_number}"
+                or not isinstance(project.get("projectId"), str)
+                or project.get("projectId") != project_id
+                or not isinstance(project.get("state"), str)
+                or project.get("state") != "ACTIVE"):
+            raise HydrogenFreeTierError("The Gemini key owner does not match the exact configured active Resource Manager v3 project.")
 
         billing_response = get(CLOUD_BILLING + project_id + "/billingInfo", headers=headers,
                                timeout=15, follow_redirects=False)
@@ -286,24 +400,31 @@ def verify_project(api_key, *, access_token=None, http_get=None):
                            timeout=15, follow_redirects=False)
             response.raise_for_status()
             payload = response.json()
-            models = payload.get("models", []) if isinstance(payload, dict) else []
+            if not isinstance(payload, dict) or not isinstance(payload.get("models", []), list):
+                raise HydrogenFreeTierError("Google returned a malformed Gemini model-availability response.")
+            models = payload.get("models", [])
             available = available or any(
                 (m.get("baseModelId") or str(m.get("name", "")).removeprefix("models/")) == MODEL_ID
                 and "generateContent" in (m.get("supportedGenerationMethods") or [])
                 for m in models if isinstance(m, dict)
             )
-            page_token = payload.get("nextPageToken") if isinstance(payload, dict) else None
+            page_token = payload.get("nextPageToken")
+            if page_token is not None and (not isinstance(page_token, str) or not page_token):
+                raise HydrogenFreeTierError("Google returned a malformed Gemini model-list page token.")
             if available or not page_token:
                 break
         if not available:
             raise HydrogenFreeTierError("Gemini 4 Hydrogen is not listed as available to the verified project.")
-    except HydrogenFreeTierError:
+    except HydrogenFreeTierError as exc:
+        if api_key in str(exc):
+            raise HydrogenFreeTierError("Google Free Tier project verification failed.") from None
         raise
     except Exception as exc:
         status = getattr(getattr(exc, "response", None), "status_code", None)
         detail = f" (HTTP {status})" if isinstance(status, int) else ""
+        # Never include the transport exception, request URL, headers or raw API key.
         raise HydrogenFreeTierError("Google Free Tier project verification failed" + detail + ".") from None
-    return ProjectVerification(project_id, project_number, True, False, True)
+    return ProjectVerification(project_id, project_number, True, False, True, quota)
 
 
 def _get(value, key, default=None):
@@ -552,18 +673,13 @@ class GeminiHydrogenFreeAdapter:
                 or project_id != self._verified_project_id):
             raise HydrogenFreeTierError("The verified Free Tier project identity changed before dispatch.")
 
-        def limit(name):
-            raw = os.getenv(name, "").strip()
-            if not raw:
+        def limit(name, evidence):
+            number = evidence.get(name) if isinstance(evidence, dict) else None
+            if number is None:
                 return None
-            if not re.fullmatch(r"[0-9]+", raw):
+            if type(number) is not int or number <= 0:
                 raise HydrogenFreeTierError(
-                    "A configured Free Tier quota limit is malformed; inference is blocked."
-                )
-            number = int(raw)
-            if number <= 0:
-                raise HydrogenFreeTierError(
-                    "A configured Free Tier quota limit must be positive; inference is blocked."
+                    "A configured Free Tier quota observation is malformed; inference is blocked."
                 )
             return number
 
@@ -575,9 +691,12 @@ class GeminiHydrogenFreeAdapter:
         except Exception:
             raise HydrogenFreeTierError("The Free Tier quota ledger is unavailable; inference is blocked.") from None
 
-        rpm_limit = limit("GEMINI_HYDROGEN_FREE_RPM")
-        input_tpm_limit = limit("GEMINI_HYDROGEN_FREE_INPUT_TPM")
-        rpd_limit = limit("GEMINI_HYDROGEN_FREE_RPD")
+        current_quota = _get(verification, "quota")
+        if not isinstance(current_quota, dict):
+            current_quota = {"rpm": None, "input_tpm": None, "rpd": None}
+        rpm_limit = limit("rpm", current_quota)
+        input_tpm_limit = limit("input_tpm", current_quota)
+        rpd_limit = limit("rpd", current_quota)
         hop_interval = max(1.0, 60.0 / rpm_limit) if rpm_limit is not None else 60.0
         streamed_text = []
         input_total = output_total = 0
@@ -627,6 +746,25 @@ class GeminiHydrogenFreeAdapter:
                     )
                     # This durable transaction moves the event timestamp to
                     # the dispatch boundary and must commit before HTTP begins.
+                    # The final check occurs after reservation and immediately before
+                    # the HTTP boundary. A changed/expired record releases this reservation.
+                    dispatch_verification = self._verifier(self.api_key)
+                    if _get(dispatch_verification, "project_id") != self._verified_project_id:
+                        raise HydrogenFreeTierError(
+                            "The verified Free Tier project identity changed immediately before dispatch."
+                        )
+                    dispatch_quota = _get(dispatch_verification, "quota")
+                    if not isinstance(dispatch_quota, dict):
+                        dispatch_quota = {"rpm": None, "input_tpm": None, "rpd": None}
+                    if dispatch_quota != current_quota:
+                        raise HydrogenFreeTierError(
+                            "Hydrogen attestations or quota observations changed or expired before dispatch; "
+                            "the un-dispatched reservation was released."
+                        )
+                    rpm_limit = limit("rpm", dispatch_quota)
+                    input_tpm_limit = limit("input_tpm", dispatch_quota)
+                    rpd_limit = limit("rpd", dispatch_quota)
+                    hop_interval = max(1.0, 60.0 / rpm_limit) if rpm_limit is not None else 60.0
                     dispatch_hydrogen_free_request(
                         quota_event, rpm_limit=rpm_limit,
                         input_tpm_limit=input_tpm_limit, rpd_limit=rpd_limit,

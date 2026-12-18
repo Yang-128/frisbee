@@ -565,10 +565,10 @@ def generate_feature_code_map():
         "",
         "- **Surface:** coding_app.py is the isolated local developer application. The standard Frisbee application keeps hydrogen_free_surface=False; the dedicated server alone sets it true. Hydrogen is not included in the general model catalog or /api/free-models.",
         "- **Identity:** providers.py classifies gemini-4-hydrogen as developer-only by canonical model identity, independent of provider-qualified aliases or :free suffixes.",
-        "- **Eligibility:** gemini_hydrogen_free.py maps the Gemini API key to its Cloud project, verifies project identity and disabled Cloud Billing, checks model availability, and requires exact-project operator attestations for AI Studio Free Tier/no-prepayment because no authoritative public API exposes those states.",
+        "- **Eligibility:** gemini_hydrogen_free.py resolves the API-key owner, validates Resource Manager v3 name/projectId/state, disabled Cloud Billing, model availability, and four separate time-bounded project-bound operator attestations. AI Studio tier, Prepay, operator eligibility and API Client audience remain operator-attested, not Google API verified.",
         "- **Data boundary:** Hydrogen uses a verified public GitHub source snapshot only. Issue text, source, checkpoints, model function arguments and host tool results are screened before Interactions serialization; workplace memory is rejected.",
         "- **Execution:** the official GenAI Interactions adapter declares host-side functions only; coding_agent.py validates and executes them in the existing Docker workspace. Provider interaction/continuation IDs are cursors, not task authority.",
-        "- **Quota and recovery:** storage.py tracks project-scoped requests and provider-reported input usage; RPM/TPM/RPD remain unknown unless explicitly supplied from the AI Studio dashboard. 429/503/network failures checkpoint and suspend without retry or provider fallback.",
+        "- **Quota and recovery:** RPM, input TPM and RPD each require independent project-bound timestamped operator evidence and are revalidated before every initial/continuation HTTP dispatch. Unknown metrics stay unknown; storage.py tracks local reservations and provider-reported input usage, not Google's entitlement or quota. 429/503/network failures checkpoint without retry or fallback.",
         "",
     ])
 

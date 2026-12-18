@@ -1,5 +1,6 @@
 """Offline security and API-contract tests for Gemini 4 Hydrogen Free Tier."""
 import os
+import json
 import sqlite3
 import threading
 import tempfile
@@ -59,12 +60,33 @@ class Response:
         return self.payload
 
 
-def environment():
+def environment(now=None):
+    current = now or datetime.now(timezone.utc)
+    observed = (current - timedelta(minutes=5)).isoformat()
+    expires = (current + timedelta(minutes=55)).isoformat()
+    attestation = lambda category, claims: json.dumps({
+        "schema_version": 1, "project_id": PROJECT_ID, "category": category,
+        "observed_at": observed, "expires_at": expires,
+        "evidence_ref": "Synthetic fixture review record",
+        "operator_id": "fixture-operator", "operator_confirmation": True,
+        "claims": claims,
+    })
     return {
         "GEMINI_HYDROGEN_PROJECT_ID": PROJECT_ID,
-        "FRISBEE_HYDROGEN_ADULT_PROFESSIONAL_USE": "true",
-        "GEMINI_HYDROGEN_FREE_TIER_CONFIRMED_PROJECT": PROJECT_ID,
-        "GEMINI_HYDROGEN_NO_PREPAY_CONFIRMED_PROJECT": PROJECT_ID,
+        "FRISBEE_HYDROGEN_OPERATOR_ATTESTATION": attestation(
+            "operator_age_professional_use",
+            {"operator_at_least_18": True, "professional_business_use": True},
+        ),
+        "FRISBEE_HYDROGEN_API_CLIENT_AUDIENCE_ATTESTATION": attestation(
+            "api_client_audience",
+            {"not_directed_to_or_likely_accessed_by_under_18": True},
+        ),
+        "GEMINI_HYDROGEN_FREE_TIER_ATTESTATION": attestation(
+            "ai_studio_free_tier", {"free_tier_confirmed": True},
+        ),
+        "GEMINI_HYDROGEN_PREPAY_ATTESTATION": attestation(
+            "ai_studio_prepay", {"no_prepay_confirmed": True},
+        ),
     }
 
 
@@ -77,8 +99,8 @@ def project_get(*, billing=None, project=None, key_parent=None, models=None):
             })
         if url == RESOURCE_MANAGER + PROJECT_NUMBER:
             return Response(project or {
-                "projectId": PROJECT_ID, "projectNumber": PROJECT_NUMBER,
-                "lifecycleState": "ACTIVE",
+                "name": f"projects/{PROJECT_NUMBER}",
+                "projectId": PROJECT_ID, "state": "ACTIVE",
             })
         if url == CLOUD_BILLING + PROJECT_ID + "/billingInfo":
             return Response(billing or {
@@ -594,7 +616,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         return db
 
     def test_verified_api_key_project_and_unlinked_billing_are_required(self):
-        with patch.dict(os.environ, environment(), clear=False):
+        with patch.dict(os.environ, environment(), clear=True):
             result = verify_project(
                 "fixture-key", access_token="read-only-cloud-token",
                 http_get=project_get(),
@@ -604,6 +626,12 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         self.assertTrue(result.model_available)
         self.assertFalse(result.billing_enabled)
         self.assertTrue(result.free_tier_operator_confirmed)
+        self.assertEqual(result.quota["source"], "unknown")
+        self.assertEqual(
+            {metric: result.quota["metrics"][metric]["status"]
+             for metric in ("rpm", "input_tpm", "rpd")},
+            {"rpm": "unknown", "input_tpm": "unknown", "rpd": "unknown"},
+        )
 
     def test_empty_or_invalid_key_fails_before_any_cloud_lookup(self):
         with patch.dict(os.environ, environment(), clear=False):
@@ -611,38 +639,131 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 verify_project("", access_token="token", http_get=Mock())
 
     def test_missing_free_tier_attestation_fails_closed(self):
-        values = environment()
-        values.pop("GEMINI_HYDROGEN_FREE_TIER_CONFIRMED_PROJECT")
-        with patch.dict(os.environ, values, clear=True):
-            with self.assertRaisesRegex(HydrogenFreeTierError, "Free Tier"):
-                verify_project("fixture-key", access_token="token", http_get=Mock())
+        for env_name in (
+            "FRISBEE_HYDROGEN_OPERATOR_ATTESTATION",
+            "FRISBEE_HYDROGEN_API_CLIENT_AUDIENCE_ATTESTATION",
+            "GEMINI_HYDROGEN_FREE_TIER_ATTESTATION",
+            "GEMINI_HYDROGEN_PREPAY_ATTESTATION",
+        ):
+            values = environment()
+            values.pop(env_name)
+            with self.subTest(missing=env_name), patch.dict(os.environ, values, clear=True):
+                with self.assertRaises(HydrogenFreeTierError):
+                    verify_project("fixture-key", access_token="token", http_get=Mock())
 
     def test_missing_no_prepayment_attestation_fails_closed(self):
         values = environment()
-        values.pop("GEMINI_HYDROGEN_NO_PREPAY_CONFIRMED_PROJECT")
+        bad = json.loads(values["GEMINI_HYDROGEN_PREPAY_ATTESTATION"])
+        bad["category"] = "ai_studio_free_tier"
+        values["GEMINI_HYDROGEN_PREPAY_ATTESTATION"] = json.dumps(bad)
         with patch.dict(os.environ, values, clear=True):
-            with self.assertRaisesRegex(HydrogenFreeTierError, "prepayment"):
+            with self.assertRaises(HydrogenFreeTierError):
                 verify_project("fixture-key", access_token="token", http_get=Mock())
+        mutations = (
+            lambda item: item.pop("operator_confirmation"),
+            lambda item: item.pop("evidence_ref"),
+            lambda item: item.update(project_id="another-project"),
+            lambda item: item["claims"].update(no_prepay_confirmed=False),
+            lambda item: item.update(observed_at="malformed-time"),
+            lambda item: item.update(observed_at=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()),
+            lambda item: item.update(observed_at=(datetime.now(timezone.utc) - timedelta(days=2)).isoformat()),
+        )
+        for mutate in mutations:
+            values = environment()
+            bad = json.loads(values["GEMINI_HYDROGEN_PREPAY_ATTESTATION"])
+            mutate(bad)
+            values["GEMINI_HYDROGEN_PREPAY_ATTESTATION"] = json.dumps(bad)
+            with patch.dict(os.environ, values, clear=True):
+                with self.assertRaises(HydrogenFreeTierError):
+                    verify_project("fixture-key", access_token="token", http_get=Mock())
+        # Expiry is checked independently for every category; no other record can substitute.
+        for env_name in (
+            "FRISBEE_HYDROGEN_OPERATOR_ATTESTATION",
+            "FRISBEE_HYDROGEN_API_CLIENT_AUDIENCE_ATTESTATION",
+            "GEMINI_HYDROGEN_FREE_TIER_ATTESTATION",
+            "GEMINI_HYDROGEN_PREPAY_ATTESTATION",
+        ):
+            values = environment()
+            expired = json.loads(values[env_name])
+            expired["observed_at"] = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+            expired["expires_at"] = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+            values[env_name] = json.dumps(expired)
+            with self.subTest(expired=env_name), patch.dict(os.environ, values, clear=True):
+                with self.assertRaises(HydrogenFreeTierError):
+                    verify_project("fixture-key", access_token="token", http_get=Mock())
 
     def test_wrong_or_inactive_cloud_project_fails_closed(self):
-        wrong = {
-            "projectId": "another-project", "projectNumber": PROJECT_NUMBER,
-            "lifecycleState": "ACTIVE",
-        }
-        with patch.dict(os.environ, environment(), clear=False):
-            with self.assertRaisesRegex(HydrogenFreeTierError, "does not belong"):
-                verify_project(
-                    "fixture-key", access_token="token",
-                    http_get=project_get(project=wrong),
-                )
+        invalid_projects = (
+            {"name": f"projects/{int(PROJECT_NUMBER) + 1}", "projectId": PROJECT_ID, "state": "ACTIVE"},
+            {"name": f"projects/{PROJECT_NUMBER}", "projectId": "another-project", "state": "ACTIVE"},
+            {"projectId": PROJECT_ID, "state": "ACTIVE"},
+            {"name": f"projects/{PROJECT_NUMBER}", "state": "ACTIVE"},
+            {"name": f"projects/{PROJECT_NUMBER}", "projectId": PROJECT_ID},
+            {"name": 123, "projectId": PROJECT_ID, "state": "ACTIVE"},
+            {"name": f"projects/{PROJECT_NUMBER}", "projectId": 123, "state": "ACTIVE"},
+            {"name": f"projects/{PROJECT_NUMBER}", "projectId": PROJECT_ID, "state": 1},
+            {"name": f"projects/{PROJECT_NUMBER}", "projectId": PROJECT_ID, "state": "DELETE_REQUESTED"},
+            {"name": f"projects/{PROJECT_NUMBER}", "projectId": PROJECT_ID, "state": "UNKNOWN"},
+            {"name": f"projects/{PROJECT_NUMBER}", "projectId": PROJECT_ID, "state": "ACTIVE"},
+            [],
+            "unexpected response",
+            None,
+            {"projectId": PROJECT_ID, "projectNumber": PROJECT_NUMBER, "lifecycleState": "ACTIVE"},
+        )
+        for invalid in invalid_projects:
+            with self.subTest(project=invalid), patch.dict(os.environ, environment(), clear=True):
+                with self.assertRaises(HydrogenFreeTierError):
+                    verify_project(
+                        "fixture-key", access_token="token",
+                        http_get=project_get(project=invalid),
+                    )
+        # Permission failures, malformed bodies, and unexpected transport errors are
+        # sanitized; neither an API key nor a transport exception reaches the caller.
+        secret = "fixture-raw-api-key-never-return-or-log"
+        class BadResponse:
+            def __init__(self, error): self.error = error
+            def raise_for_status(self): raise self.error
+            def json(self): raise ValueError("malformed response")
+        def denied_get(url, **_kwargs):
+            if url == API_KEYS_LOOKUP:
+                return BadResponse(httpx.HTTPStatusError(
+                    secret, request=httpx.Request("GET", url),
+                    response=httpx.Response(403, request=httpx.Request("GET", url)),
+                ))
+            raise AssertionError("LookupKey must fail first")
+        with patch.dict(os.environ, environment(), clear=True):
+            with self.assertRaises(HydrogenFreeTierError) as denied:
+                verify_project(secret, access_token="token", http_get=denied_get)
+        self.assertNotIn(secret, str(denied.exception))
+        def malformed_get(url, **_kwargs):
+            if url == API_KEYS_LOOKUP:
+                return BadResponse(None)
+            raise AssertionError("LookupKey JSON must fail first")
+        with patch.dict(os.environ, environment(), clear=True):
+            with self.assertRaises(HydrogenFreeTierError) as malformed:
+                verify_project(secret, access_token="token", http_get=malformed_get)
+        self.assertNotIn(secret, str(malformed.exception))
+        def timeout_get(url, **_kwargs):
+            raise httpx.TimeoutException("transport raised for " + secret)
+        with patch.dict(os.environ, environment(), clear=True):
+            with self.assertRaises(HydrogenFreeTierError) as timeout:
+                verify_project(secret, access_token="token", http_get=timeout_get)
+        self.assertNotIn(secret, str(timeout.exception))
+        def unexpected_get(url, **_kwargs):
+            raise RuntimeError("unexpected transport response contained " + secret)
+        with patch.dict(os.environ, environment(), clear=True):
+            with self.assertRaises(HydrogenFreeTierError) as unexpected:
+                verify_project(secret, access_token="token", http_get=unexpected_get)
+        self.assertNotIn(secret, str(unexpected.exception))
 
     def test_api_key_must_resolve_to_a_cloud_project(self):
-        with patch.dict(os.environ, environment(), clear=False):
-            with self.assertRaisesRegex(HydrogenFreeTierError, "owning project"):
-                verify_project(
-                    "fixture-key", access_token="token",
-                    http_get=project_get(key_parent="projects/not-a-number"),
-                )
+        for parent in ("projects/not-a-number", "projects/987654321/locations/global"):
+            with self.subTest(parent=parent), patch.dict(os.environ, environment(), clear=True):
+                with self.assertRaises(HydrogenFreeTierError):
+                    verify_project(
+                        "fixture-key", access_token="token",
+                        http_get=project_get(key_parent=parent),
+                    )
 
     def test_billing_enabled_or_unknown_is_rejected(self):
         for billing in (
@@ -683,7 +804,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 )
 
     def test_native_base_model_id_is_used_for_identity(self):
-        with patch.dict(os.environ, environment(), clear=False):
+        with patch.dict(os.environ, environment(), clear=True):
             result = verify_project(
                 "fixture-key", access_token="token",
                 http_get=project_get(models=[
@@ -694,6 +815,98 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             )
         self.assertEqual(result.project_id, PROJECT_ID)
         self.assertTrue(result.model_available)
+
+        now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+        observed, expires = (now - timedelta(minutes=5)).isoformat(), (now + timedelta(minutes=55)).isoformat()
+        for metric, env_name in (
+            ("rpm", "GEMINI_HYDROGEN_RPM_EVIDENCE"),
+            ("input_tpm", "GEMINI_HYDROGEN_INPUT_TPM_EVIDENCE"),
+            ("rpd", "GEMINI_HYDROGEN_RPD_EVIDENCE"),
+        ):
+            values = environment(now)
+            values[env_name] = json.dumps({
+                "schema_version": 1, "project_id": PROJECT_ID, "metric": metric,
+                "value": 17, "source": "ai_studio_dashboard",
+                "observed_at": observed, "expires_at": expires,
+                "evidence_ref": "Synthetic dashboard evidence", "operator_id": "fixture-operator",
+                "operator_confirmation": True,
+            })
+            with patch.dict(os.environ, values, clear=True):
+                partial = verify_project(
+                    "fixture-key", access_token="token", http_get=project_get(), now=now,
+                )
+            self.assertEqual(partial.quota[metric], 17)
+            for other in {"rpm", "input_tpm", "rpd"} - {metric}:
+                self.assertIsNone(partial.quota[other])
+            self.assertEqual(partial.quota["source"], "operator_attested_partial")
+
+        values = environment(now)
+        for metric, env_name in (
+            ("rpm", "GEMINI_HYDROGEN_RPM_EVIDENCE"),
+            ("input_tpm", "GEMINI_HYDROGEN_INPUT_TPM_EVIDENCE"),
+            ("rpd", "GEMINI_HYDROGEN_RPD_EVIDENCE"),
+        ):
+            values[env_name] = json.dumps({
+                "schema_version": 1, "project_id": PROJECT_ID, "metric": metric,
+                "value": 17, "source": "ai_studio_dashboard",
+                "observed_at": observed, "expires_at": expires,
+                "evidence_ref": "Synthetic dashboard evidence", "operator_id": "fixture-operator",
+                "operator_confirmation": True,
+            })
+        with patch.dict(os.environ, values, clear=True):
+            all_metrics = verify_project("fixture-key", access_token="token", http_get=project_get(), now=now)
+        self.assertEqual(all_metrics.quota["source"], "operator_attested_all_metrics")
+
+        stale_one_metric = environment(now)
+        for metric, env_name in (
+            ("rpm", "GEMINI_HYDROGEN_RPM_EVIDENCE"),
+            ("input_tpm", "GEMINI_HYDROGEN_INPUT_TPM_EVIDENCE"),
+            ("rpd", "GEMINI_HYDROGEN_RPD_EVIDENCE"),
+        ):
+            stale_one_metric[env_name] = json.dumps({
+                "schema_version": 1, "project_id": PROJECT_ID, "metric": metric,
+                "value": 17, "source": "ai_studio_dashboard",
+                "observed_at": observed, "expires_at": expires,
+                "evidence_ref": "Synthetic dashboard evidence", "operator_id": "fixture-operator",
+                "operator_confirmation": True,
+            })
+        old_rpm = json.loads(stale_one_metric["GEMINI_HYDROGEN_RPM_EVIDENCE"])
+        old_rpm["observed_at"] = (now - timedelta(hours=2)).isoformat()
+        stale_one_metric["GEMINI_HYDROGEN_RPM_EVIDENCE"] = json.dumps(old_rpm)
+        with patch.dict(os.environ, stale_one_metric, clear=True):
+            with self.assertRaises(HydrogenFreeTierError):
+                verify_project("fixture-key", access_token="token", http_get=project_get(), now=now)
+
+        bad_cases = (
+            lambda item: item.update(observed_at=(now + timedelta(minutes=1)).isoformat()),
+            lambda item: item.update(observed_at=(now - timedelta(hours=2)).isoformat()),
+            lambda item: item.update(project_id="another-project"),
+            lambda item: item.update(metric="rpd"),
+            lambda item: item.update(operator_confirmation=False),
+            lambda item: item.pop("evidence_ref"),
+            lambda item: item.pop("observed_at"),
+            lambda item: item.pop("expires_at"),
+            lambda item: item.update(observed_at="not-a-timestamp"),
+        )
+        for mutate in bad_cases:
+            values = environment(now)
+            evidence = {
+                "schema_version": 1, "project_id": PROJECT_ID, "metric": "rpm",
+                "value": 17, "source": "ai_studio_dashboard",
+                "observed_at": observed, "expires_at": expires,
+                "evidence_ref": "Synthetic dashboard evidence", "operator_id": "fixture-operator",
+                "operator_confirmation": True,
+            }
+            mutate(evidence)
+            values["GEMINI_HYDROGEN_RPM_EVIDENCE"] = json.dumps(evidence)
+            with patch.dict(os.environ, values, clear=True):
+                with self.assertRaises(HydrogenFreeTierError):
+                    verify_project("fixture-key", access_token="token", http_get=project_get(), now=now)
+        values = environment(now)
+        values["GEMINI_HYDROGEN_RPM_EVIDENCE"] = "{malformed"
+        with patch.dict(os.environ, values, clear=True):
+            with self.assertRaises(HydrogenFreeTierError):
+                verify_project("fixture-key", access_token="token", http_get=project_get(), now=now)
 
     def test_secret_and_private_key_content_is_rejected(self):
         unsafe = (
@@ -993,15 +1206,18 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                     [text_delta("first "), stream_event(hop1)],
                     [text_delta("second"), stream_event(hop2)],
                 ])))
-                verifier = Mock(side_effect=[VERIFIED, VERIFIED, VERIFIED])
+                quota = {"rpm": int(rpm) if rpm else None, "input_tpm": None, "rpd": None}
+                verification = ProjectVerification(
+                    PROJECT_ID, PROJECT_NUMBER, True, False, True, quota,
+                )
+                verifier = Mock(side_effect=[verification, verification, verification])
                 pace = Mock()
                 adapter = GeminiHydrogenFreeAdapter(
                     "fixture-key", client=sdk, verifier=verifier,
-                    initial_verification=VERIFIED, pace=pace,
+                    initial_verification=verification, pace=pace,
                     public_source_verifier=lambda: True,
                 )
                 with (
-                    patch.dict(os.environ, {"GEMINI_HYDROGEN_FREE_RPM": rpm}),
                     patch("storage.reserve_hydrogen_free_request",
                           side_effect=["quota-event-hop-1", "quota-event-hop-2"]),
                     patch("storage.settle_hydrogen_free_request"),
@@ -1268,11 +1484,6 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         with (
             patch("storage.connect", self.connect),
             patch("storage.dispatch_hydrogen_free_request", self.dispatch_real),
-            patch.dict(os.environ, {
-                "GEMINI_HYDROGEN_FREE_RPM": "",
-                "GEMINI_HYDROGEN_FREE_INPUT_TPM": "",
-                "GEMINI_HYDROGEN_FREE_RPD": "",
-            }),
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
             results = list(executor.map(attempt, adapters))
@@ -1498,20 +1709,111 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
 
     def test_malformed_explicit_quota_limits_fail_closed_before_provider_dispatch(self):
         sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock()))
-        adapter = adapter_for(sdk)
-        for configured_limit in ("not-a-number", "0", "-1"):
-            with self.subTest(configured_limit=configured_limit):
+        now = datetime.now(timezone.utc)
+        for configured_evidence in (
+            "{malformed",
+            json.dumps({
+                "schema_version": 1, "project_id": PROJECT_ID, "metric": "rpm",
+                "value": 0, "source": "ai_studio_dashboard",
+                "observed_at": (now - timedelta(minutes=5)).isoformat(),
+                "expires_at": (now + timedelta(minutes=55)).isoformat(),
+                "evidence_ref": "Synthetic dashboard record", "operator_id": "fixture-operator",
+                "operator_confirmation": True,
+            }),
+            json.dumps({
+                "schema_version": 1, "project_id": PROJECT_ID, "metric": "rpm",
+                "value": 20, "source": "ai_studio_dashboard",
+                "observed_at": (now + timedelta(minutes=1)).isoformat(),
+                "expires_at": (now + timedelta(minutes=55)).isoformat(),
+                "evidence_ref": "Synthetic dashboard record", "operator_id": "fixture-operator",
+                "operator_confirmation": True,
+            }),
+        ):
+            values = environment(now)
+            values["GEMINI_HYDROGEN_RPM_EVIDENCE"] = configured_evidence
+            verifier = lambda _key: verify_project(
+                "fixture-key", access_token="token", http_get=project_get(), now=now,
+            )
+            adapter = GeminiHydrogenFreeAdapter(
+                "fixture-key", client=sdk, verifier=verifier,
+                initial_verification=VERIFIED, pace=lambda _seconds: None,
+                public_source_verifier=lambda: True,
+            )
+            with self.subTest(evidence=configured_evidence[:30]):
                 with (
-                    patch.dict(os.environ, {"GEMINI_HYDROGEN_FREE_RPM": configured_limit}),
+                    patch.dict(os.environ, values, clear=True),
                     patch("storage.reserve_hydrogen_free_request") as reserve,
                     self.assertRaises(HydrogenFreeTierError),
                 ):
                     adapter.create(MODEL_ID, [
                         {"role": "system", "content": "System"},
-                        {"role": "user", "content": "Do not dispatch with malformed quota settings."},
+                        {"role": "user", "content": "Do not dispatch with malformed quota evidence."},
                     ], TOOLS)
                 reserve.assert_not_called()
                 sdk.interactions.create.assert_not_called()
+
+        # Expiry or a changed metric between continuation hops cannot dispatch hop two.
+        current_quota = {"rpm": None, "input_tpm": None, "rpd": None}
+        changed_quota = {"rpm": 20, "input_tpm": None, "rpd": None}
+        current = ProjectVerification(PROJECT_ID, PROJECT_NUMBER, True, False, True, current_quota)
+        changed = ProjectVerification(PROJECT_ID, PROJECT_NUMBER, True, False, True, changed_quota)
+        first = completed_interaction(
+            "fresh-hop-1", status="requires_continuation",
+            input_tokens=10, output_tokens=3, continuation_token="fresh-cursor",
+        )
+        second = completed_interaction("fresh-hop-2", output_text="must not dispatch")
+        continued_sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
+            [stream_event(first)], [stream_event(second)],
+        ])))
+        verifier = Mock(side_effect=[current, current, changed])
+        adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", client=continued_sdk, verifier=verifier,
+            initial_verification=current, pace=lambda _seconds: None,
+            public_source_verifier=lambda: True,
+        )
+        with (
+            patch("storage.reserve_hydrogen_free_request",
+                  side_effect=["fresh-reservation", "stale-reservation"]) as reserve,
+            patch("storage.release_hydrogen_free_request") as release,
+            patch("storage.settle_hydrogen_free_request") as settle,
+        ):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "changed or expired"):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Continue with fresh quota evidence."},
+                ], TOOLS)
+        self.assertEqual(continued_sdk.interactions.create.call_count, 1)
+        self.assertEqual(reserve.call_count, 2)
+        release.assert_called_once_with("stale-reservation")
+        settle.assert_called_once_with("fresh-reservation", 10)
+
+        # An independently expiring attestation also blocks a new HTTP hop.
+        expired_verifier = Mock(side_effect=[
+            current, HydrogenFreeTierError("operator attestation expired"),
+        ])
+        expired_sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[
+            stream_event(completed_interaction(
+                "expired-evidence-hop", output_text="must not be requested",
+            ))
+        ])))
+        expired_adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", client=expired_sdk, verifier=expired_verifier,
+            initial_verification=current, pace=lambda _seconds: None,
+            public_source_verifier=lambda: True,
+        )
+        with (
+            patch("storage.reserve_hydrogen_free_request", return_value="attestation-reservation"),
+            patch("storage.release_hydrogen_free_request") as attestation_release,
+            patch("storage.settle_hydrogen_free_request") as attestation_settle,
+        ):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "attestation expired"):
+                expired_adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Attestation expired after chain creation."},
+                ], TOOLS)
+        expired_sdk.interactions.create.assert_not_called()
+        attestation_release.assert_called_once_with("attestation-reservation")
+        attestation_settle.assert_not_called()
 
     def test_model_requested_function_arguments_are_screened_before_host_authorization(self):
         interaction = completed_interaction(

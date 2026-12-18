@@ -66,6 +66,8 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertTrue(candidate["free_tier"])
         self.assertTrue(candidate["developer_only"])
         self.assertEqual(candidate["project_id"], VERIFIED.project_id)
+        self.assertEqual(candidate["quota"]["source"], "unknown")
+        self.assertIn("not Google-verified", candidate["name"])
         self.assertNotIn("paid", candidate)
         self.assertNotIn("input_usd_per_million", candidate)
         verify.assert_called_once_with("fixture-key")
