@@ -19,8 +19,9 @@ GENERATED_DOCS = (
 
 class RepositoryIndexGenerationTests(unittest.TestCase):
     def test_git_output_enumerates_safe_source_snapshot_without_git_metadata(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as external_directory:
             root = Path(directory)
+            external = Path(external_directory)
             (root / "src").mkdir()
             (root / "docs").mkdir()
             (root / "node_modules").mkdir()
@@ -28,13 +29,32 @@ class RepositoryIndexGenerationTests(unittest.TestCase):
             (root / "docs" / "guide.md").write_text("guide\n", encoding="utf-8")
             (root / ".env").write_text("TOKEN=not-for-index\n", encoding="utf-8")
             (root / "node_modules" / "library.js").write_text("secret\n", encoding="utf-8")
+            (external / "only-via-directory-link.py").write_text("secret = True\n", encoding="utf-8")
+            (root / "src" / "file-link.py").symlink_to(root / "src" / "main.py")
+            (root / "src" / "directory-link").symlink_to(external, target_is_directory=True)
 
+            self.assertFalse((root / ".git").exists(), "The fixture must not contain Git metadata.")
             with patch.object(generate_code_map, "ROOT", root):
-                self.assertEqual(
-                    generate_code_map.git_output("ls-files"),
-                    ["docs/guide.md", "src/main.py"],
-                )
-                self.assertEqual(generate_code_map.git_output("status", "--short"), [])
+                original_is_file = Path.is_file
+                with patch.object(
+                    Path,
+                    "is_file",
+                    new=lambda candidate: (
+                        self.assertFalse(
+                            candidate.is_symlink(),
+                            "The no-Git inventory must not stat through symlinks.",
+                        )
+                        or original_is_file(candidate)
+                    ),
+                ):
+                    inventoried = generate_code_map.git_output("ls-files")
+                    self.assertEqual(inventoried, ["docs/guide.md", "src/main.py"])
+                    self.assertEqual(generate_code_map.git_output("status", "--short"), [])
+                self.assertNotIn("src/file-link.py", inventoried)
+                self.assertNotIn("src/directory-link", inventoried)
+                self.assertNotIn("src/directory-link/only-via-directory-link.py", inventoried)
+                self.assertNotIn(".env", inventoried)
+                self.assertNotIn("node_modules/library.js", inventoried)
 
     def test_python_test_method_is_attributed_to_its_actual_class(self):
         symbols = generate_code_map.python_symbols(
