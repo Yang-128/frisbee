@@ -276,14 +276,24 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
                 # AI Studio Free Tier stored Interactions live for one day.
                 # The adapter uses a 20-hour safety window before reusing a cursor.
                 token = previous.get("provider_continuation_token")
-                if (interaction_cursor_is_fresh(created_at)
-                        and previous.get("provider_continuation_pending") is True
+                cursor_pending = previous.get("provider_continuation_pending") is True
+                cursor_fresh = interaction_cursor_is_fresh(created_at)
+                if (cursor_fresh and cursor_pending
                         and isinstance(token, str) and token):
-                    # Only an explicit SDK continuation token can resume an
-                    # interrupted stream. Completed tool cycles start a fresh
-                    # interaction from the verified task/checkpoint snapshot.
+                    # Only an explicit, unexpired SDK continuation token can resume
+                    # an interrupted stream. Completed tool cycles start fresh.
                     interaction_id = previous["provider_interaction_id"]
                     continuation_token = token
+                elif cursor_pending:
+                    # Expired or incomplete pending cursor state is host-only and
+                    # must not leak into the model handoff or future checkpoint.
+                    for key in (
+                        "provider_interaction_id",
+                        "provider_interaction_created_at",
+                        "provider_continuation_token",
+                        "provider_continuation_pending",
+                    ):
+                        previous.pop(key, None)
 
         def make_client():
             if hydrogen_selected:

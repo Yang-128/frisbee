@@ -140,7 +140,6 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
 
     def test_run_chain_requires_snapshot_bound_public_source_authorization(self):
         with (
-            patch("gemini_hydrogen_free._utc_now", return_value=now),
             patch("github_coding.github_connected", return_value=True),
             patch("github_coding.repository_is_public", return_value=True),
         ):
@@ -227,6 +226,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
             return {"status": "review", "reason": "checkpoint recovery fixture", "patch": ""}
 
         with (
+            patch("gemini_hydrogen_free._utc_now", return_value=now),
             patch("github_coding.github_connected", return_value=True),
             patch("github_coding.repository_is_public", return_value=True),
             patch("providers.provider_key", return_value="fixture-key"),
@@ -256,9 +256,17 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertEqual(observed["handoff"][0]["summary"],
                          "A host edit was already applied and checkpointed.")
         self.assertNotIn("provider_interaction_id", observed["handoff"][0])
+        self.assertNotIn("provider_interaction_created_at", observed["handoff"][0])
+        self.assertNotIn("provider_continuation_token", observed["handoff"][0])
+        self.assertNotIn("provider_continuation_pending", observed["handoff"][0])
         self.assertIsNone(observed["adapter_kwargs"]["previous_interaction_id"])
         self.assertIsNone(observed["adapter_kwargs"]["continuation_token"])
         self.assertIsNone(observed["adapter_kwargs"]["previous_interaction_created_at"])
+        self.assertNotIn("provider_interaction_id", checkpoint["history"][0])
+        self.assertEqual(
+            observed["initial"]["chat.py"],
+            "def respond(): return 'already-applied host edit'\n",
+        )
         self.assertEqual(
             checkpoint["files"]["chat.py"],
             "def respond(): return 'already-applied host edit'\n",
