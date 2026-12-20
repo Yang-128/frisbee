@@ -45,7 +45,7 @@ Inventory entries: **145** (tracked and visible untracked files).
 | `docs/README.md` | Documentation | Documentation index and maintenance instructions. | tracked |
 | `docs/REPOSITORY_MAP.md` | Documentation | Generated file inventory with purpose and Git state. | tracked |
 | `external_development.py` | Python | Export and import helpers for external coding workflows. | tracked |
-| `gemini_hydrogen_free.py` | Python | Provides the policy-gated Gemini Hydrogen Standard Free Tier Interactions API adapter, project/billing verification, and data screening for the isolated developer Coding Mode. | tracked |
+| `gemini_hydrogen_free.py` | Python | Provides the policy-gated Gemini Hydrogen Interactions adapter, completion-time project/evidence verification, immutable dispatch snapshots, and data screening for isolated developer Coding Mode. | tracked |
 | `github_coding.py` | Python | Implements the authenticated GitHub broker used by Coding Mode to read repository content and issues, publish approved changes, and manage pull requests. | tracked |
 | `gmail_approval.py` | Python | Pending Gmail messages and attachment approval handling. | tracked |
 | `gmail_digest.py` | Python | Gmail message digest retrieval and summarization. | tracked |

@@ -154,12 +154,24 @@
 
 ### Hydrogen Free Tier project and Interactions adapter — `gemini_hydrogen_free.py`
 
-- **L100** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
-- **L118** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
-- **L136** Function argument and tool-output screening: `def safe_tool_result(value):`
-- **L232** API-key project identity, Cloud Billing and model verification: `def verify_project(api_key, *, access_token=None, http_get=None, now=None, quota_only=False):`
-- **L484** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
-- **L568** Streaming, function calling, usage and continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+- **L92** Immutable project/operator/quota evidence snapshot: `class HydrogenEvidenceSnapshot:`
+- **L112** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
+- **L130** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
+- **L148** Function argument and tool-output screening: `def safe_tool_result(value):`
+- **L304** Pure local attestation and quota timestamp validation: `def _validate_hydrogen_evidence(project_id, environment, current):`
+- **L413** Post-lock local dispatch-boundary freshness authorization: `def validate_dispatch_evidence_snapshot(snapshot, project_id, current):`
+- **L444** Google project verification and completion-time freshness check: `def verify_project(api_key, *, access_token=None, http_get=None, now=None,`
+- **L631** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L716** Streaming, function calling, usage and per-hop continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+
+### Hydrogen quota ledger and dispatch boundary — `storage.py`
+
+- **L2176** Snapshot-bound quota ledger schema: `HYDROGEN_QUOTA_SCHEMA_VERSION = 2`
+- **L2185** Atomic schema migration for evidence-bound reservations: `def _ensure_hydrogen_free_quota_schema(db):`
+- **L2353** Reservation fingerprint and earliest-expiry persistence: `def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",`
+- **L2432** Post-BEGIN IMMEDIATE evidence gate and durable dispatch marker: `def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,`
+- **L2527** Provider-reported/unknown usage settlement: `def settle_hydrogen_free_request(event_id, input_tokens):`
+- **L2564** Undispatched-reservation-only release: `def release_hydrogen_free_request(event_id):`
 
 ### Coding route authorization and data boundary — `coding_routes.py`
 
@@ -184,7 +196,7 @@
 
 - **Surface:** coding_app.py is the isolated local developer application. The standard Frisbee application keeps hydrogen_free_surface=False; the dedicated server alone sets it true. Hydrogen is not included in the general model catalog or /api/free-models.
 - **Identity:** providers.py classifies gemini-4-hydrogen as developer-only by canonical model identity, independent of provider-qualified aliases or :free suffixes.
-- **Eligibility:** gemini_hydrogen_free.py resolves the API-key owner, validates Resource Manager v3 name/projectId/state, disabled Cloud Billing, model availability, and four separate time-bounded project-bound operator attestations. AI Studio tier, Prepay, operator eligibility and API Client audience remain operator-attested, not Google API verified.
+- **Eligibility:** gemini_hydrogen_free.py verifies API-key ownership, Resource Manager v3 identity, disabled Cloud Billing and model availability, then checks a fresh clock after all Google requests and binds the four operator attestations plus configured quota observations into an immutable evidence snapshot. AI Studio tier, Prepay, operator eligibility and API Client audience remain operator-attested, not Google API verified.
 - **Data boundary:** Hydrogen uses a verified public GitHub source snapshot only. Issue text, source, checkpoints, model function arguments and host tool results are screened before Interactions serialization; workplace memory is rejected.
 - **Execution:** the official GenAI Interactions adapter declares host-side functions only; coding_agent.py validates and executes them in the existing Docker workspace. Provider interaction/continuation IDs are cursors, not task authority.
-- **Quota and recovery:** RPM, input TPM and RPD each require independent project-bound timestamped operator evidence and are revalidated before every initial/continuation HTTP dispatch. Unknown metrics stay unknown; storage.py tracks local reservations and provider-reported input usage, not Google's entitlement or quota. 429/503/network failures checkpoint without retry or fallback.
+- **Quota and recovery:** RPM, input TPM and RPD each require independent project-bound timestamped operator evidence. storage.py binds each reservation to the evidence fingerprint and expiry, then revalidates all evidence locally after BEGIN IMMEDIATE and again before transaction commit; no Google network request occurs under the writer lock. Unknown metrics stay unknown; the ledger tracks local reservations and provider-reported input usage, not Google's entitlement or quota. 429/503/network failures checkpoint without retry or fallback.

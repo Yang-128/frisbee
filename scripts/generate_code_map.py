@@ -57,7 +57,7 @@ def safe_path(value):
 def file_purpose(name):
     """Return a useful description for every file eligible for the inventory."""
     purposes = {
-        "gemini_hydrogen_free.py": "Provides the policy-gated Gemini Hydrogen Standard Free Tier Interactions API adapter, project/billing verification, and data screening for the isolated developer Coding Mode.",
+        "gemini_hydrogen_free.py": "Provides the policy-gated Gemini Hydrogen Interactions adapter, completion-time project/evidence verification, immutable dispatch snapshots, and data screening for isolated developer Coding Mode.",
         "coding_app.py": "Isolated local Developer Coding Mode FastAPI surface; excludes general chat and enables Hydrogen only after server-side Free Tier checks.",
         "github_coding.py": "Implements the authenticated GitHub broker used by Coding Mode to read repository content and issues, publish approved changes, and manage pull requests.",
         "docs/EXTENSION_MANIFEST.md": "Extension package format and manifest contract.",
@@ -536,12 +536,23 @@ def generate_feature_code_map():
         (r"include_router", "Coding-only router registration"),
     ])
     section("Hydrogen Free Tier project and Interactions adapter", "gemini_hydrogen_free.py", [
-        (r"^def verify_project\b", "API-key project identity, Cloud Billing and model verification"),
+        (r"^class HydrogenEvidenceSnapshot", "Immutable project/operator/quota evidence snapshot"),
+        (r"^def _validate_hydrogen_evidence\b", "Pure local attestation and quota timestamp validation"),
+        (r"^def verify_project\b", "Google project verification and completion-time freshness check"),
+        (r"^def validate_dispatch_evidence_snapshot\b", "Post-lock local dispatch-boundary freshness authorization"),
         (r"^def assert_safe_text\b", "Issue/context secret and personal-data screening"),
         (r"^def assert_safe_snapshot\b", "Public source/checkpoint snapshot screening"),
         (r"^def safe_tool_result\b", "Function argument and tool-output screening"),
         (r"^class GeminiHydrogenFreeAdapter", "Official Google GenAI Interactions adapter"),
-        (r"^    def create\(", "Streaming, function calling, usage and continuation"),
+        (r"^    def create\(", "Streaming, function calling, usage and per-hop continuation"),
+    ])
+    section("Hydrogen quota ledger and dispatch boundary", "storage.py", [
+        (r"^HYDROGEN_QUOTA_SCHEMA_VERSION", "Snapshot-bound quota ledger schema"),
+        (r"^def _ensure_hydrogen_free_quota_schema\b", "Atomic schema migration for evidence-bound reservations"),
+        (r"^def reserve_hydrogen_free_request\b", "Reservation fingerprint and earliest-expiry persistence"),
+        (r"^def dispatch_hydrogen_free_request\b", "Post-BEGIN IMMEDIATE evidence gate and durable dispatch marker"),
+        (r"^def settle_hydrogen_free_request\b", "Provider-reported/unknown usage settlement"),
+        (r"^def release_hydrogen_free_request\b", "Undispatched-reservation-only release"),
     ])
     section("Coding route authorization and data boundary", "coding_routes.py", [
         (r"^def hydrogen_free_surface\b", "Dedicated application authorization"),
@@ -565,10 +576,10 @@ def generate_feature_code_map():
         "",
         "- **Surface:** coding_app.py is the isolated local developer application. The standard Frisbee application keeps hydrogen_free_surface=False; the dedicated server alone sets it true. Hydrogen is not included in the general model catalog or /api/free-models.",
         "- **Identity:** providers.py classifies gemini-4-hydrogen as developer-only by canonical model identity, independent of provider-qualified aliases or :free suffixes.",
-        "- **Eligibility:** gemini_hydrogen_free.py resolves the API-key owner, validates Resource Manager v3 name/projectId/state, disabled Cloud Billing, model availability, and four separate time-bounded project-bound operator attestations. AI Studio tier, Prepay, operator eligibility and API Client audience remain operator-attested, not Google API verified.",
+        "- **Eligibility:** gemini_hydrogen_free.py verifies API-key ownership, Resource Manager v3 identity, disabled Cloud Billing and model availability, then checks a fresh clock after all Google requests and binds the four operator attestations plus configured quota observations into an immutable evidence snapshot. AI Studio tier, Prepay, operator eligibility and API Client audience remain operator-attested, not Google API verified.",
         "- **Data boundary:** Hydrogen uses a verified public GitHub source snapshot only. Issue text, source, checkpoints, model function arguments and host tool results are screened before Interactions serialization; workplace memory is rejected.",
         "- **Execution:** the official GenAI Interactions adapter declares host-side functions only; coding_agent.py validates and executes them in the existing Docker workspace. Provider interaction/continuation IDs are cursors, not task authority.",
-        "- **Quota and recovery:** RPM, input TPM and RPD each require independent project-bound timestamped operator evidence and are revalidated before every initial/continuation HTTP dispatch. Unknown metrics stay unknown; storage.py tracks local reservations and provider-reported input usage, not Google's entitlement or quota. 429/503/network failures checkpoint without retry or fallback.",
+        "- **Quota and recovery:** RPM, input TPM and RPD each require independent project-bound timestamped operator evidence. storage.py binds each reservation to the evidence fingerprint and expiry, then revalidates all evidence locally after BEGIN IMMEDIATE and again before transaction commit; no Google network request occurs under the writer lock. Unknown metrics stay unknown; the ledger tracks local reservations and provider-reported input usage, not Google's entitlement or quota. 429/503/network failures checkpoint without retry or fallback.",
         "",
     ])
 

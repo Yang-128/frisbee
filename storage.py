@@ -2173,7 +2173,7 @@ def _decode_project_memory_title_prefix(value):
         return None
 
 
-HYDROGEN_QUOTA_SCHEMA_VERSION = 1
+HYDROGEN_QUOTA_SCHEMA_VERSION = 2
 HYDROGEN_RESERVED_TTL = timedelta(minutes=10)
 
 
@@ -2198,7 +2198,9 @@ def _ensure_hydrogen_free_quota_schema(db):
             created_at TEXT NOT NULL,
             settled_at TEXT,
             dispatch_started_at TEXT,
-            reservation_status TEXT NOT NULL DEFAULT 'reserved'
+            reservation_status TEXT NOT NULL DEFAULT 'reserved',
+            evidence_fingerprint TEXT,
+            evidence_expires_at TEXT
         )
     """)
     columns = {
@@ -2213,6 +2215,8 @@ def _ensure_hydrogen_free_quota_schema(db):
         "estimated_input_tokens": "INTEGER",
         "dispatch_started_at": "TEXT",
         "reservation_status": "TEXT NOT NULL DEFAULT 'unknown'",
+        "evidence_fingerprint": "TEXT",
+        "evidence_expires_at": "TEXT",
     }
     for name, declaration in required.items():
         if name not in columns:
@@ -2263,9 +2267,14 @@ def _ensure_hydrogen_free_quota_schema(db):
         )
         db.execute("""
             INSERT INTO hydrogen_free_quota_schema_version(singleton, version)
-            VALUES (1, 1)
+            VALUES (1, 2)
             ON CONFLICT(singleton) DO UPDATE SET version = excluded.version
         """)
+    elif version < HYDROGEN_QUOTA_SCHEMA_VERSION:
+        db.execute(
+            "UPDATE hydrogen_free_quota_schema_version SET version = ? WHERE singleton = 1",
+            (HYDROGEN_QUOTA_SCHEMA_VERSION,),
+        )
     db.execute(
         "CREATE INDEX IF NOT EXISTS idx_hydrogen_free_quota_project_time "
         "ON hydrogen_free_quota_events(project_id, model_id, created_at)"
@@ -2343,12 +2352,9 @@ def _check_hydrogen_quota_limits(row, *, estimated_input_tokens,
 
 def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
                                   estimated_input_tokens=None, rpm_limit=None,
-                                  input_tpm_limit=None, rpd_limit=None):
-    """Reserve local estimated usage and request quota before provider dispatch.
-
-    The estimate is preflight accounting, not provider-reported usage. The UTC
-    timestamp is captured only after the SQLite writer lock is acquired.
-    """
+                                  input_tpm_limit=None, rpd_limit=None,
+                                  evidence_snapshot=None):
+    """Reserve local usage and bind it to one immutable verified evidence snapshot."""
     if not isinstance(project_id, str) or not project_id.strip():
         raise ValueError("A verified Gemini project ID is required for quota accounting.")
     if model_id != "gemini-4-hydrogen":
@@ -2361,6 +2367,22 @@ def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
         raise ValueError("Hydrogen input estimates must be non-negative integers or unknown.")
     if input_tpm_limit is not None and estimated_input_tokens is None:
         raise ValueError("A local input estimate is required when a Hydrogen TPM limit is configured.")
+
+    evidence_fingerprint = evidence_expires_at = None
+    if evidence_snapshot is not None:
+        if (getattr(evidence_snapshot, "project_id", None) != project_id
+                or not isinstance(getattr(evidence_snapshot, "fingerprint", None), str)
+                or not re.fullmatch(r"[a-f0-9]{64}", evidence_snapshot.fingerprint)
+                or not isinstance(getattr(evidence_snapshot, "expires_at", None), str)):
+            raise ValueError("The Hydrogen reservation evidence snapshot is invalid.")
+        try:
+            parsed_expiry = datetime.fromisoformat(evidence_snapshot.expires_at)
+            if parsed_expiry.tzinfo is None or parsed_expiry.utcoffset() is None:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("The Hydrogen reservation evidence expiry is invalid.") from None
+        evidence_fingerprint = evidence_snapshot.fingerprint
+        evidence_expires_at = parsed_expiry.astimezone(timezone.utc).isoformat()
 
     event_id = uuid.uuid4().hex
     pacific = ZoneInfo("America/Los_Angeles")
@@ -2396,22 +2418,24 @@ def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
             INSERT INTO hydrogen_free_quota_events(
                 event_id, project_id, model_id, input_tokens,
                 estimated_input_tokens, created_at, settled_at,
-                dispatch_started_at, reservation_status
+                dispatch_started_at, reservation_status,
+                evidence_fingerprint, evidence_expires_at
             )
-            VALUES (?, ?, ?, NULL, ?, ?, NULL, NULL, 'reserved')
+            VALUES (?, ?, ?, NULL, ?, ?, NULL, NULL, 'reserved', ?, ?)
         """, (
             event_id, project_id, model_id, estimated_input_tokens,
-            current.isoformat(),
+            current.isoformat(), evidence_fingerprint, evidence_expires_at,
         ))
     return event_id
 
 
 def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,
-                                   input_tpm_limit=None, rpd_limit=None):
-    """Durably mark a reservation dispatched immediately before the SDK call.
+                                   input_tpm_limit=None, rpd_limit=None,
+                                   evidence_snapshot=None):
+    """Validate bound evidence and mark dispatch after acquiring the SQLite writer lock.
 
-    This is also a final limit check under the SQLite writer lock. The event's
-    rolling-window timestamp is moved to the actual dispatch boundary.
+    Evidence validation is local and bounded; this function performs no Google
+    network, credential refresh, filesystem, or provider operation.
     """
     if not isinstance(event_id, str) or not re.fullmatch(r"[a-f0-9]{32}", event_id):
         raise ValueError("Invalid Hydrogen quota reservation identifier.")
@@ -2419,14 +2443,22 @@ def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,
         if value is not None and (type(value) is not int or value <= 0):
             raise ValueError("Hydrogen quota values must be positive integers or unknown.")
 
+    # Import the pure validator before opening the writer transaction. The
+    # function body itself is local-only; even module loading must not extend
+    # the time SQLite holds its writer lock.
+    from gemini_hydrogen_free import validate_dispatch_evidence_snapshot
+
     pacific = ZoneInfo("America/Los_Angeles")
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         _ensure_hydrogen_free_quota_schema(db)
+        # Clock capture deliberately occurs after BEGIN IMMEDIATE has acquired
+        # the writer lock; lock wait time is part of evidence freshness.
         current = _utc_datetime()
         row = db.execute("""
             SELECT project_id, model_id, estimated_input_tokens,
-                   reservation_status, created_at
+                   reservation_status, created_at,
+                   evidence_fingerprint, evidence_expires_at
               FROM hydrogen_free_quota_events
              WHERE event_id = ?
         """, (event_id,)).fetchone()
@@ -2435,6 +2467,26 @@ def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,
         reserved_at = datetime.fromisoformat(row["created_at"])
         if current - reserved_at > HYDROGEN_RESERVED_TTL:
             raise ValueError("Hydrogen quota reservation expired before provider dispatch.")
+
+        # Every adapter-created reservation must be bound to the exact snapshot
+        # whose hash was durably stored before the lock was acquired.
+        if row["evidence_fingerprint"] is not None:
+            if (evidence_snapshot is None
+                    or getattr(evidence_snapshot, "fingerprint", None) != row["evidence_fingerprint"]
+                    or getattr(evidence_snapshot, "expires_at", None) is None
+                    or datetime.fromisoformat(evidence_snapshot.expires_at).astimezone(timezone.utc).isoformat()
+                       != row["evidence_expires_at"]):
+                raise ValueError("Hydrogen dispatch evidence no longer matches its reservation.")
+            # This helper only parses local environment values and timestamps.
+            # It must never make Google/provider requests while the writer lock is held.
+            dispatch_quota = validate_dispatch_evidence_snapshot(
+                evidence_snapshot, row["project_id"], current,
+            )
+            if any(dispatch_quota.get(name) != value for name, value in (
+                    ("rpm", rpm_limit), ("input_tpm", input_tpm_limit), ("rpd", rpd_limit))):
+                raise ValueError("Hydrogen quota evidence differs from the limits reserved for this hop.")
+        elif evidence_snapshot is not None:
+            raise ValueError("Hydrogen dispatch evidence was not bound to this reservation.")
 
         minute_start = (current - timedelta(minutes=1)).isoformat()
         today = current.astimezone(pacific).date()
@@ -2450,6 +2502,10 @@ def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,
             rpm_limit=rpm_limit, input_tpm_limit=input_tpm_limit,
             rpd_limit=rpd_limit,
         )
+        # Re-check at the point of state transition, still after the writer
+        # lock, so no intervening local mutation can authorize a stale marker.
+        if row["evidence_fingerprint"] is not None:
+            validate_dispatch_evidence_snapshot(evidence_snapshot, row["project_id"], current)
         result = db.execute("""
             UPDATE hydrogen_free_quota_events
                SET reservation_status = 'dispatched',
@@ -2458,6 +2514,14 @@ def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,
         """, (current.isoformat(), current.isoformat(), event_id))
         if result.rowcount != 1:
             raise ValueError("Hydrogen quota reservation changed before dispatch.")
+        # The marker is still provisional until this transaction commits. A
+        # final local clock/environment check makes expiry or mutation during
+        # the UPDATE itself roll the marker back before it can become durable.
+        if row["evidence_fingerprint"] is not None:
+            validate_dispatch_evidence_snapshot(
+                evidence_snapshot, row["project_id"], _utc_datetime(),
+            )
+
 
 
 def settle_hydrogen_free_request(event_id, input_tokens):

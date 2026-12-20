@@ -33,7 +33,6 @@ def _dispatch_hydrogen_and_exit(database, event_id):
 
 PROJECT_ID = "frisbee-hydrogen-free"
 PROJECT_NUMBER = "123456789"
-VERIFIED = ProjectVerification(PROJECT_ID, PROJECT_NUMBER, True, False, True)
 TOOLS = [{
     "type": "function",
     "function": {
@@ -119,6 +118,30 @@ def project_get(*, billing=None, project=_UNSET, key_parent=None, models=None):
     return get
 
 
+def verified_fixture(now=None):
+    """Return a real verifier result with an immutable synthetic evidence snapshot."""
+    values = environment(now)
+    with patch.dict(os.environ, values, clear=True):
+        return verify_project(
+            "fixture-key", access_token="read-only-fixture-token",
+            http_get=project_get(), now=now,
+        )
+
+
+VERIFIED = verified_fixture()
+
+
+def _quota_evidence(now, metric, *, expiry=None, value=17):
+    return json.dumps({
+        "schema_version": 1, "project_id": PROJECT_ID, "metric": metric,
+        "value": value, "source": "ai_studio_dashboard",
+        "observed_at": (now - timedelta(minutes=5)).isoformat(),
+        "expires_at": (expiry or now + timedelta(minutes=55)).isoformat(),
+        "evidence_ref": "Synthetic dashboard evidence",
+        "operator_id": "fixture-operator", "operator_confirmation": True,
+    })
+
+
 def completed_interaction(identifier, *, status="completed", steps=None,
                           input_tokens=12, output_tokens=5, output_text="",
                           continuation_token=None):
@@ -154,9 +177,11 @@ def text_delta(value):
 
 def adapter_for(client, *, previous_interaction_id=None, continuation_token=None,
                 public_source_verifier=None):
+    verification = verified_fixture()
     return GeminiHydrogenFreeAdapter(
         "fixture-key", client=client,
-        verifier=lambda _key: VERIFIED,
+        verifier=lambda _key: verification,
+        initial_verification=verification,
         previous_interaction_id=previous_interaction_id,
         continuation_token=continuation_token,
         pace=lambda _seconds: None,
@@ -636,6 +661,420 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             {"rpm": "unknown", "input_tpm": "unknown", "rpd": "unknown"},
         )
 
+    def test_attestation_and_quota_expiry_during_google_verification_are_rejected(self):
+        start = datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc)
+        cases = (
+            ("attestation", "FRISBEE_HYDROGEN_OPERATOR_ATTESTATION"),
+            ("quota", "GEMINI_HYDROGEN_RPM_EVIDENCE"),
+        )
+        for label, env_name in cases:
+            values = environment(start)
+            if label == "attestation":
+                evidence = json.loads(values[env_name])
+                evidence["expires_at"] = (start + timedelta(seconds=1)).isoformat()
+                values[env_name] = json.dumps(evidence)
+            else:
+                values[env_name] = _quota_evidence(
+                    start, "rpm", expiry=start + timedelta(seconds=1),
+                )
+            clock_values = iter((start, start + timedelta(seconds=2)))
+            with self.subTest(evidence=label), patch.dict(os.environ, values, clear=True):
+                with self.assertRaises(HydrogenFreeTierError):
+                    verify_project(
+                        "fixture-key", access_token="token", http_get=project_get(),
+                        clock=lambda: next(clock_values),
+                    )
+
+    def test_evidence_mutation_during_google_verification_is_rejected(self):
+        start = datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc)
+        values = environment(start)
+        raw_get = project_get()
+        calls = []
+
+        def mutate_during_lookup(url, **kwargs):
+            calls.append(url)
+            response = raw_get(url, **kwargs)
+            if url == API_KEYS_LOOKUP:
+                evidence = json.loads(os.environ["FRISBEE_HYDROGEN_OPERATOR_ATTESTATION"])
+                evidence["evidence_ref"] = "Changed while Google verification was in flight"
+                os.environ["FRISBEE_HYDROGEN_OPERATOR_ATTESTATION"] = json.dumps(evidence)
+            return response
+
+        with patch.dict(os.environ, values, clear=True):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "changed during verification"):
+                verify_project(
+                    "fixture-key", access_token="token",
+                    http_get=mutate_during_lookup, now=start,
+                )
+        self.assertEqual(calls, [API_KEYS_LOOKUP])
+
+    def test_exact_expiry_boundary_and_excessive_quota_lifetime_are_rejected(self):
+        now = datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc)
+        exact = environment(now)
+        operator = json.loads(exact["FRISBEE_HYDROGEN_OPERATOR_ATTESTATION"])
+        operator["expires_at"] = now.isoformat()
+        exact["FRISBEE_HYDROGEN_OPERATOR_ATTESTATION"] = json.dumps(operator)
+        with patch.dict(os.environ, exact, clear=True):
+            with self.assertRaises(HydrogenFreeTierError):
+                verify_project("fixture-key", access_token="token", http_get=project_get(), now=now)
+
+        excessive = environment(now)
+        quota = json.loads(_quota_evidence(now, "rpm"))
+        quota["observed_at"] = (now - timedelta(minutes=40)).isoformat()
+        quota["expires_at"] = (now + timedelta(minutes=21)).isoformat()
+        excessive["GEMINI_HYDROGEN_RPM_EVIDENCE"] = json.dumps(quota)
+        with patch.dict(os.environ, excessive, clear=True):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "one hour"):
+                verify_project("fixture-key", access_token="token", http_get=project_get(), now=now)
+
+    def test_google_verification_completes_before_sqlite_reservation_and_valid_dispatch(self):
+        now = datetime.now(timezone.utc)
+        values = environment(now)
+        events = []
+        raw_get = project_get()
+
+        def verification_get(url, **kwargs):
+            # A second connection can take the writer lock during every mocked
+            # Google request. This would fail if verification ran in the ledger transaction.
+            probe = sqlite3.connect(self.database, timeout=0)
+            try:
+                probe.execute("BEGIN IMMEDIATE")
+                probe.rollback()
+            finally:
+                probe.close()
+            events.append("google")
+            return raw_get(url, **kwargs)
+
+        with patch.dict(os.environ, values, clear=True):
+            initial = verify_project(
+                "fixture-key", access_token="token", http_get=verification_get, now=now,
+            )
+            sdk = SimpleNamespace(interactions=SimpleNamespace(
+                create=Mock(side_effect=lambda **_kwargs: (
+                    events.append("provider"),
+                    [stream_event(completed_interaction("verified-dispatch", output_text="ok"))],
+                )[1])
+            ))
+            raw_reserve = storage.reserve_hydrogen_free_request
+
+            def reserve(*args, **kwargs):
+                events.append("reserve")
+                return raw_reserve(*args, **kwargs)
+
+            def dispatch(*args, **kwargs):
+                events.append("dispatch")
+                return self.dispatch_real(*args, **kwargs)
+
+            adapter = GeminiHydrogenFreeAdapter(
+                "fixture-key", client=sdk,
+                verifier=lambda _key: verify_project(
+                    "fixture-key", access_token="token",
+                    http_get=verification_get, now=now,
+                ),
+                initial_verification=initial, pace=lambda _seconds: None,
+                public_source_verifier=lambda: True,
+            )
+            with (
+                patch("storage.connect", self.connect),
+                patch("storage.reserve_hydrogen_free_request", side_effect=reserve),
+                patch("storage.dispatch_hydrogen_free_request", side_effect=dispatch),
+            ):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Valid evidence must dispatch."},
+                ], TOOLS)
+
+        self.assertEqual(events, ["google"] * 4 + ["google"] * 4 + ["reserve", "dispatch", "provider"])
+        self.assertEqual(sdk.interactions.create.call_count, 1)
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT reservation_status, evidence_fingerprint, evidence_expires_at "
+                "FROM hydrogen_free_quota_events"
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["reservation_status"], "settled")
+        self.assertEqual(len(rows[0]["evidence_fingerprint"]), 64)
+        self.assertIsNotNone(rows[0]["evidence_expires_at"])
+
+    def test_evidence_mutated_while_waiting_for_sqlite_writer_lock_releases_reservation(self):
+        now = datetime.now(timezone.utc)
+        values = environment(now)
+        values["GEMINI_HYDROGEN_RPM_EVIDENCE"] = _quota_evidence(
+            now, "rpm", value=20,
+        )
+        with patch.dict(os.environ, values, clear=True):
+            verification = verify_project(
+                "fixture-key", access_token="token", http_get=project_get(), now=now,
+            )
+        snapshot_env = dict(verification.evidence_snapshot.environment)
+        reserved = threading.Event()
+        lock_acquired = threading.Event()
+        release_lock = threading.Event()
+        dispatch_entered = threading.Event()
+        event_ids = []
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[
+            stream_event(completed_interaction("must-not-dispatch"))
+        ])))
+        adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", client=sdk, verifier=lambda _key: verification,
+            initial_verification=verification, pace=lambda _seconds: None,
+            public_source_verifier=lambda: True,
+        )
+        raw_reserve = storage.reserve_hydrogen_free_request
+
+        def reserve(*args, **kwargs):
+            event_id = raw_reserve(*args, **kwargs)
+            event_ids.append(event_id)
+            reserved.set()
+            if not lock_acquired.wait(5):
+                raise AssertionError("Writer lock holder did not acquire the SQLite lock.")
+            return event_id
+
+        def hold_writer():
+            if not reserved.wait(5):
+                return
+            with self.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                lock_acquired.set()
+                if not release_lock.wait(5):
+                    raise AssertionError("Test did not release the SQLite writer lock.")
+
+        def dispatch(*args, **kwargs):
+            dispatch_entered.set()
+            return self.dispatch_real(*args, **kwargs)
+
+        holder = threading.Thread(target=hold_writer)
+        holder.start()
+        try:
+            with (
+                patch.dict(os.environ, snapshot_env, clear=True),
+                patch("storage.connect", self.connect),
+                patch("storage.reserve_hydrogen_free_request", side_effect=reserve),
+                patch("storage.dispatch_hydrogen_free_request", side_effect=dispatch),
+                ThreadPoolExecutor(max_workers=1) as executor,
+            ):
+                future = executor.submit(adapter.create, MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Evidence will change during lock wait."},
+                ], TOOLS)
+                self.assertTrue(dispatch_entered.wait(5))
+                changed = json.loads(os.environ["GEMINI_HYDROGEN_RPM_EVIDENCE"])
+                changed["value"] = 21
+                os.environ["GEMINI_HYDROGEN_RPM_EVIDENCE"] = json.dumps(changed)
+                release_lock.set()
+                with self.assertRaisesRegex(HydrogenFreeTierError, "changed before dispatch"):
+                    future.result(timeout=5)
+        finally:
+            release_lock.set()
+            holder.join(timeout=5)
+
+        self.assertFalse(holder.is_alive())
+        self.assertEqual(len(event_ids), 1)
+        sdk.interactions.create.assert_not_called()
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT reservation_status FROM hydrogen_free_quota_events"
+            ).fetchall()
+        self.assertEqual(rows, [])
+
+    def test_evidence_mutation_during_dispatch_update_rolls_back_marker_before_commit(self):
+        verification = verified_fixture()
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[
+            stream_event(completed_interaction("must-not-dispatch"))
+        ])))
+        adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", client=sdk, verifier=lambda _key: verification,
+            initial_verification=verification, pace=lambda _seconds: None,
+            public_source_verifier=lambda: True,
+        )
+        mutated = threading.Event()
+        real_connect = self.connect
+
+        class MutatingConnection:
+            def __init__(self):
+                self.db = real_connect()
+
+            def __enter__(self):
+                self.db.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.db.__exit__(*args)
+
+            def __getattr__(self, name):
+                return getattr(self.db, name)
+
+            def execute(self, sql, params=()):
+                result = self.db.execute(sql, params)
+                normalized = " ".join(sql.lower().split())
+                if ("update hydrogen_free_quota_events" in normalized
+                        and "set reservation_status = 'dispatched'" in normalized):
+                    evidence = json.loads(os.environ["FRISBEE_HYDROGEN_OPERATOR_ATTESTATION"])
+                    evidence["evidence_ref"] = "Changed during dispatch SQL update"
+                    os.environ["FRISBEE_HYDROGEN_OPERATOR_ATTESTATION"] = json.dumps(evidence)
+                    mutated.set()
+                return result
+
+        with (
+            patch.dict(os.environ, dict(verification.evidence_snapshot.environment), clear=True),
+            patch("storage.connect", MutatingConnection),
+            patch("storage.dispatch_hydrogen_free_request", self.dispatch_real),
+        ):
+            with self.assertRaisesRegex(HydrogenFreeTierError, "changed before dispatch"):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Mutate evidence before the dispatch transaction commits."},
+                ], TOOLS)
+
+        self.assertTrue(mutated.is_set())
+        sdk.interactions.create.assert_not_called()
+        with real_connect() as db:
+            rows = db.execute(
+                "SELECT reservation_status FROM hydrogen_free_quota_events"
+            ).fetchall()
+        self.assertEqual(rows, [])
+
+    def test_evidence_expiring_after_writer_lock_wait_blocks_second_continuation_hop(self):
+        start = datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc)
+        expiry = start + timedelta(seconds=3)
+        values = environment(start)
+        # The four operator attestations remain valid; the independently
+        # configured RPM observation alone expires at the dispatch boundary.
+        # A configured RPM value allows the second request inside the same
+        # rolling minute while remaining independently time-bounded.
+        values["GEMINI_HYDROGEN_RPM_EVIDENCE"] = _quota_evidence(
+            start, "rpm", expiry=expiry, value=20,
+        )
+        with patch.dict(os.environ, values, clear=True):
+            first_verification = verify_project(
+                "fixture-key", access_token="token", http_get=project_get(), now=start,
+            )
+            second_verification = verify_project(
+                "fixture-key", access_token="token", http_get=project_get(),
+                now=start + timedelta(seconds=1),
+            )
+
+        verifier = Mock(side_effect=[first_verification, second_verification])
+        first_interaction = completed_interaction(
+            "first-hop", status="requires_continuation", input_tokens=8,
+            output_tokens=2, continuation_token="first-hop-cursor",
+        )
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[
+            stream_event(first_interaction)
+        ])))
+        adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", client=sdk, verifier=verifier,
+            initial_verification=first_verification, pace=lambda _seconds: None,
+            public_source_verifier=lambda: True,
+        )
+        second_reserved = threading.Event()
+        lock_acquired = threading.Event()
+        release_lock = threading.Event()
+        second_dispatch_entered = threading.Event()
+        reservation_ids = []
+        reserve_calls = 0
+        dispatch_calls = 0
+        raw_reserve = storage.reserve_hydrogen_free_request
+
+        def reserve(*args, **kwargs):
+            nonlocal reserve_calls
+            event_id = raw_reserve(*args, **kwargs)
+            reserve_calls += 1
+            reservation_ids.append(event_id)
+            if reserve_calls == 2:
+                second_reserved.set()
+                if not lock_acquired.wait(5):
+                    raise AssertionError("Second-hop lock was not acquired.")
+            return event_id
+
+        def hold_writer():
+            if not second_reserved.wait(5):
+                return
+            with self.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                lock_acquired.set()
+                if not release_lock.wait(5):
+                    raise AssertionError("Test did not release the second-hop writer lock.")
+
+        def dispatch(*args, **kwargs):
+            nonlocal dispatch_calls
+            dispatch_calls += 1
+            if dispatch_calls == 2:
+                second_dispatch_entered.set()
+            return self.dispatch_real(*args, **kwargs)
+
+        clock_values = iter((
+            start, start + timedelta(milliseconds=100),
+            start + timedelta(milliseconds=200), start + timedelta(seconds=1), expiry,
+        ))
+        holder = threading.Thread(target=hold_writer)
+        holder.start()
+        try:
+            with (
+                patch.dict(os.environ, values, clear=True),
+                patch("storage.connect", self.connect),
+                patch("storage._utc_datetime", side_effect=lambda: next(clock_values)),
+                patch("storage.reserve_hydrogen_free_request", side_effect=reserve),
+                patch("storage.dispatch_hydrogen_free_request", side_effect=dispatch),
+                ThreadPoolExecutor(max_workers=1) as executor,
+            ):
+                future = executor.submit(adapter.create, MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "The second hop must independently revalidate."},
+                ], TOOLS)
+                self.assertTrue(second_dispatch_entered.wait(5))
+                release_lock.set()
+                with self.assertRaisesRegex(HydrogenFreeTierError, "expired"):
+                    future.result(timeout=5)
+        finally:
+            release_lock.set()
+            holder.join(timeout=5)
+
+        self.assertFalse(holder.is_alive())
+        self.assertEqual(sdk.interactions.create.call_count, 1)
+        self.assertEqual(reserve_calls, 2)
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT event_id, reservation_status FROM hydrogen_free_quota_events"
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["event_id"], reservation_ids[0])
+        self.assertEqual(rows[0]["reservation_status"], "settled")
+
+    def test_provider_error_after_durable_dispatch_keeps_unknown_reservation(self):
+        verification = verified_fixture()
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[
+            SimpleNamespace(
+                event_type="error",
+                error=SimpleNamespace(code=429, message="fixture quota response"),
+            )
+        ])))
+        adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", client=sdk, verifier=lambda _key: verification,
+            initial_verification=verification, pace=lambda _seconds: None,
+            public_source_verifier=lambda: True,
+        )
+        with (
+            patch.dict(os.environ, dict(verification.evidence_snapshot.environment), clear=True),
+            patch("storage.connect", self.connect),
+            patch("storage.dispatch_hydrogen_free_request", self.dispatch_real),
+        ):
+            with self.assertRaises(HydrogenFreeTierError):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Provider error occurs after dispatch."},
+                ], TOOLS)
+        self.assertEqual(sdk.interactions.create.call_count, 1)
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT reservation_status, input_tokens, dispatch_started_at "
+                "FROM hydrogen_free_quota_events"
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["reservation_status"], "unknown")
+        self.assertIsNone(rows[0]["input_tokens"])
+        self.assertIsNotNone(rows[0]["dispatch_started_at"])
+
     def test_empty_or_invalid_key_fails_before_any_cloud_lookup(self):
         with patch.dict(os.environ, environment(), clear=False):
             with self.assertRaisesRegex(HydrogenFreeTierError, "API key"):
@@ -1051,7 +1490,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 {"type": "code_execution", "name": "run_code"}
             ])
 
-    def test_preflight_project_verification_is_reused_but_rechecked_before_dispatch(self):
+    def test_create_verification_snapshot_is_rechecked_after_writer_lock_acquisition(self):
         interaction = completed_interaction("interaction-preflight", output_text="Ready.")
         sdk = SimpleNamespace(interactions=SimpleNamespace(
             create=Mock(return_value=[stream_event(interaction)])
@@ -1071,7 +1510,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 {"role": "system", "content": "System"},
                 {"role": "user", "content": "Run the public fixture task."},
             ], TOOLS)
-        self.assertEqual(verifier.call_count, 2)
+        self.assertEqual(verifier.call_count, 1)
         sdk.interactions.create.assert_called_once()
 
     def test_input_estimate_is_reserved_before_dispatch_and_failure_blocks_provider(self):
@@ -1227,7 +1666,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             [call.args for call in settle.call_args_list],
             [("quota-event-hop-1", 15), ("quota-event-hop-2", 25)],
         )
-        self.assertEqual(verifier.call_count, 4)
+        self.assertEqual(verifier.call_count, 2)
 
     def test_decode_continuation_paces_each_hop_for_unknown_and_configured_rpm(self):
         for rpm, expected_interval in (("", 60.0), ("20", 3.0)):
@@ -1248,8 +1687,9 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 quota = {"rpm": int(rpm) if rpm else None, "input_tpm": None, "rpd": None}
                 verification = ProjectVerification(
                     PROJECT_ID, PROJECT_NUMBER, True, False, True, quota,
+                    VERIFIED.evidence_snapshot,
                 )
-                verifier = Mock(side_effect=[verification, verification, verification, verification])
+                verifier = Mock(side_effect=[verification, verification])
                 pace = Mock()
                 adapter = GeminiHydrogenFreeAdapter(
                     "fixture-key", client=sdk, verifier=verifier,
@@ -1430,16 +1870,22 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             clock_calls.append(True)
             return verification_finished + timedelta(seconds=len(clock_calls) - 1)
 
+        values = environment(start)
+        with patch.dict(os.environ, values, clear=True):
+            verification = verify_project(
+                "fixture-key", access_token="token", http_get=project_get(), now=start,
+            )
         interaction = completed_interaction("interaction-delayed-check", output_text="Verified.")
         sdk = SimpleNamespace(interactions=SimpleNamespace(
             create=Mock(return_value=[stream_event(interaction)])
         ))
         adapter = GeminiHydrogenFreeAdapter(
-            "fixture-key", client=sdk, verifier=lambda _key: VERIFIED,
-            initial_verification=VERIFIED, pace=lambda _seconds: None,
+            "fixture-key", client=sdk, verifier=lambda _key: verification,
+            initial_verification=verification, pace=lambda _seconds: None,
             public_source_verifier=lambda: source_events.append("authenticated-public-source") or True,
         )
         with (
+            patch.dict(os.environ, values, clear=True),
             patch("storage.connect", self.connect),
             patch("storage._utc_datetime", side_effect=current_time),
             patch("storage.dispatch_hydrogen_free_request", self.dispatch_real),
@@ -1449,7 +1895,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 {"role": "user", "content": "Wait for source verification before reserving."},
             ], TOOLS)
         self.assertEqual(source_events, ["authenticated-public-source"])
-        self.assertEqual(len(clock_calls), 2)
+        self.assertEqual(len(clock_calls), 3)
         with self.connect() as db:
             row = db.execute(
                 "SELECT created_at, reservation_status FROM hydrogen_free_quota_events"
@@ -1494,6 +1940,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
 
     def test_concurrent_adapters_share_atomic_project_rolling_window(self):
         barrier = threading.Barrier(2)
+        verified = verified_fixture()
         sdks = []
         adapters = []
         for index in range(2):
@@ -1505,8 +1952,8 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             ))
             sdks.append(sdk)
             adapters.append(GeminiHydrogenFreeAdapter(
-                "fixture-key", client=sdk, verifier=lambda _key: VERIFIED,
-                initial_verification=VERIFIED, pace=lambda _seconds: None,
+                "fixture-key", client=sdk, verifier=lambda _key: verified,
+                initial_verification=verified, pace=lambda _seconds: None,
                 public_source_verifier=lambda: (barrier.wait(timeout=5), True)[1],
             ))
 
@@ -1521,6 +1968,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 return error.status_code
 
         with (
+            patch.dict(os.environ, dict(verified.evidence_snapshot.environment), clear=True),
             patch("storage.connect", self.connect),
             patch("storage.dispatch_hydrogen_free_request", self.dispatch_real),
             ThreadPoolExecutor(max_workers=2) as executor,
@@ -1791,44 +2239,11 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 reserve.assert_not_called()
                 sdk.interactions.create.assert_not_called()
 
-        # Expiry or a changed metric between continuation hops cannot dispatch hop two.
-        current_quota = {"rpm": None, "input_tpm": None, "rpd": None}
-        changed_quota = {"rpm": 20, "input_tpm": None, "rpd": None}
-        current = ProjectVerification(PROJECT_ID, PROJECT_NUMBER, True, False, True, current_quota)
-        changed = ProjectVerification(PROJECT_ID, PROJECT_NUMBER, True, False, True, changed_quota)
-        first = completed_interaction(
-            "fresh-hop-1", status="requires_continuation",
-            input_tokens=10, output_tokens=3, continuation_token="fresh-cursor",
-        )
-        second = completed_interaction("fresh-hop-2", output_text="must not dispatch")
-        continued_sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
-            [stream_event(first)], [stream_event(second)],
-        ])))
-        verifier = Mock(side_effect=[current, current, current, changed])
-        adapter = GeminiHydrogenFreeAdapter(
-            "fixture-key", client=continued_sdk, verifier=verifier,
-            initial_verification=current, pace=lambda _seconds: None,
-            public_source_verifier=lambda: True,
-        )
-        with (
-            patch("storage.reserve_hydrogen_free_request",
-                  side_effect=["fresh-reservation", "stale-reservation"]) as reserve,
-            patch("storage.release_hydrogen_free_request") as release,
-            patch("storage.settle_hydrogen_free_request") as settle,
-        ):
-            with self.assertRaisesRegex(HydrogenFreeTierError, "changed or expired"):
-                adapter.create(MODEL_ID, [
-                    {"role": "system", "content": "System"},
-                    {"role": "user", "content": "Continue with fresh quota evidence."},
-                ], TOOLS)
-        self.assertEqual(continued_sdk.interactions.create.call_count, 1)
-        self.assertEqual(reserve.call_count, 2)
-        release.assert_called_once_with("stale-reservation")
-        settle.assert_called_once_with("fresh-reservation", 10)
-
-        # An independently expiring attestation also blocks a new HTTP hop.
+        # An independently expiring attestation blocks the next HTTP hop before
+        # another reservation is created; the first hop remains settled.
+        current = verified_fixture()
         expired_verifier = Mock(side_effect=[
-            current, current, current, HydrogenFreeTierError("operator attestation expired"),
+            current, HydrogenFreeTierError("operator attestation expired"),
         ])
         expired_sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
             [stream_event(completed_interaction(
@@ -1856,8 +2271,9 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                     {"role": "user", "content": "Attestation expired after chain creation."},
                 ], TOOLS)
         self.assertEqual(expired_sdk.interactions.create.call_count, 1)
-        self.assertEqual(attestation_reserve.call_count, 2)
-        attestation_release.assert_called_once_with("attestation-hop-2")
+        self.assertEqual(attestation_reserve.call_count, 1)
+        attestation_release.assert_not_called()
+        attestation_reserve.assert_called_once()
         attestation_settle.assert_called_once_with("attestation-hop-1", 8)
 
     def test_model_requested_function_arguments_are_screened_before_host_authorization(self):
