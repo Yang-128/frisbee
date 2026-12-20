@@ -1841,7 +1841,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 {"role": "user", "content": "Verified workspace checkpoint context."},
             ], TOOLS)
         kwargs = sdk.interactions.create.call_args.kwargs
-        self.assertEqual(kwargs["previous_interaction_id"], "interaction-mid-hop")
+        self.assertEqual(kwargs["previous_interaction_id"], "interaction-partial")
         self.assertEqual(kwargs["continuation_token"], "newer-cursor-token")
         self.assertNotIn("input", kwargs)
         self.assertEqual(result.choices[0].message.content, "Recovered.")
@@ -1864,7 +1864,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             with (
                 patch("storage.reserve_hydrogen_free_request", return_value="quota-event") as reserve,
                 patch("storage.settle_hydrogen_free_request") as settle,
-                self.assertRaisesRegex(HydrogenFreeTierError, "retention safety limit"),
+                self.assertRaisesRegex(HydrogenFreeTierError, "fresh creation time or beyond the retention safety limit"),
             ):
                 adapter.create(MODEL_ID, [
                     {"role": "system", "content": "System"},

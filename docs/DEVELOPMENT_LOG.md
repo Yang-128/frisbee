@@ -1037,3 +1037,4 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Captures a conservative request-start lower bound when streaming exposes only interaction.created; subsequent status updates preserve the same Interaction's original timestamp rather than refreshing it.
 - Added deterministic regressions for cutoff boundaries, invalid resume timestamps, timestamp preservation after mid-stream status updates and refusal to dispatch a second continuation hop after expiry.
 - Validation is pending exact-head CI. No live Hydrogen request, account read, billing change or inference was performed.
+- Initial exact-head test run exposed two fixture/assertion mismatches in the new retention regressions; the expired-cursor behavior itself rejected before a second dispatch. Corrected the diagnostic assertion and made the resumed request assertion match the same Interaction ID used by its stream events.

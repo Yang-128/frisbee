@@ -1203,7 +1203,7 @@ class GeminiHydrogenFreeAdapter:
                     self.continuation_token = token
                     if not interaction_cursor_is_fresh(created_at):
                         raise HydrogenFreeTierError(
-                            "Google returned a continuation cursor without a trustworthy, fresh creation time."
+                            "Google returned a continuation cursor without a trustworthy, fresh creation time or beyond the retention safety limit."
                         )
                     self.interaction_created_at = created_at
                     self._continuation_pending = True
