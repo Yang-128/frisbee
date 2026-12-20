@@ -140,6 +140,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
 
     def test_run_chain_requires_snapshot_bound_public_source_authorization(self):
         with (
+            patch("gemini_hydrogen_free._utc_now", return_value=now),
             patch("github_coding.github_connected", return_value=True),
             patch("github_coding.repository_is_public", return_value=True),
         ):
@@ -177,8 +178,12 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
                     use_github_source=True, source_authorization=authorization,
                 )
 
-    def test_incomplete_provider_cursor_recovers_from_private_workspace_checkpoint(self):
+    def test_expired_provider_cursor_recovers_from_private_workspace_checkpoint(self):
+        from datetime import datetime, timedelta, timezone
         from github_coding import make_public_source_authorization
+
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        expired_created_at = (now - timedelta(hours=20, seconds=1)).isoformat()
 
         revision = "a" * 40
         source_files = {
@@ -199,7 +204,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
                 "operation": "replace", "path": "chat.py", "result": "changed",
             }],
             "provider_interaction_id": "interaction-before-interruption",
-            "provider_interaction_created_at": "not-a-timestamp",
+            "provider_interaction_created_at": expired_created_at,
             "provider_continuation_token": "unusable-cursor",
             "provider_continuation_pending": True,
         }]
@@ -253,6 +258,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertNotIn("provider_interaction_id", observed["handoff"][0])
         self.assertIsNone(observed["adapter_kwargs"]["previous_interaction_id"])
         self.assertIsNone(observed["adapter_kwargs"]["continuation_token"])
+        self.assertIsNone(observed["adapter_kwargs"]["previous_interaction_created_at"])
         self.assertEqual(
             checkpoint["files"]["chat.py"],
             "def respond(): return 'already-applied host edit'\n",
