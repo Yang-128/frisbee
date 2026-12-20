@@ -1038,3 +1038,13 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Added deterministic regressions for cutoff boundaries, invalid resume timestamps, timestamp preservation after mid-stream status updates and refusal to dispatch a second continuation hop after expiry.
 - Validation is pending exact-head CI. No live Hydrogen request, account read, billing change or inference was performed.
 - Initial exact-head test run exposed two fixture/assertion mismatches in the new retention regressions; the expired-cursor behavior itself rejected before a second dispatch. Corrected the diagnostic assertion and made the resumed request assertion match the same Interaction ID used by its stream events.
+
+## 2026-12-20 — Stored-Interaction retention remediation validation
+
+- Final implementation candidate: `a55c4ae42362b910fde6c7d381f2b32dff9ac1a5`; generated-index/source-reference reconciliation: `130f292b67cd221d0328d5955f986d7aaa9813b6`.
+- Exact-head push workflow [#2131](https://github.com/Yang-128/frisbee/actions/runs/50684095226) completed successfully.
+- Exact-head pull-request workflow [#2132](https://github.com/Yang-128/frisbee/actions/runs/50684099864) completed successfully.
+- Both workflow matrices passed Python 3.11 and 3.12; each canonical `scripts/check.py` run passed **677 tests**. The dedicated Hydrogen quota/continuation group passed **74 tests** in each interpreter.
+- Both production worker-image jobs built the image, passed the Docker isolation smoke test, imported `commonmark`, and passed the in-image complete check suite (**677 tests**).
+- Whitespace, frontend syntax, and generated repository-index regeneration/diff guards passed on the exact implementation/index candidate.
+- All provider behavior remains synthetic/offline test evidence. No Google API key, AI Studio account, Cloud Billing account, quota dashboard or live Hydrogen inference was accessed. Issue #167 remains blocked on its independent policy/account evidence gates and live-acceptance authorization.
