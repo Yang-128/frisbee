@@ -1052,3 +1052,12 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - The first run_chain integration regression exposed that stale pending cursor fields, while not reused for inference, remained in the model handoff history. The chain now removes expired/incomplete pending cursor metadata from both the handoff and subsequent checkpoint history. The fixed-clock mock was also moved into the intended test only.
 - The interrupted-stream regression now matches Google's documented `interaction.created` SSE payload exactly (ID/status only, no `created` field) and proves the adapter persists the pre-dispatch request-start timestamp as the conservative age lower bound.
 - A follow-up stream-test run found the frozen test clock was earlier than the fixture's dynamically generated completed-Interaction timestamps. Both completed fixtures are now pinned to the same fixed instant; this keeps the regression focused on the documented created-event payload rather than intentionally rejecting a future timestamp.
+
+## 2026-12-20 — Final stored-Interaction retention candidate validation
+
+- Final implementation and generated-index candidate: `d418f04e965d68c95025a52e4bd30adf24020385`.
+- Exact-head push workflow [#2143](https://github.com/Yang-128/frisbee/actions/runs/50685060436) and pull-request workflow [#2144](https://github.com/Yang-128/frisbee/actions/runs/50685064750) both completed successfully.
+- Both Python 3.11 and Python 3.12 jobs passed the focused Hydrogen quota/continuation suite (**74 tests**), Hydrogen model selection/authorization suite (**21 tests**), and complete repository suite (**677 tests**). The surrounding workplace-memory, retry/storage, GitHub broker, Coding Mode authorization, frontend lifecycle and SQLite focused suites also passed.
+- Both production Coding Mode image jobs built the image, passed the Docker isolation smoke test, imported `commonmark`, and passed the in-image full check suite (**677 tests**).
+- PR diff whitespace, frontend syntax and all generated repository index regeneration/diff guards passed on the exact candidate.
+- This closes the stored-Interaction retention acceptance item at the implementation/offline-regression level. It does not verify the actual Google project, AI Studio tier/Prepay state, quota dashboard, intended API Client audience, Cloud Billing or live inference. Issue #167 remains blocked on those separately authorized policy/account/live-test gates. No live Google request or paid inference was performed.
