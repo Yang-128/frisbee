@@ -272,15 +272,11 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             if (previous.get("provider") == provider and previous.get("model") == model
                     and isinstance(previous.get("provider_interaction_id"), str)):
                 created_at = previous.get("provider_interaction_created_at")
-                try:
-                    cursor_created = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
-                    cursor_age = (datetime.now(timezone.utc) - cursor_created.astimezone(timezone.utc)).total_seconds()
-                except (TypeError, ValueError):
-                    cursor_age = float("inf")
-                # Google stores stateful Interactions for a finite period. Start a
-                # fresh interaction from the verified local checkpoint when stale.
+                from gemini_hydrogen_free import interaction_cursor_is_fresh
+                # AI Studio Free Tier stored Interactions live for one day.
+                # The adapter uses a 20-hour safety window before reusing a cursor.
                 token = previous.get("provider_continuation_token")
-                if (0 <= cursor_age < 20 * 60 * 60
+                if (interaction_cursor_is_fresh(created_at)
                         and previous.get("provider_continuation_pending") is True
                         and isinstance(token, str) and token):
                     # Only an explicit SDK continuation token can resume an
@@ -297,6 +293,7 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
                     provider_key("gemini"),
                     previous_interaction_id=interaction_id,
                     continuation_token=continuation_token,
+                    previous_interaction_created_at=created_at if interaction_id else None,
                     initial_verification=verified,
                     public_source_verifier=lambda: verify_public_source_authorization(
                         source_authorization, revision, source_snapshot_for_authorization,

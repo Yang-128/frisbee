@@ -18,7 +18,7 @@ from gemini_hydrogen_free import (
     API_KEYS_LOOKUP, CLOUD_BILLING, GEMINI_MODELS, MODEL_ID, RESOURCE_MANAGER,
     GeminiHydrogenFreeAdapter, HydrogenFreeTierError, ProjectVerification,
     assert_safe_history, assert_safe_snapshot, assert_safe_text,
-    safe_tool_result, verify_project,
+    safe_tool_result, verify_project, interaction_cursor_is_fresh,
 )
 import storage
 
@@ -144,9 +144,10 @@ def _quota_evidence(now, metric, *, expiry=None, value=17):
 
 def completed_interaction(identifier, *, status="completed", steps=None,
                           input_tokens=12, output_tokens=5, output_text="",
-                          continuation_token=None):
+                          continuation_token=None, created=None):
     return SimpleNamespace(
-        id=identifier, status=status, created="2026-12-14T12:00:00Z",
+        id=identifier, status=status,
+        created=created or datetime.now(timezone.utc).isoformat(),
         steps=steps or [], output_text=output_text,
         continuation_token=continuation_token,
         usage=SimpleNamespace(
@@ -157,6 +158,13 @@ def completed_interaction(identifier, *, status="completed", steps=None,
 
 def stream_event(interaction):
     return SimpleNamespace(event_type="interaction.completed", interaction=interaction)
+
+
+def interaction_created(interaction_id, created=None):
+    return SimpleNamespace(
+        event_type="interaction.created",
+        interaction=SimpleNamespace(id=interaction_id, created=created),
+    )
 
 
 def status_update(interaction_id, status="in_progress", continuation_token=None,
@@ -176,7 +184,7 @@ def text_delta(value):
 
 
 def adapter_for(client, *, previous_interaction_id=None, continuation_token=None,
-                public_source_verifier=None):
+                previous_interaction_created_at=None, public_source_verifier=None):
     verification = verified_fixture()
     return GeminiHydrogenFreeAdapter(
         "fixture-key", client=client,
@@ -184,6 +192,7 @@ def adapter_for(client, *, previous_interaction_id=None, continuation_token=None
         initial_verification=verification,
         previous_interaction_id=previous_interaction_id,
         continuation_token=continuation_token,
+        previous_interaction_created_at=previous_interaction_created_at,
         pace=lambda _seconds: None,
         public_source_verifier=public_source_verifier or (lambda: True),
     )
@@ -1429,6 +1438,40 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 with self.assertRaises(HydrogenFreeTierError):
                     assert_safe_snapshot({path: text})
 
+    def test_stored_interaction_cursor_freshness_has_strict_twenty_hour_safety_window(self):
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        cases = (
+            ("inside boundary", (now - timedelta(hours=19, minutes=59, seconds=59)).isoformat(), True),
+            ("exact boundary", (now - timedelta(hours=20)).isoformat(), False),
+            ("outside boundary", (now - timedelta(hours=20, seconds=1)).isoformat(), False),
+            ("one-day expiry", (now - timedelta(days=1)).isoformat(), False),
+            ("future timestamp", (now + timedelta(seconds=1)).isoformat(), False),
+            ("naive timestamp", "2026-12-20T11:00:00", False),
+            ("malformed timestamp", "not-a-timestamp", False),
+            ("missing timestamp", None, False),
+        )
+        for label, created_at, expected in cases:
+            with self.subTest(label=label):
+                self.assertEqual(interaction_cursor_is_fresh(created_at, now=now), expected)
+
+    def test_adapter_refuses_resume_without_a_fresh_provider_creation_timestamp(self):
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        for created_at in (
+            None,
+            (now - timedelta(hours=20)).isoformat(),
+            (now - timedelta(days=1)).isoformat(),
+            (now + timedelta(seconds=1)).isoformat(),
+        ):
+            with self.subTest(created_at=created_at):
+                with patch("gemini_hydrogen_free._utc_now", return_value=now):
+                    with self.assertRaises(HydrogenFreeTierError):
+                        adapter_for(
+                            SimpleNamespace(interactions=SimpleNamespace(create=Mock())),
+                            previous_interaction_id="interaction-expired",
+                            continuation_token="opaque-cursor",
+                            previous_interaction_created_at=created_at,
+                        )
+
     def test_opaque_interactions_cursor_is_preserved_in_private_checkpoint_history(self):
         history = [{
             "provider": "gemini",
@@ -1743,10 +1786,13 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             input_tokens=18, output_tokens=9, continuation_token="cursor-token",
         )
 
+        original_created_at = hop.created
+
         def interrupted_stream():
-            # This v3.9.0 mid-stream status update is a newer decode checkpoint.
+            # Status updates omit created; this event establishes the same Interaction.
+            yield interaction_created("interaction-partial", created=original_created_at)
             yield status_update(
-                "interaction-mid-hop", "in_progress", "newer-cursor-token",
+                "interaction-partial", "in_progress", "newer-cursor-token",
                 event_id="event-log-cursor-not-used",
             )
             yield text_delta("partial output from the next HTTP hop")
@@ -1769,10 +1815,10 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                     {"role": "user", "content": "Continue the task."},
                 ], TOOLS)
             self.assertEqual(caught.exception.status_code, 503)
-            self.assertEqual(adapter.interaction_id, "interaction-mid-hop")
+            self.assertEqual(adapter.interaction_id, "interaction-partial")
             self.assertEqual(adapter.continuation_token, "newer-cursor-token")
             self.assertFalse(hasattr(adapter, "event_id"))
-            self.assertIsNotNone(adapter.interaction_created_at)
+            self.assertEqual(adapter.interaction_created_at, original_created_at)
             self.assertTrue(adapter._continuation_pending)
             self.assertEqual(sdk.interactions.create.call_count, 2)
             self.assertTrue(all(call.kwargs["automatic_continuation"] is False
@@ -1786,6 +1832,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             resumed = GeminiHydrogenFreeAdapter(
                 "fixture-key", previous_interaction_id=adapter.interaction_id,
                 continuation_token=adapter.continuation_token,
+                previous_interaction_created_at=adapter.interaction_created_at,
                 client=sdk, verifier=lambda _key: VERIFIED,
                 public_source_verifier=lambda: True,
             )
@@ -1798,6 +1845,36 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         self.assertEqual(kwargs["continuation_token"], "newer-cursor-token")
         self.assertNotIn("input", kwargs)
         self.assertEqual(result.choices[0].message.content, "Recovered.")
+
+    def test_expired_interaction_creation_time_blocks_second_continuation_dispatch(self):
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        expired_created = (now - timedelta(hours=20, seconds=1)).isoformat()
+        first = completed_interaction(
+            "interaction-expired", status="requires_continuation",
+            input_tokens=8, output_tokens=2, continuation_token="expired-cursor",
+            created=expired_created,
+        )
+        second = completed_interaction("interaction-should-not-run", output_text="unexpected")
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
+            [interaction_created("interaction-expired", created=expired_created), stream_event(first)],
+            [interaction_created("interaction-should-not-run"), stream_event(second)],
+        ])))
+        with patch("gemini_hydrogen_free._utc_now", return_value=now):
+            adapter = adapter_for(sdk)
+            with (
+                patch("storage.reserve_hydrogen_free_request", return_value="quota-event") as reserve,
+                patch("storage.settle_hydrogen_free_request") as settle,
+                self.assertRaisesRegex(HydrogenFreeTierError, "retention safety limit"),
+            ):
+                adapter.create(MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Continue only with a fresh stored Interaction."},
+                ], TOOLS)
+        self.assertEqual(sdk.interactions.create.call_count, 1)
+        reserve.assert_called_once()
+        settle.assert_called_once_with("quota-event", 8)
+        self.assertEqual(adapter.interaction_created_at, expired_created)
+        self.assertEqual(adapter.interaction_id, "interaction-expired")
 
     def test_status_update_cursor_validation_preserves_latest_valid_checkpoint(self):
         first = completed_interaction(
@@ -1836,6 +1913,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                 self.assertTrue(adapter._continuation_pending)
 
         def stale_after_new_valid():
+            yield interaction_created("interaction-newest")
             yield status_update(
                 "interaction-newest", "in_progress", "cursor-newest",
                 event_id="opaque-event-id",
@@ -1913,6 +1991,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         )
         usage = SimpleNamespace(total_input_tokens=22, total_output_tokens=6)
         def interrupted():
+            yield interaction_created("interaction-mid")
             yield status_update(
                 "interaction-mid", "in_progress", "cursor-mid",
                 usage=usage,

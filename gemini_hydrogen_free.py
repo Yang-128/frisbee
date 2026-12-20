@@ -593,6 +593,69 @@ _INTERACTION_STATUSES = frozenset({
 })
 _MAX_INTERACTION_ID_LENGTH = 256
 _MAX_CONTINUATION_TOKEN_LENGTH = 8192
+# Google AI Studio's Gemini API Free Tier retains stored Interactions for one day.
+# Stop reusing resumable cursors after 20 hours to preserve a four-hour safety margin.
+INTERACTION_CURSOR_MAX_AGE = timedelta(hours=20)
+
+
+def _utc_now():
+    return datetime.now(timezone.utc)
+
+
+def _parse_interaction_created_at(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def interaction_cursor_is_fresh(created_at, *, now=None):
+    """Require a timezone-aware stored-Interaction timestamp inside the safety window."""
+    created = _parse_interaction_created_at(created_at)
+    current = now if now is not None else _utc_now()
+    if isinstance(current, str):
+        current = _parse_interaction_created_at(current)
+    elif isinstance(current, datetime):
+        if current.tzinfo is None or current.utcoffset() is None:
+            return False
+        current = current.astimezone(timezone.utc)
+    else:
+        return False
+    if created is None or current is None:
+        return False
+    age = current - created
+    return timedelta(0) <= age < INTERACTION_CURSOR_MAX_AGE
+
+
+def _cursor_created_at(interaction_id, provider_created_at, request_started_at,
+                       previous_interaction_id=None, previous_created_at=None):
+    """Return a conservative creation timestamp for a resumable stored Interaction.
+
+    When Google supplies created, use that timestamp. If a stream only identifies
+    the Interaction ID, request start is a safe lower bound. For the same ID,
+    preserve the earliest trustworthy timestamp rather than refreshing its age.
+    """
+    if not _valid_cursor_component(interaction_id, maximum=_MAX_INTERACTION_ID_LENGTH):
+        return None
+    provider_created = _parse_interaction_created_at(provider_created_at)
+    request_started = _parse_interaction_created_at(request_started_at)
+    candidates = []
+    if provider_created is not None:
+        candidates.append(provider_created)
+    elif request_started is not None:
+        candidates.append(request_started)
+    if interaction_id == previous_interaction_id:
+        previous_created = _parse_interaction_created_at(previous_created_at)
+        if previous_created is not None:
+            candidates.append(previous_created)
+    if not candidates:
+        return None
+    return min(candidates).isoformat()
 
 
 def _valid_cursor_component(value, *, maximum):
@@ -631,8 +694,8 @@ class CompatMessage:
 class GeminiHydrogenFreeAdapter:
     """Host-controlled Interactions API with declared client-side function tools only."""
     def __init__(self, api_key, *, previous_interaction_id=None, continuation_token=None,
-                 client=None, verifier=verify_project, initial_verification=None,
-                 pace=None, public_source_verifier=None):
+                 previous_interaction_created_at=None, client=None, verifier=verify_project,
+                 initial_verification=None, pace=None, public_source_verifier=None):
         self.api_key = api_key
         self._client, self._verifier = client, verifier
         self._pace = pace or time.sleep
@@ -644,14 +707,28 @@ class GeminiHydrogenFreeAdapter:
             raise HydrogenFreeTierError("The Gemini Free Tier adapter requires a verified owning project.")
         self._verified_project_id = initial_project_id
         self._verified_project_number = _get(initial_verification, "project_number")
+        cursor_supplied = previous_interaction_id is not None or continuation_token is not None
+        if cursor_supplied and (
+            not _valid_cursor_component(previous_interaction_id, maximum=_MAX_INTERACTION_ID_LENGTH)
+            or (continuation_token is not None and not _valid_cursor_component(
+                continuation_token, maximum=_MAX_CONTINUATION_TOKEN_LENGTH))
+            or not interaction_cursor_is_fresh(previous_interaction_created_at)
+        ):
+            raise HydrogenFreeTierError(
+                "The stored Gemini Interaction cursor is missing a trustworthy creation time or has expired; "
+                "resume from the verified local checkpoint instead."
+            )
         self.interaction_id = previous_interaction_id
         self.continuation_token = continuation_token
+        self.interaction_created_at = (
+            _parse_interaction_created_at(previous_interaction_created_at).isoformat()
+            if cursor_supplied else None
+        )
         self._sent_count = 0
         self._resume_pending = previous_interaction_id is not None and continuation_token is None
         self._system_instruction = None
         self._call_names = {}
         self._continuation_pending = continuation_token is not None
-        self.interaction_created_at = None
 
     def _sdk(self):
         if self._client is None:
@@ -857,6 +934,18 @@ class GeminiHydrogenFreeAdapter:
         # requests inside one stream. Disable it and reserve/settle quota for
         # each continuation hop explicitly.
         while interaction is None:
+            if (self.interaction_id is not None
+                    and (self._resume_pending or self._continuation_pending)
+                    and not interaction_cursor_is_fresh(self.interaction_created_at)):
+                raise HydrogenFreeTierError(
+                    "The stored Gemini Interaction cursor reached the local retention safety limit; "
+                    "restart from the verified checkpoint."
+                )
+            # Capture before dispatch; this is a conservative lower bound if
+            # a stream disconnects before Google returns the provider timestamp.
+            hop_request_started_at = _utc_now().isoformat()
+            stream_interaction_id = self.interaction_id
+            stream_interaction_created_at = self.interaction_created_at
             quota_event = None
             dispatch_started = False
             hop_input = hop_output = 0
@@ -946,11 +1035,19 @@ class GeminiHydrogenFreeAdapter:
                         hop_usage_known = False
                     status = _get(candidate, "status")
                     if status == "requires_continuation":
-                        continuation = (
-                            _get(candidate, "id"),
-                            _get(candidate, "continuation_token"),
-                            _get(candidate, "created"),
+                        candidate_id = _get(candidate, "id")
+                        candidate_token = _get(candidate, "continuation_token")
+                        cursor_pair = _validated_continuation_cursor(candidate_id, candidate_token)
+                        created_at = _cursor_created_at(
+                            candidate_id, _get(candidate, "created"),
+                            hop_request_started_at, stream_interaction_id,
+                            stream_interaction_created_at,
                         )
+                        if cursor_pair is not None and created_at is not None:
+                            continuation = (*cursor_pair, created_at)
+                            self.interaction_id, self.continuation_token = cursor_pair
+                            self.interaction_created_at = created_at
+                            self._continuation_pending = True
                         partial = _get(candidate, "output_text")
                         if isinstance(partial, str) and partial:
                             streamed_text.append(partial)
@@ -965,7 +1062,18 @@ class GeminiHydrogenFreeAdapter:
                 else:
                     for event in stream:
                         event_type = _get(event, "event_type")
-                        if event_type == "interaction.status_update":
+                        if event_type == "interaction.created":
+                            created_event = _get(event, "interaction")
+                            created_id = _get(created_event, "id")
+                            if _valid_cursor_component(
+                                    created_id, maximum=_MAX_INTERACTION_ID_LENGTH):
+                                stream_interaction_created_at = _cursor_created_at(
+                                    created_id, _get(created_event, "created"),
+                                    hop_request_started_at, stream_interaction_id,
+                                    stream_interaction_created_at,
+                                )
+                                stream_interaction_id = created_id
+                        elif event_type == "interaction.status_update":
                             status_update = event
                             update_status = _get(status_update, "status")
                             update_id = _get(status_update, "interaction_id")
@@ -983,15 +1091,17 @@ class GeminiHydrogenFreeAdapter:
                                     update_id, update_token,
                                 )
                                 if (cursor_pair is not None
+                                        and update_id == stream_interaction_id
+                                        and isinstance(stream_interaction_created_at, str)
+                                        and _parse_interaction_created_at(stream_interaction_created_at)
                                         and update_status in {"in_progress", "requires_continuation"}):
                                     cursor, token = cursor_pair
-                                    created_at = datetime.now(timezone.utc).isoformat()
-                                    continuation = (cursor, token, created_at)
-                                    # Persist the newest valid pair on the adapter
-                                    # immediately, before consuming later events.
+                                    # Status updates have no created timestamp.
+                                    # Preserve the time captured for interaction.created.
+                                    continuation = (cursor, token, stream_interaction_created_at)
                                     self.interaction_id = cursor
                                     self.continuation_token = token
-                                    self.interaction_created_at = created_at
+                                    self.interaction_created_at = stream_interaction_created_at
                                     self._continuation_pending = True
                             usage = _get(status_update, "usage")
                             if usage is not None:
@@ -1046,14 +1156,17 @@ class GeminiHydrogenFreeAdapter:
                                 )
                                 if cursor_pair is not None:
                                     cursor, token = cursor_pair
-                                    created_at = _get(candidate, "created")
-                                    if not isinstance(created_at, str) or not created_at:
-                                        created_at = datetime.now(timezone.utc).isoformat()
-                                    continuation = (cursor, token, created_at)
-                                    self.interaction_id = cursor
-                                    self.continuation_token = token
-                                    self.interaction_created_at = created_at
-                                    self._continuation_pending = True
+                                    created_at = _cursor_created_at(
+                                        cursor, _get(candidate, "created"),
+                                        hop_request_started_at, stream_interaction_id,
+                                        stream_interaction_created_at,
+                                    )
+                                    if created_at is not None:
+                                        continuation = (cursor, token, created_at)
+                                        self.interaction_id = cursor
+                                        self.continuation_token = token
+                                        self.interaction_created_at = created_at
+                                        self._continuation_pending = True
                                 elif continuation is None:
                                     error = HydrogenFreeTierError(
                                         "Gemini requested continuation without a valid resumable cursor."
@@ -1088,10 +1201,11 @@ class GeminiHydrogenFreeAdapter:
                     cursor, token = cursor_pair
                     self.interaction_id = cursor
                     self.continuation_token = token
-                    self.interaction_created_at = (
-                        created_at if isinstance(created_at, str) and created_at
-                        else datetime.now(timezone.utc).isoformat()
-                    )
+                    if not interaction_cursor_is_fresh(created_at):
+                        raise HydrogenFreeTierError(
+                            "Google returned a continuation cursor without a trustworthy, fresh creation time."
+                        )
+                    self.interaction_created_at = created_at
                     self._continuation_pending = True
                     kwargs.pop("input", None)
                     kwargs["previous_interaction_id"] = cursor
@@ -1183,7 +1297,11 @@ class GeminiHydrogenFreeAdapter:
         self.continuation_token = None
         self._continuation_pending = False
         created = _get(interaction, "created")
-        self.interaction_created_at = created if isinstance(created, str) and created else None
+        if _valid_cursor_component(identifier, maximum=_MAX_INTERACTION_ID_LENGTH):
+            self.interaction_created_at = _cursor_created_at(
+                identifier, created, hop_request_started_at,
+                self.interaction_id, self.interaction_created_at,
+            )
         self._sent_count = len(messages)
         self._resume_pending = False
 
