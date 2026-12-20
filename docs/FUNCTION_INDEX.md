@@ -776,6 +776,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | Line | Kind | Symbol |
 |---:|---|---|
 | 10 | constant | `GROQ_REFILL_INTERVAL_SECONDS` |
+| 11 | constant | `PACIFIC_TIMEZONE` |
 | 12 | constant | `PROJECT_MEMORY_KEY` |
 | 13 | constant | `LEGACY_PROJECT_MEMORY_KEYS` |
 | 16 | constant | `PROJECT_MEMORY_MAX_MESSAGES_SCANNED` |
@@ -1419,6 +1420,16 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 2197 | function | `GeminiHydrogenFreeSecurityTests.test_malformed_explicit_quota_limits_fail_closed_before_provider_dispatch` |
 | 2279 | function | `GeminiHydrogenFreeSecurityTests.test_model_requested_function_arguments_are_screened_before_host_authorization` |
 | 2303 | function | `GeminiHydrogenFreeSecurityTests.test_model_alias_or_unsupported_request_option_is_rejected` |
+| 2313 | class | `GeminiHydrogenF03FollowupTests` |
+| 2314 | function | `GeminiHydrogenF03FollowupTests.setUp` |
+| 2318 | function | `GeminiHydrogenF03FollowupTests.tearDown` |
+| 2321 | function | `GeminiHydrogenF03FollowupTests.connect` |
+| 2326 | function | `GeminiHydrogenF03FollowupTests.test_cold_cache_pacific_zone_is_resolved_before_writer_transactions` |
+| 2372 | function | `GeminiHydrogenF03FollowupTests.test_schema_version_one_to_two_migration_preserves_usage_and_identity` |
+| 2484 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation` |
+| 2529 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation.reserve` |
+| 2537 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation.hold_writer` |
+| 2546 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation.dispatch` |
 
 ### `tests/test_gemini_hydrogen_provider.py`
 

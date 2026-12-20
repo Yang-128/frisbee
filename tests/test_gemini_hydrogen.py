@@ -2310,5 +2310,282 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         sdk.interactions.create.assert_not_called()
 
 
+class GeminiHydrogenF03FollowupTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.database = os.path.join(self.directory.name, "quota.sqlite3")
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def connect(self):
+        db = sqlite3.connect(self.database, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def test_cold_cache_pacific_zone_is_resolved_before_writer_transactions(self):
+        import importlib
+
+        # Force module initialization to resolve the timezone with an empty
+        # process-wide ZoneInfo cache, independent of other test imports.
+        ZoneInfo.clear_cache()
+        importlib.reload(storage)
+        pacific = storage.PACIFIC_TIMEZONE
+        self.assertEqual(pacific.key, "America/Los_Angeles")
+        self.assertEqual(
+            datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+            .astimezone(pacific).utcoffset(),
+            timedelta(hours=-8),
+        )
+        self.assertEqual(
+            datetime(2026, 7, 15, 12, tzinfo=timezone.utc)
+            .astimezone(pacific).utcoffset(),
+            timedelta(hours=-7),
+        )
+
+        # Evict the constructor cache again. The prebuilt timezone object
+        # remains valid; any attempt to construct ZoneInfo from either ledger
+        # path now fails deterministically, including on a cold-cache runner.
+        ZoneInfo.clear_cache()
+        with (
+            patch("storage.connect", self.connect),
+            patch.object(
+                storage, "ZoneInfo",
+                side_effect=AssertionError("ZoneInfo construction entered a ledger transaction"),
+            ),
+        ):
+            event_id = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=12,
+                rpm_limit=10, input_tpm_limit=100, rpd_limit=10,
+            )
+            storage.dispatch_hydrogen_free_request(
+                event_id, rpm_limit=10, input_tpm_limit=100, rpd_limit=10,
+            )
+
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT reservation_status FROM hydrogen_free_quota_events WHERE event_id=?",
+                (event_id,),
+            ).fetchone()
+        self.assertEqual(row["reservation_status"], "dispatched")
+
+    def test_schema_version_one_to_two_migration_preserves_usage_and_identity(self):
+        current = datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc)
+        created = (current - timedelta(seconds=20)).isoformat()
+        settled_at = (current - timedelta(seconds=10)).isoformat()
+        settled_id = "a" * 32
+        dispatched_id = "b" * 32
+
+        # This is the v1 ledger shape: dispatch-state accounting exists, while
+        # the two immutable evidence-binding columns have not been added yet.
+        with self.connect() as db:
+            db.execute("""
+                CREATE TABLE hydrogen_free_quota_events (
+                    event_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    model_id TEXT NOT NULL DEFAULT 'gemini-4-hydrogen',
+                    input_tokens INTEGER,
+                    estimated_input_tokens INTEGER,
+                    created_at TEXT NOT NULL,
+                    settled_at TEXT,
+                    dispatch_started_at TEXT,
+                    reservation_status TEXT NOT NULL DEFAULT 'unknown'
+                )
+            """)
+            db.execute("""
+                CREATE TABLE hydrogen_free_quota_schema_version (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    version INTEGER NOT NULL
+                )
+            """)
+            db.execute(
+                "INSERT INTO hydrogen_free_quota_schema_version(singleton, version) VALUES (1, 1)"
+            )
+            db.execute("""
+                INSERT INTO hydrogen_free_quota_events(
+                    event_id, project_id, model_id, input_tokens,
+                    estimated_input_tokens, created_at, settled_at,
+                    dispatch_started_at, reservation_status
+                ) VALUES (?, ?, 'gemini-4-hydrogen', 37, 45, ?, ?, ?, 'settled')
+            """, (settled_id, "settled-project", created, settled_at, created))
+            db.execute("""
+                INSERT INTO hydrogen_free_quota_events(
+                    event_id, project_id, model_id, input_tokens,
+                    estimated_input_tokens, created_at, settled_at,
+                    dispatch_started_at, reservation_status
+                ) VALUES (?, ?, 'gemini-4-hydrogen', NULL, 22, ?, NULL, ?, 'dispatched')
+            """, (dispatched_id, "dispatched-project", created, created))
+
+        with patch("storage.connect", self.connect):
+            storage.init_hydrogen_free_quota_schema()
+            with self.connect() as db:
+                first_rows = [
+                    dict(row) for row in db.execute(
+                        "SELECT * FROM hydrogen_free_quota_events ORDER BY event_id"
+                    ).fetchall()
+                ]
+                first_version = db.execute(
+                    "SELECT version FROM hydrogen_free_quota_schema_version WHERE singleton=1"
+                ).fetchone()["version"]
+                columns = {
+                    row["name"] for row in db.execute(
+                        "PRAGMA table_info(hydrogen_free_quota_events)"
+                    ).fetchall()
+                }
+            storage.init_hydrogen_free_quota_schema()
+            with self.connect() as db:
+                second_rows = [
+                    dict(row) for row in db.execute(
+                        "SELECT * FROM hydrogen_free_quota_events ORDER BY event_id"
+                    ).fetchall()
+                ]
+                second_version = db.execute(
+                    "SELECT version FROM hydrogen_free_quota_schema_version WHERE singleton=1"
+                ).fetchone()["version"]
+
+        self.assertEqual(first_version, 2)
+        self.assertEqual(second_version, 2)
+        self.assertEqual(first_rows, second_rows)
+        self.assertEqual(
+            [(row["event_id"], row["project_id"]) for row in second_rows],
+            [(settled_id, "settled-project"), (dispatched_id, "dispatched-project")],
+        )
+        settled = next(row for row in second_rows if row["event_id"] == settled_id)
+        dispatched = next(row for row in second_rows if row["event_id"] == dispatched_id)
+        self.assertEqual(settled["input_tokens"], 37)
+        self.assertEqual(settled["reservation_status"], "settled")
+        self.assertEqual(settled["settled_at"], settled_at)
+        self.assertEqual(dispatched["input_tokens"], None)
+        self.assertEqual(dispatched["reservation_status"], "dispatched")
+        self.assertEqual(dispatched["estimated_input_tokens"], 22)
+        self.assertTrue({
+            "evidence_fingerprint", "evidence_expires_at",
+        }.issubset(columns))
+        self.assertIsNone(settled["evidence_fingerprint"])
+        self.assertIsNone(dispatched["evidence_expires_at"])
+
+        # Real reservation accounting must continue to use authoritative
+        # settled usage and must treat a dispatched row as unknown, never safe.
+        with (
+            patch("storage.connect", self.connect),
+            patch("storage._utc_datetime", return_value=current),
+        ):
+            with self.assertRaisesRegex(ValueError, "would be exceeded"):
+                storage.reserve_hydrogen_free_request(
+                    "settled-project", estimated_input_tokens=4,
+                    rpm_limit=100, input_tpm_limit=40, rpd_limit=100,
+                )
+            with self.assertRaisesRegex(ValueError, "usage is unknown"):
+                storage.reserve_hydrogen_free_request(
+                    "dispatched-project", estimated_input_tokens=4,
+                    rpm_limit=100, input_tpm_limit=100, rpd_limit=100,
+                )
+
+    def test_failed_writer_wait_authorization_releases_only_current_reservation(self):
+        now = datetime.now(timezone.utc)
+        values = environment(now)
+        values["GEMINI_HYDROGEN_RPM_EVIDENCE"] = _quota_evidence(
+            now, "rpm", value=20,
+        )
+        with patch.dict(os.environ, values, clear=True):
+            verification = verify_project(
+                "fixture-key", access_token="token",
+                http_get=project_get(), now=now,
+            )
+        snapshot_environment = dict(verification.evidence_snapshot.environment)
+
+        # Preserve an older dispatched row in the same project. The new failed
+        # authorization may delete only its own still-reserved row.
+        with (
+            patch.dict(os.environ, snapshot_environment, clear=True),
+            patch("storage.connect", self.connect),
+            patch("storage._utc_datetime", return_value=now - timedelta(minutes=2)),
+        ):
+            historical_id = storage.reserve_hydrogen_free_request(
+                PROJECT_ID, estimated_input_tokens=7, rpm_limit=100,
+            )
+            storage.dispatch_hydrogen_free_request(
+                historical_id, rpm_limit=100,
+            )
+
+        raw_reserve = storage.reserve_hydrogen_free_request
+        raw_dispatch = storage.dispatch_hydrogen_free_request
+        reserved = threading.Event()
+        lock_acquired = threading.Event()
+        release_lock = threading.Event()
+        dispatch_entered = threading.Event()
+        new_event_ids = []
+        sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(return_value=[
+            stream_event(completed_interaction("must-not-dispatch"))
+        ])))
+        adapter = GeminiHydrogenFreeAdapter(
+            "fixture-key", client=sdk,
+            verifier=lambda _key: verification,
+            initial_verification=verification,
+            pace=lambda _seconds: None,
+            public_source_verifier=lambda: True,
+        )
+
+        def reserve(*args, **kwargs):
+            event_id = raw_reserve(*args, **kwargs)
+            new_event_ids.append(event_id)
+            reserved.set()
+            if not lock_acquired.wait(5):
+                raise AssertionError("Writer lock holder did not acquire the SQLite lock.")
+            return event_id
+
+        def hold_writer():
+            if not reserved.wait(5):
+                raise AssertionError("Reservation did not complete before writer lock.")
+            with self.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                lock_acquired.set()
+                if not release_lock.wait(5):
+                    raise AssertionError("Test did not release the SQLite writer lock.")
+
+        def dispatch(*args, **kwargs):
+            dispatch_entered.set()
+            return raw_dispatch(*args, **kwargs)
+
+        holder = threading.Thread(target=hold_writer)
+        holder.start()
+        try:
+            with (
+                patch.dict(os.environ, snapshot_environment, clear=True),
+                patch("storage.connect", self.connect),
+                patch("storage.reserve_hydrogen_free_request", side_effect=reserve),
+                patch("storage.dispatch_hydrogen_free_request", side_effect=dispatch),
+                ThreadPoolExecutor(max_workers=1) as executor,
+            ):
+                future = executor.submit(adapter.create, MODEL_ID, [
+                    {"role": "system", "content": "System"},
+                    {"role": "user", "content": "Mutate evidence while dispatch waits for the writer lock."},
+                ], TOOLS)
+                self.assertTrue(dispatch_entered.wait(5))
+                changed = json.loads(os.environ["GEMINI_HYDROGEN_RPM_EVIDENCE"])
+                changed["value"] = 21
+                os.environ["GEMINI_HYDROGEN_RPM_EVIDENCE"] = json.dumps(changed)
+                release_lock.set()
+                with self.assertRaisesRegex(HydrogenFreeTierError, "changed before dispatch"):
+                    future.result(timeout=5)
+        finally:
+            release_lock.set()
+            holder.join(timeout=5)
+
+        self.assertFalse(holder.is_alive())
+        self.assertEqual(len(new_event_ids), 1)
+        self.assertNotEqual(new_event_ids[0], historical_id)
+        sdk.interactions.create.assert_not_called()
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT event_id, reservation_status
+                  FROM hydrogen_free_quota_events
+                 ORDER BY event_id
+            """).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["event_id"], historical_id)
+        self.assertEqual(rows[0]["reservation_status"], "dispatched")
+
+
 if __name__ == "__main__":
     unittest.main()

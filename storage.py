@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from runtime import DB_PATH
 
 GROQ_REFILL_INTERVAL_SECONDS = 90
-
+PACIFIC_TIMEZONE = ZoneInfo("America/Los_Angeles")
 PROJECT_MEMORY_KEY = "frisbee"
 LEGACY_PROJECT_MEMORY_KEYS = ("my-ai-agent",)
 
@@ -71,7 +71,7 @@ def usage_day(provider, current_time=None):
     current_time = current_time or datetime.now(timezone.utc)
     if provider == "gemini":
         return current_time.astimezone(
-            ZoneInfo("America/Los_Angeles")
+            PACIFIC_TIMEZONE
         ).date().isoformat()
     return current_time.date().isoformat()
 
@@ -1339,7 +1339,7 @@ def get_daily_usage():
     # Gemini: midnight America/Los_Angeles
     # OpenRouter and Groq: midnight UTC for local tracking.
     pacific_now = current_time.astimezone(
-        ZoneInfo("America/Los_Angeles")
+        PACIFIC_TIMEZONE
     )
     gemini_day_start = (
         pacific_now.replace(
@@ -1592,7 +1592,7 @@ def get_turn_usage():
     current_time = datetime.now(timezone.utc)
 
     pacific_now = current_time.astimezone(
-        ZoneInfo("America/Los_Angeles")
+        PACIFIC_TIMEZONE
     )
     gemini_day_start = pacific_now.replace(
         hour=0, minute=0, second=0, microsecond=0
@@ -2385,7 +2385,7 @@ def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",
         evidence_expires_at = parsed_expiry.astimezone(timezone.utc).isoformat()
 
     event_id = uuid.uuid4().hex
-    pacific = ZoneInfo("America/Los_Angeles")
+    pacific = PACIFIC_TIMEZONE
     with connect() as db:
         # DDL, schema inspection and every accounting decision are serialized.
         db.execute("BEGIN IMMEDIATE")
@@ -2448,7 +2448,7 @@ def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,
     # the time SQLite holds its writer lock.
     from gemini_hydrogen_free import validate_dispatch_evidence_snapshot
 
-    pacific = ZoneInfo("America/Los_Angeles")
+    pacific = PACIFIC_TIMEZONE
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         _ensure_hydrogen_free_quota_schema(db)
