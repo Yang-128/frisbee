@@ -1781,12 +1781,12 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         self.assertTrue(adapter._continuation_pending)
 
     def test_stream_interruption_after_valid_continuation_preserves_cursor_for_resume(self):
+        request_started_at = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
         hop = completed_interaction(
             "interaction-partial", status="requires_continuation",
             input_tokens=18, output_tokens=9, continuation_token="cursor-token",
+            created=request_started_at.isoformat(),
         )
-
-        request_started_at = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
 
         def interrupted_stream():
             # The documented interaction.created SSE payload has no created field.
@@ -1799,7 +1799,10 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             yield text_delta("partial output from the next HTTP hop")
             raise httpx.ReadTimeout("stream interrupted after the latest status update")
 
-        final = completed_interaction("interaction-final", output_text="Recovered.")
+        final = completed_interaction(
+            "interaction-final", output_text="Recovered.",
+            created=request_started_at.isoformat(),
+        )
         sdk = SimpleNamespace(interactions=SimpleNamespace(create=Mock(side_effect=[
             [text_delta("first hop"), stream_event(hop)],
             interrupted_stream(),
