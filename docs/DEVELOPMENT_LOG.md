@@ -1031,7 +1031,7 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 
 ## 2026-12-20 — Hydrogen stored-Interaction retention boundary hardening
 
-- Confirmed the Gemini API AI Studio Interactions documentation states that Free Tier stored Interaction objects are retained for one day from their creation timestamp; this adapter explicitly sends store=true.
+- Confirmed the [Gemini API AI Studio Interactions documentation](https://ai.google.dev/gemini-api/docs/interactions#data-storage-retention) states that Free Tier stored Interaction objects are retained for one day from their creation timestamp; this adapter explicitly sends store=true.
 - Added one shared strict 20-hour cursor freshness policy (four-hour safety margin), rejecting missing, malformed, naive, future-dated, exactly-at-boundary and older timestamps.
 - Adapter resume now requires a fresh stored-Interaction creation timestamp. Each continuation HTTP hop rechecks freshness before quota reservation/dispatch.
 - Captures a conservative request-start lower bound when streaming exposes only interaction.created; subsequent status updates preserve the same Interaction's original timestamp rather than refreshing it.

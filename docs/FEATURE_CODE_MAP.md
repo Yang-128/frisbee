@@ -161,8 +161,8 @@
 - **L304** Pure local attestation and quota timestamp validation: `def _validate_hydrogen_evidence(project_id, environment, current):`
 - **L413** Post-lock local dispatch-boundary freshness authorization: `def validate_dispatch_evidence_snapshot(snapshot, project_id, current):`
 - **L444** Google project verification and completion-time freshness check: `def verify_project(api_key, *, access_token=None, http_get=None, now=None,`
-- **L631** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
-- **L716** Streaming, function calling, usage and per-hop continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+- **L694** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L793** Streaming, function calling, usage and per-hop continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
 
 ### Hydrogen quota ledger and dispatch boundary — `storage.py`
 
