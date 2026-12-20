@@ -1786,11 +1786,12 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             input_tokens=18, output_tokens=9, continuation_token="cursor-token",
         )
 
-        original_created_at = hop.created
+        request_started_at = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
 
         def interrupted_stream():
-            # Status updates omit created; this event establishes the same Interaction.
-            yield interaction_created("interaction-partial", created=original_created_at)
+            # The documented interaction.created SSE payload has no created field.
+            # The adapter must use the earlier request-start timestamp as a lower bound.
+            yield interaction_created("interaction-partial")
             yield status_update(
                 "interaction-partial", "in_progress", "newer-cursor-token",
                 event_id="event-log-cursor-not-used",
@@ -1806,6 +1807,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
         ])))
         adapter = adapter_for(sdk)
         with (
+            patch("gemini_hydrogen_free._utc_now", return_value=request_started_at),
             patch("storage.reserve_hydrogen_free_request", return_value="quota-event") as reserve,
             patch("storage.settle_hydrogen_free_request") as settle,
         ):
@@ -1818,7 +1820,7 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
             self.assertEqual(adapter.interaction_id, "interaction-partial")
             self.assertEqual(adapter.continuation_token, "newer-cursor-token")
             self.assertFalse(hasattr(adapter, "event_id"))
-            self.assertEqual(adapter.interaction_created_at, original_created_at)
+            self.assertEqual(adapter.interaction_created_at, request_started_at.isoformat())
             self.assertTrue(adapter._continuation_pending)
             self.assertEqual(sdk.interactions.create.call_count, 2)
             self.assertTrue(all(call.kwargs["automatic_continuation"] is False
