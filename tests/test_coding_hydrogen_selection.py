@@ -262,7 +262,8 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertIsNone(observed["adapter_kwargs"]["previous_interaction_id"])
         self.assertIsNone(observed["adapter_kwargs"]["continuation_token"])
         self.assertIsNone(observed["adapter_kwargs"]["previous_interaction_created_at"])
-        self.assertNotIn("provider_interaction_id", checkpoint["history"][0])
+        persisted_history = store.save.call_args.args[-1]
+        self.assertNotIn("provider_interaction_id", persisted_history[0])
         self.assertEqual(
             observed["initial"]["chat.py"],
             "def respond(): return 'already-applied host edit'\n",
@@ -290,6 +291,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         checkpoint_files = {**source_files, "chat.py": "def respond(): return 'already-applied host edit'\\n"}
         def cursor(created, pending=True, token="cursor"):
             return {
+                "provider": "gemini", "model": "gemini-4-hydrogen",
                 "provider_interaction_id": "interaction-" + str(created),
                 "provider_interaction_created_at": created,
                 "provider_continuation_token": token,
