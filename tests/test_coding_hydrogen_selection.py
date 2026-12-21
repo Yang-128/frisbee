@@ -301,11 +301,12 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
             {"summary": "older expired pending", **cursor(expired)},
             {"summary": "earlier expired completed", **cursor(expired, False)},
             {"summary": "missing timestamp", "provider_interaction_id": "missing-time",
-             "provider_continuation_pending": False},
+             "provider_continuation_pending": False, "provider_continuation_token": None},
             {"summary": "malformed timestamp", **cursor("not-a-timestamp")},
             {"summary": "naive timestamp", **cursor("2026-12-20T10:00:00")},
             {"summary": "future timestamp", **cursor(future)},
             {"summary": "exact cutoff", **cursor(expired)},
+            {"summary": "missing continuation token", **cursor(fresh, False)},
             {"summary": "fresh completed", **cursor(fresh, False, token=None)},
             {"summary": "fresh pending", **cursor(fresh)},
         ]
@@ -361,7 +362,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertEqual(observed["adapter_kwargs"]["continuation_token"], "cursor")
         self.assertEqual(observed["adapter_kwargs"]["previous_interaction_created_at"], fresh)
         initial_persisted = store.save.call_args_list[0].args[-1]
-        for index in range(7):
+        for index in range(8):
             self.assertTrue(cursor_keys.isdisjoint(initial_persisted[index]),
                             (index, initial_persisted[index]))
         self.assertTrue(cursor_keys.isdisjoint(observed["handoff"][0]))
@@ -376,6 +377,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
             if record.get("summary") in {
                 "older expired pending", "earlier expired completed", "missing timestamp",
                 "malformed timestamp", "naive timestamp", "future timestamp", "exact cutoff",
+                "missing continuation token",
             }:
                 self.assertTrue(cursor_keys.isdisjoint(record))
         self.assertEqual(store.save.call_args_list[0].args[3]["chat.py"], checkpoint_files["chat.py"])

@@ -160,11 +160,12 @@ def _sanitize_hydrogen_interaction_history(history):
     for item in history:
         if not any(key in item for key in _HYDROGEN_CURSOR_FIELDS):
             continue
+        valid = all(key in item for key in _HYDROGEN_CURSOR_FIELDS)
         interaction_id = item.get("provider_interaction_id")
         created_at = item.get("provider_interaction_created_at")
         pending = item.get("provider_continuation_pending")
         token = item.get("provider_continuation_token")
-        valid = (
+        valid = valid and (
             isinstance(interaction_id, str) and 1 <= len(interaction_id) <= 256
             and not any(ord(char) < 32 or ord(char) == 127 for char in interaction_id)
             and type(pending) is bool
