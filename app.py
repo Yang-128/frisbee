@@ -61,7 +61,18 @@ from provider_credentials import (
     validate_provider_key,
     CredentialValidationError,
 )
-from providers import SESSION_PROVIDER_KEYS, SESSION_PROVIDER_VALIDATION, credential_status, provider_key, EXTERNAL_CONNECTIONS, FREE_TIER_PAGES, discover_free_models, PROVIDERS, get_provider_client, get_provider_model, get_available_models
+from providers import SESSION_PROVIDER_KEYS, SESSION_PROVIDER_VALIDATION, credential_status, provider_key, EXTERNAL_CONNECTIONS, FREE_TIER_PAGES, discover_free_models, PROVIDERS, get_provider_client, get_provider_model, get_available_models, provider_config, all_provider_configs
+from custom_api_connections import (
+    CustomAPIConnectionError,
+    create_custom_api_connection,
+    delete_custom_api_connection,
+    get_custom_api_connection,
+    list_custom_api_connections,
+    new_connection_id,
+    public_custom_api_connection,
+    update_custom_api_connection,
+    validate_custom_api_connection,
+)
 from tools import get_all_tool_definitions, execute_tool
 from workflows import (
     WorkflowError,
@@ -472,16 +483,24 @@ def conversation_detail(conversation_id: str):
 
 @app.get("/api/free-models")
 def check_free_models(provider: str = "openrouter"):
-    if provider not in PROVIDERS:
+    config = provider_config(provider)
+    if config is None:
         raise HTTPException(422, "Unknown provider.")
     if not provider_enabled(provider):
         raise HTTPException(409, "This provider is disabled or removed.")
     try:
         models = discover_free_models(provider)
     except Exception as error:
-        raise HTTPException(502, f"Could not verify the free catalog for {PROVIDERS[provider]['name']}. Check the connection and API key, then retry.") from error
-    return {"provider": provider, "models": models, "source": FREE_TIER_PAGES.get(provider) or PROVIDERS[provider]["setup_url"],
-            "configured": bool(provider_key(provider))}
+        label = config["name"]
+        raise HTTPException(502, f"Could not verify the model catalog for {label}. Check the connection and API key, then retry.") from error
+    custom = bool(config.get("custom_api"))
+    return {
+        "provider": provider,
+        "models": models,
+        "source": "user-configured" if custom else FREE_TIER_PAGES.get(provider) or config.get("setup_url"),
+        "catalog_type": "configured" if custom else "free",
+        "configured": bool(provider_key(provider)),
+    }
 
 
 @app.get("/api/free-providers")
@@ -518,46 +537,39 @@ def require_local_provider_request(request):
 @app.post("/api/provider-connection/{provider}")
 def connect_provider(provider: str, request: Request, body: dict):
     require_local_provider_request(request)
-
-    if provider not in PROVIDERS:
+    config = provider_config(provider)
+    if config is None:
         raise HTTPException(404, "Unsupported provider.")
 
     key = body.get("key")
-
     try:
         state = validate_provider_key(
             provider,
             key,
             allow_unverified=body.get("allow_unverified") is True,
+            custom_endpoint=config["base_url"] if config.get("custom_api") else None,
         )
     except CredentialValidationError as error:
-        raise HTTPException(
-            error.status_code, str(error)
-        ) from None
+        raise HTTPException(error.status_code, str(error)) from None
 
-    # Do not replace existing credentials before validation succeeds.
     if body.get("persist_key") is True:
         try:
             save_saved_credential(provider, key, state)
         except KeychainError as error:
             raise HTTPException(503, str(error)) from None
-
         SESSION_PROVIDER_KEYS.pop(provider, None)
         SESSION_PROVIDER_VALIDATION.pop(provider, None)
     else:
         SESSION_PROVIDER_KEYS[provider] = key
         SESSION_PROVIDER_VALIDATION[provider] = state
-
     return credential_status(provider)
 
 
 @app.delete("/api/provider-connection/{provider}")
 def disconnect_provider(provider: str, request: Request):
     require_local_provider_request(request)
-
-    if provider not in PROVIDERS:
+    if provider_config(provider) is None:
         raise HTTPException(404, "Unsupported provider.")
-
     if provider in SESSION_PROVIDER_KEYS:
         SESSION_PROVIDER_KEYS.pop(provider, None)
         SESSION_PROVIDER_VALIDATION.pop(provider, None)
@@ -566,8 +578,133 @@ def disconnect_provider(provider: str, request: Request):
             delete_saved_credential(provider)
         except KeychainError as error:
             raise HTTPException(503, str(error)) from None
-
     return credential_status(provider)
+
+
+@app.get("/api/custom-api-connections")
+def list_custom_api_connections_endpoint(request: Request):
+    require_local_provider_request(request)
+    try:
+        return {
+            "connections": [
+                {
+                    **public_custom_api_connection(item),
+                    **credential_status(item["id"]),
+                }
+                for item in list_custom_api_connections()
+            ]
+        }
+    except CustomAPIConnectionError as error:
+        raise HTTPException(422, str(error)) from None
+
+
+@app.post("/api/custom-api-connections")
+def create_custom_api_connection_endpoint(request: Request, body: dict):
+    require_local_provider_request(request)
+    allowed = {
+        "name", "base_url", "model_ids", "default_model",
+        "supports_tools", "supports_image", "enabled", "key",
+        "allow_unverified", "persist_key",
+    }
+    if not isinstance(body, dict) or set(body) - allowed or not {
+        "name", "base_url", "model_ids", "key"
+    }.issubset(body):
+        raise HTTPException(422, "Provide a name, HTTPS base URL, model IDs, and API key.")
+
+    try:
+        clean = validate_custom_api_connection({
+            key: body[key] for key in (
+                "name", "base_url", "model_ids", "default_model",
+                "supports_tools", "supports_image", "enabled",
+            ) if key in body
+        })
+    except CustomAPIConnectionError as error:
+        raise HTTPException(422, str(error)) from None
+
+    connection_id = new_connection_id()
+    try:
+        state = validate_provider_key(
+            connection_id,
+            body["key"],
+            allow_unverified=body.get("allow_unverified") is True,
+            custom_endpoint=clean["base_url"],
+        )
+    except CredentialValidationError as error:
+        raise HTTPException(error.status_code, str(error)) from None
+
+    try:
+        if body.get("persist_key") is True:
+            save_saved_credential(connection_id, body["key"], state)
+        else:
+            SESSION_PROVIDER_KEYS[connection_id] = body["key"]
+            SESSION_PROVIDER_VALIDATION[connection_id] = state
+        record = create_custom_api_connection(clean, connection_id=connection_id)
+    except KeychainError as error:
+        raise HTTPException(503, str(error)) from None
+    except CustomAPIConnectionError as error:
+        SESSION_PROVIDER_KEYS.pop(connection_id, None)
+        SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
+        try:
+            delete_saved_credential(connection_id)
+        except KeychainError:
+            pass
+        raise HTTPException(422, str(error)) from None
+
+    return {
+        **public_custom_api_connection(record),
+        **credential_status(connection_id),
+    }
+
+
+@app.put("/api/custom-api-connections/{connection_id}")
+def update_custom_api_connection_endpoint(
+    connection_id: str, request: Request, body: dict
+):
+    require_local_provider_request(request)
+    existing = get_custom_api_connection(connection_id)
+    if not existing:
+        raise HTTPException(404, "Custom API connection not found.")
+    if not isinstance(body, dict) or set(body) - {
+        "name", "base_url", "model_ids", "default_model",
+        "supports_tools", "supports_image", "enabled",
+    }:
+        raise HTTPException(422, "Invalid custom API connection settings.")
+    try:
+        clean = validate_custom_api_connection(body)
+        if clean["base_url"] != existing["base_url"]:
+            # Invalidate the credential before changing its destination. If
+            # Keychain is unavailable, keep the old profile and key untouched.
+            delete_saved_credential(connection_id)
+            SESSION_PROVIDER_KEYS.pop(connection_id, None)
+            SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
+        previous, updated = update_custom_api_connection(connection_id, clean)
+    except CustomAPIConnectionError as error:
+        raise HTTPException(422, str(error)) from None
+    except KeychainError as error:
+        raise HTTPException(503, str(error)) from None
+    return {
+        **public_custom_api_connection(updated),
+        **credential_status(connection_id),
+    }
+
+
+@app.delete("/api/custom-api-connections/{connection_id}")
+def delete_custom_api_connection_endpoint(
+    connection_id: str, request: Request
+):
+    require_local_provider_request(request)
+    if not get_custom_api_connection(connection_id):
+        raise HTTPException(404, "Custom API connection not found.")
+    try:
+        delete_saved_credential(connection_id)
+        SESSION_PROVIDER_KEYS.pop(connection_id, None)
+        SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
+        deleted = delete_custom_api_connection(connection_id)
+    except KeychainError as error:
+        raise HTTPException(503, str(error)) from None
+    except CustomAPIConnectionError as error:
+        raise HTTPException(422, str(error)) from None
+    return {"deleted": bool(deleted)}
 
 
 @app.get("/api/provider-configuration")
@@ -807,26 +944,23 @@ def workflow_run_endpoint(run_id: str):
 
 @app.get("/api/providers")
 def provider_status():
-    return [
-        {
+    result = []
+    for provider_id, config in all_provider_configs().items():
+        result.append({
             "id": provider_id,
             "name": config["name"],
             "configuration": provider_preference(provider_id),
             "enabled": provider_enabled(provider_id),
             **credential_status(provider_id),
             "default_model": config["default_model"],
-            "display_model": config.get(
-                "display_model", config["default_model"]
-            ),
+            "display_model": config.get("display_model", config["default_model"]),
             "setup_url": config.get("setup_url"),
-            "key_variable": config["api_key"],
-            "models": [] if (
-                provider_id in EXTERNAL_CONNECTIONS
-                or not provider_enabled(provider_id)
-            ) else get_available_models(provider_id)
-        }
-        for provider_id, config in PROVIDERS.items()
-    ]
+            "key_variable": config.get("api_key"),
+            "custom_api": bool(config.get("custom_api")),
+            "models": [] if not provider_enabled(provider_id)
+                else get_available_models(provider_id),
+        })
+    return result
 
 
 @app.get("/api/tools")

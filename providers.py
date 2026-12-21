@@ -38,6 +38,12 @@ from provider_keychain import (
     read_saved_credential,
 )
 from openai import OpenAI
+from custom_api_connections import (
+    CustomAPIConnectionError,
+    custom_api_model_records,
+    get_custom_api_connection,
+    list_custom_api_connections,
+)
 
 load_dotenv(ENV_FILE, override=True)
 
@@ -163,20 +169,50 @@ for provider_id, (name, key, endpoint, guide) in EXTERNAL_CONNECTIONS.items():
 SESSION_PROVIDER_KEYS = {}
 SESSION_PROVIDER_VALIDATION = {}
 
+def provider_config(provider):
+    """Return one normalized configuration for built-in or user-defined APIs."""
+    if provider in PROVIDERS:
+        return PROVIDERS[provider]
+    record = get_custom_api_connection(provider)
+    if not record:
+        return None
+    return {
+        "name": record["name"],
+        "api_key": None,
+        "base_url": record["base_url"],
+        "default_model": record["default_model"],
+        "display_model": record["default_model"],
+        "recommended": [record["default_model"]],
+        "setup_url": None,
+        "custom_api": True,
+        "custom_record": record,
+    }
+
+
+def all_provider_configs():
+    configs = dict(PROVIDERS)
+    for record in list_custom_api_connections():
+        configs[record["id"]] = provider_config(record["id"])
+    return configs
+
+
+
 
 
 def credential_status(provider):
-    status = {
-        "keychain_supported": keychain_supported(),
-    }
+    config = provider_config(provider)
+    status = {"keychain_supported": keychain_supported()}
+    if config is None:
+        return {
+            **status, "configured": False, "credential_state": "missing",
+            "credential_source": "none", "can_remove_key": False,
+        }
 
     if provider in SESSION_PROVIDER_KEYS:
         return {
             **status,
             "configured": True,
-            "credential_state": SESSION_PROVIDER_VALIDATION.get(
-                provider, "unverified"
-            ),
+            "credential_state": SESSION_PROVIDER_VALIDATION.get(provider, "unverified"),
             "credential_source": "session",
             "can_remove_key": True,
         }
@@ -201,10 +237,8 @@ def credential_status(provider):
             "can_remove_key": True,
         }
 
-    configured = bool(
-        os.getenv(PROVIDERS[provider]["api_key"], "").strip()
-    )
-
+    env_name = config.get("api_key")
+    configured = bool(os.getenv(env_name, "").strip()) if env_name else False
     return {
         **status,
         "configured": configured,
@@ -221,15 +255,88 @@ def provider_key(provider):
     try:
         saved = read_saved_credential(provider)
     except KeychainError:
-        # Fail closed rather than silently using a different key.
         return ""
 
     if saved:
         return saved["key"]
 
-    return os.getenv(
-        PROVIDERS[provider]["api_key"], ""
-    ).strip()
+    config = provider_config(provider)
+    if not config or not config.get("api_key"):
+        return ""
+    return os.getenv(config["api_key"], "").strip()
+
+
+def provider_preference(provider):
+    config = provider_config(provider)
+    if config is not None and config.get("custom_api"):
+        record = config["custom_record"]
+        return {
+            "mode": "enabled" if record["enabled"] else "disabled",
+            "label": record["name"],
+        }
+    return preference(provider, PROVIDERS)
+
+
+def provider_enabled(provider):
+    config = provider_config(provider)
+    if config is None:
+        return False
+    if config.get("custom_api"):
+        return bool(config["custom_record"]["enabled"])
+    return is_enabled(provider, PROVIDERS)
+
+
+def get_provider_client(provider_name):
+    config = provider_config(provider_name)
+    if config is None:
+        raise ValueError("Unsupported provider")
+
+    if not provider_enabled(provider_name):
+        raise ValueError("This provider is disabled or removed.")
+
+    api_key = provider_key(provider_name)
+    if not api_key:
+        raise ValueError(f"{config['name']} API key is not configured")
+
+    if config.get("custom_api"):
+        # Custom endpoints are user-entered and validated as public HTTPS URLs.
+        # Never follow redirects or inherit proxy settings for credentialed calls.
+        return OpenAI(
+            api_key=api_key,
+            base_url=config["base_url"],
+            http_client=httpx.Client(
+                follow_redirects=False, trust_env=False
+            ),
+            timeout=45.0,
+            max_retries=0,
+        )
+
+    if provider_name == "gemini":
+        return OpenAI(
+            api_key=api_key,
+            base_url=config["base_url"],
+            timeout=45.0,
+            max_retries=0,
+        )
+
+    if provider_name in EXTERNAL_CONNECTIONS:
+        return OpenAI(api_key=api_key, base_url=config["base_url"],
+                      http_client=httpx.Client(follow_redirects=False), timeout=45.0)
+    return OpenAI(api_key=api_key, base_url=config["base_url"])
+
+
+def get_provider_model(provider_name):
+    config = provider_config(provider_name)
+    if config is None:
+        raise ValueError("Unsupported provider")
+
+    if not provider_enabled(provider_name):
+        raise ValueError("This provider is disabled or removed.")
+
+    model = config["default_model"]
+    if not model:
+        raise ValueError(f"No model configured for {config['name']}")
+    return model
 
 
 def is_listed_free_chat(model):
@@ -410,7 +517,8 @@ def free_plan_ids(provider, page):
 
 def rank_models(models, provider):
     """Prefer general-purpose agent capabilities, then provider preferences and usable context."""
-    preferred = PROVIDERS[provider]["recommended"]
+    config = provider_config(provider) or {}
+    preferred = config.get("recommended", [])
     def order(model):
         caps = model["capabilities"]
         return (not caps.get("tools"), not caps.get("image"),
@@ -441,6 +549,9 @@ def is_supported_chat_model(provider, model_id):
 
 
 def discover_free_models(provider="openrouter"):
+    config = provider_config(provider)
+    if config and config.get("custom_api"):
+        return get_available_models(provider)
     if provider in EXTERNAL_CONNECTIONS:
         models = external_free_models(provider)
     elif provider == "openrouter":
@@ -472,13 +583,17 @@ def discover_free_models(provider="openrouter"):
 
 
 def get_available_models(provider_name, *, strict=False):
-    if provider_name not in PROVIDERS:
+    config = provider_config(provider_name)
+    if config is None:
         raise ValueError("Unsupported provider")
 
     if not provider_enabled(provider_name):
         return []
 
-    config = PROVIDERS[provider_name]
+    if config.get("custom_api"):
+        return custom_api_model_records(config["custom_record"])
+
+    config = config
     api_key = provider_key(provider_name)
 
     if not api_key:

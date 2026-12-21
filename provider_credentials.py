@@ -33,7 +33,7 @@ class CredentialValidationError(Exception):
         self.status_code = status_code
 
 
-def validate_provider_key(provider, key, *, allow_unverified=False):
+def validate_provider_key(provider, key, *, allow_unverified=False, custom_endpoint=None):
     if (
         not isinstance(key, str)
         or not 1 <= len(key) <= 4096
@@ -45,7 +45,19 @@ def validate_provider_key(provider, key, *, allow_unverified=False):
             422, "Enter a valid API key."
         )
 
-    endpoint = VALIDATION_ENDPOINTS.get(provider)
+    if custom_endpoint is not None:
+        if allow_unverified is True:
+            return "unverified"
+        if (
+            not isinstance(custom_endpoint, str)
+            or not custom_endpoint.startswith("https://")
+            or len(custom_endpoint) > 2048
+            or any(ord(character) < 33 or ord(character) > 126 for character in custom_endpoint)
+        ):
+            raise CredentialValidationError(422, "The custom API endpoint is invalid.")
+        endpoint = (custom_endpoint.rstrip("/") + "/models", "Authorization", "data")
+    else:
+        endpoint = VALIDATION_ENDPOINTS.get(provider)
 
     if endpoint is None:
         if allow_unverified is True:
@@ -116,7 +128,18 @@ def validate_provider_key(provider, key, *, allow_unverified=False):
     valid = isinstance(payload, dict) and "error" not in payload
 
     if valid:
-        if provider in {"groq", "gemini"}:
+        if custom_endpoint is not None or provider == "groq":
+            models = payload.get(expected_field)
+            valid = (
+                isinstance(models, list)
+                and all(
+                    isinstance(item, dict)
+                    and isinstance(item.get("id"), str)
+                    and bool(item["id"])
+                    for item in models
+                )
+            )
+        elif provider == "gemini":
             valid = isinstance(payload.get(expected_field), list)
         elif provider == "openrouter":
             valid = isinstance(payload.get("data"), dict)

@@ -131,7 +131,14 @@ function openModelDiscovery() {
     openProviderManagement();
     return;
   }
-  document.getElementById("discovery-heading").textContent = (providerConfigs[selectedProvider]?.name || selectedProvider) + " free models";
+  const selectedConfig = providerConfigs[selectedProvider];
+  const customConnection = Boolean(selectedConfig?.custom_api);
+  document.getElementById("discovery-heading").textContent =
+    (selectedConfig?.name || selectedProvider) +
+    (customConnection ? " models" : " free models");
+  document.getElementById("check-models").hidden = customConnection;
+  document.getElementById("check-models").textContent =
+    customConnection ? "Refresh configured models" : "Check for free models";
   for (const link of modelDialog.querySelectorAll("[data-provider]")) {
     link.closest("li").hidden = link.dataset.provider !== selectedProvider;
   }
@@ -327,9 +334,13 @@ async function checkCatalog(showResults) {
     } catch { /* Browser storage is optional. */ }
     populateModelSelector();
     providerStatus.textContent = data.configured ? (selectedModel ? "● API key configured" : "No free default available") : "API key missing";
-    catalogStatus.textContent = discoveredModels.length
-      ? name + " · " + discoveredModels.length + " free-tier chat models. Account tier and rate limits apply."
-      : "No qualifying chat models found for " + name + ".";
+    catalogStatus.textContent = data.catalog_type === "configured"
+      ? (discoveredModels.length
+          ? name + " · " + discoveredModels.length + " manually configured models. Pricing and availability are controlled by the API service."
+          : "No models have been configured for " + name + ".")
+      : (discoveredModels.length
+          ? name + " · " + discoveredModels.length + " free-tier chat models. Account tier and rate limits apply."
+          : "No qualifying chat models found for " + name + ".");
     renderDiscoveredModels();
   } catch (error) {
     if (request !== catalogRequest || provider !== selectedProvider) return;
@@ -357,10 +368,16 @@ function populateModelSelector() {
   const defaultName = provider?.display_model || recommended?.name || "Best available";
   modelSelector.replaceChildren(new Option("Default · " + defaultName, "__default__"));
   for (const model of choices.values()) {
-    const tier = free.some(item => item.id === model.id) ? " · free tier" : " · check pricing";
+    const tier = provider?.custom_api
+      ? " · configured"
+      : free.some(item => item.id === model.id)
+        ? " · free tier" : " · check pricing";
     modelSelector.add(new Option((model.name || model.id) + tier, model.id));
   }
-  modelSelector.add(new Option("Check free models…", discoverOption));
+  modelSelector.add(new Option(
+    provider?.custom_api ? "Manage configured models…" : "Check free models…",
+    discoverOption
+  ));
   modelSelector.value = automaticModel ? "__default__" : selectedModel;
   updateModelDisplay();
 }
@@ -463,6 +480,202 @@ const managementDialog = document.getElementById("provider-management");
 const managementList = document.getElementById("provider-management-list");
 const managementStatus = document.getElementById("provider-management-status");
 
+const customAPIList = document.getElementById("custom-api-list");
+const customAPIForm = document.getElementById("custom-api-form");
+const customAPIStatus = document.getElementById("custom-api-status");
+const customAPIId = document.getElementById("custom-api-id");
+
+async function customAPIRequest(path = "", method = "GET", payload) {
+  const options = {method, cache: "no-store"};
+  if (payload !== undefined) {
+    options.headers = {"Content-Type": "application/json"};
+    options.body = JSON.stringify(payload);
+  }
+  const response = await fetch("/api/custom-api-connections" + path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || "Custom API request failed.");
+  return data;
+}
+
+function customAPIFormReset() {
+  customAPIForm.reset();
+  customAPIId.value = "";
+  document.getElementById("custom-api-key").required = true;
+  document.getElementById("custom-api-key-label").hidden = false;
+  document.getElementById("custom-api-unverified-label").hidden = false;
+  document.getElementById("custom-api-form-heading").textContent = "Add a custom API";
+  document.getElementById("save-custom-api").textContent = "Add connection";
+  document.getElementById("cancel-custom-api-edit").hidden = true;
+  customAPIStatus.textContent = "";
+}
+
+function editCustomAPIConnection(connection) {
+  customAPIId.value = connection.id;
+  document.getElementById("custom-api-name").value = connection.name;
+  document.getElementById("custom-api-base-url").value = connection.base_url;
+  document.getElementById("custom-api-model-ids").value = connection.model_ids.join("\n");
+  document.getElementById("custom-api-default-model").value = connection.default_model;
+  document.getElementById("custom-api-tools").checked = connection.supports_tools;
+  document.getElementById("custom-api-image").checked = connection.supports_image;
+  document.getElementById("custom-api-enabled").checked = connection.enabled;
+  document.getElementById("custom-api-key").value = "";
+  document.getElementById("custom-api-key").required = false;
+  document.getElementById("custom-api-key-label").hidden = true;
+  document.getElementById("custom-api-unverified-label").hidden = true;
+  document.getElementById("custom-api-form-heading").textContent = "Edit " + connection.name;
+  document.getElementById("save-custom-api").textContent = "Save changes";
+  document.getElementById("cancel-custom-api-edit").hidden = false;
+  customAPIStatus.textContent =
+    "Changing the base URL removes the previous credential. Reconnect the API after saving.";
+  customAPIForm.scrollIntoView({block: "nearest"});
+}
+
+function renderCustomAPIConnections(connections) {
+  customAPIList.replaceChildren();
+  if (!connections.length) {
+    const empty = document.createElement("p");
+    empty.textContent = "No custom API connections yet.";
+    customAPIList.append(empty);
+    return;
+  }
+
+  for (const connection of connections) {
+    const row = document.createElement("article");
+    row.className = "custom-api-connection";
+    const heading = document.createElement("strong");
+    heading.textContent = connection.name;
+    const endpoint = document.createElement("p");
+    endpoint.textContent = connection.base_url;
+    const details = document.createElement("small");
+    details.textContent =
+      connection.model_ids.length + " model(s) · " +
+      (connection.enabled ? "Enabled" : "Disabled") + " · " +
+      credentialLabel(connection);
+    row.append(heading, endpoint, details);
+
+    const actions = document.createElement("div");
+    actions.className = "provider-manager-actions";
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "refresh-usage";
+    edit.textContent = "Edit";
+    edit.onclick = () => editCustomAPIConnection(connection);
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "refresh-usage";
+    toggle.textContent = connection.enabled ? "Disable" : "Enable";
+    toggle.onclick = async () => {
+      toggle.disabled = true;
+      try {
+        const body = {
+          name: connection.name,
+          base_url: connection.base_url,
+          model_ids: connection.model_ids,
+          default_model: connection.default_model,
+          supports_tools: connection.supports_tools,
+          supports_image: connection.supports_image,
+          enabled: !connection.enabled
+        };
+        await customAPIRequest("/" + encodeURIComponent(connection.id), "PUT", body);
+        await refreshProviderStatus();
+        await loadCustomAPIConnections();
+        customAPIStatus.textContent = connection.enabled
+          ? "Connection disabled." : "Connection enabled.";
+      } catch (error) {
+        customAPIStatus.textContent = error.message;
+      } finally {
+        toggle.disabled = false;
+      }
+    };
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "refresh-usage";
+    remove.textContent = "Remove";
+    remove.onclick = async () => {
+      if (!confirm("Remove " + connection.name + " and its stored API credential?")) return;
+      remove.disabled = true;
+      try {
+        await customAPIRequest("/" + encodeURIComponent(connection.id), "DELETE");
+        await refreshProviderStatus();
+        await loadCustomAPIConnections();
+        customAPIFormReset();
+        customAPIStatus.textContent = "Connection and stored credential removed.";
+      } catch (error) {
+        customAPIStatus.textContent = error.message;
+      } finally {
+        remove.disabled = false;
+      }
+    };
+    actions.append(edit, toggle, remove);
+    row.append(actions);
+    customAPIList.append(row);
+  }
+}
+
+async function loadCustomAPIConnections() {
+  try {
+    const data = await customAPIRequest();
+    renderCustomAPIConnections(data.connections || []);
+  } catch (error) {
+    customAPIList.textContent = error.message;
+  }
+}
+
+customAPIForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = document.getElementById("save-custom-api");
+  button.disabled = true;
+  customAPIStatus.textContent = "Saving custom API connection…";
+  const modelIDs = document.getElementById("custom-api-model-ids").value
+    .split(/[\\n,]/).map(value => value.trim()).filter(Boolean);
+  const payload = {
+    name: document.getElementById("custom-api-name").value.trim(),
+    base_url: document.getElementById("custom-api-base-url").value.trim(),
+    model_ids: modelIDs,
+    default_model: document.getElementById("custom-api-default-model").value.trim(),
+    supports_tools: document.getElementById("custom-api-tools").checked,
+    supports_image: document.getElementById("custom-api-image").checked,
+    enabled: document.getElementById("custom-api-enabled").checked
+  };
+  try {
+    const editing = Boolean(customAPIId.value);
+    let connection;
+    if (editing) {
+      connection = await customAPIRequest(
+        "/" + encodeURIComponent(customAPIId.value), "PUT", payload
+      );
+    } else {
+      payload.key = document.getElementById("custom-api-key").value.trim();
+      payload.allow_unverified = document.getElementById("custom-api-unverified").checked;
+      connection = await customAPIRequest("", "POST", payload);
+    }
+    await refreshProviderStatus();
+    await loadCustomAPIConnections();
+    customAPIFormReset();
+    customAPIStatus.textContent = editing
+      ? "Custom API connection updated."
+      : "Custom API connection added.";
+    if (!editing && connection.id && connection.configured) {
+      selectedProvider = providerSelector.value = connection.id;
+      automaticModel = true;
+      selectedModel = "";
+      populateModelSelector();
+      managementDialog.close();
+      openModelDiscovery();
+    }
+  } catch (error) {
+    customAPIStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById("cancel-custom-api-edit").addEventListener(
+  "click", customAPIFormReset
+);
+
 let providerSettingsDirty = false;
 let providerDiscoveryLoaded = false;
 
@@ -556,6 +769,7 @@ async function openProviderManagement() {
     const configuration = await configurationRequest();
 
     for (const provider of Object.values(providerConfigs)) {
+      if (provider.custom_api) continue;
       const pref = configuration.providers[provider.id] || {
         mode: "auto", label: ""
       };
@@ -605,6 +819,7 @@ async function openProviderManagement() {
       row.append(title, mode, label, status, setup);
       managementList.append(row);
     }
+    await loadCustomAPIConnections();
   } catch (error) {
     managementStatus.textContent = error.message;
   }

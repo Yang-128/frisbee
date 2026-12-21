@@ -21,6 +21,15 @@ before saving an unverified key.
 Authentication does not establish free-tier eligibility,
 remaining quota or compatibility with a particular model.
 
+Custom API connections validate against the configured endpoint's
+`/models` route using Bearer authentication and the OpenAI-compatible
+`data: [{id: ...}]` response shape. The endpoint is the user-saved HTTPS
+base URL, never a directory-supplied destination. An API that does not expose
+that compatible model-list route can only be connected when the user
+explicitly selects the unverified option; Frisbee then skips validation and
+labels the credential unverified. This option does not test connectivity or
+guarantee chat compatibility.
+
 ## Security
 
 - Credential management is restricted to local, same-origin requests.

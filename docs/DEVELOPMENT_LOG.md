@@ -590,3 +590,13 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Preserved the vanilla JavaScript frontend, all existing coding-page DOM IDs, backend routes, provider configuration, chat orchestration, persistence, and approval behavior. No new runtime dependencies or static assets were introduced.
 - Kept the main page at 340 lines and appended the visual layer to the existing stylesheet so existing generated feature-map line references remain stable; no generated repository indexes were changed.
 - Validation performed: verified all 49 existing coding-page DOM IDs remain present, and verified the main HTML line count is unchanged. A browser-based visual check and the repository test suite were not available in this remote editing environment; CI verification is pending.
+
+
+## 2026-12-20 — Universal custom API connections and model scope
+
+- Added a local custom-connection registry for third-party services outside the curated provider directory. Profiles store display name, validated public HTTPS base URL, explicitly configured model IDs, a default model and user-declared tool/image capability flags. Credentials remain in the existing session/Keychain path and are never written into profile metadata.
+- Routed custom profiles through the shared provider ID, model, credential and OpenAI-compatible chat-client boundary. Custom models are exposed as user-configured models, not as free-tier discoveries. Disabled profiles fail closed.
+- Added same-origin local endpoints and Provider Manager controls to create, edit, enable/disable, and remove custom API connections. Custom profiles are managed separately from the curated provider discovery list.
+- Custom endpoint validation rejects non-HTTPS, embedded credentials, query/fragment components, local/private/reserved IP addresses and dot-segment paths. Credentialed HTTP requests do not follow redirects or inherit environment proxy settings. Changing the configured endpoint invalidates the prior credential.
+- Added regression tests for connection validation, CRUD persistence and file permissions, credential validation, custom provider dispatch metadata, and disabled-provider rejection.
+- Validation status at commit preparation: local project test suite and generated-index regeneration have not yet run in this GitHub-only environment. CI results will be recorded after PR creation.
