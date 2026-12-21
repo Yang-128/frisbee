@@ -213,6 +213,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         }
         authorization = make_public_source_authorization(revision, source_files)
         observed = {}
+        store = SimpleNamespace(save=Mock())
 
         class CapturingAdapter:
             def __init__(self, api_key, **kwargs):
@@ -239,8 +240,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         ):
             result = run_chain(
                 167, threading.Event(), lambda *_args, **_kwargs: None,
-                selections=[HYDROGEN], checkpoint_id=checkpoint_id,
-                store=SimpleNamespace(save=Mock()),
+                selections=[HYDROGEN], checkpoint_id=checkpoint_id, store=store,
                 source=lambda: (revision, source_files),
                 stage=stage, interval_for=lambda *_args: 1.0,
                 use_github_source=True, authorized_checkpoint=checkpoint,
