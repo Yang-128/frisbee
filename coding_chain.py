@@ -249,14 +249,17 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             history_before_sanitization = [dict(item) for item in history]
             assert_safe_history(history)
             _sanitize_hydrogen_interaction_history(history)
-            if history != history_before_sanitization:
-                # Persist cleanup before model handoff; verified workspace files
-                # remain untouched and continue to be the recovery source.
-                store.save(identifier, number, revision, current, history)
+            history_sanitization_changed = history != history_before_sanitization
+        else:
+            history_sanitization_changed = False
         if authorized_checkpoint_version is not None:
             from external_development import snapshot_version
             if snapshot_version(current) != authorized_checkpoint_version:
                 raise CodingError("The authorized checkpoint snapshot changed before worker initialization.")
+        if hydrogen_selected and history_sanitization_changed:
+            # Persist cleanup only after the checkpoint snapshot's authorization
+            # version is confirmed, and before any model handoff.
+            store.save(identifier, number, revision, current, history)
     issue_snapshot = None
     if hydrogen_selected:
         from gemini_hydrogen_free import assert_safe_text
