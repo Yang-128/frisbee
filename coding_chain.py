@@ -143,6 +143,47 @@ def client_for(provider):
     return get_provider_client(provider).with_options(max_retries=0, timeout=45)
 
 
+
+_HYDROGEN_CURSOR_FIELDS = (
+    "provider_interaction_id",
+    "provider_interaction_created_at",
+    "provider_continuation_token",
+    "provider_continuation_pending",
+)
+
+
+def _sanitize_hydrogen_interaction_history(history):
+    """Remove every invalid/expired stored-Interaction cursor from checkpoint history."""
+    from gemini_hydrogen_free import interaction_cursor_is_fresh
+
+    changed = False
+    for item in history:
+        if not any(key in item for key in _HYDROGEN_CURSOR_FIELDS):
+            continue
+        interaction_id = item.get("provider_interaction_id")
+        created_at = item.get("provider_interaction_created_at")
+        pending = item.get("provider_continuation_pending")
+        token = item.get("provider_continuation_token")
+        valid = (
+            isinstance(interaction_id, str) and 1 <= len(interaction_id) <= 256
+            and not any(ord(char) < 32 or ord(char) == 127 for char in interaction_id)
+            and type(pending) is bool
+            and interaction_cursor_is_fresh(created_at)
+        )
+        if pending is True:
+            valid = valid and isinstance(token, str) and 1 <= len(token) <= 8192
+        elif token is not None:
+            valid = valid and isinstance(token, str) and 1 <= len(token) <= 8192
+        if isinstance(token, str):
+            valid = valid and not any(ord(char) < 32 or ord(char) == 127 for char in token)
+        if not valid:
+            for key in _HYDROGEN_CURSOR_FIELDS:
+                if key in item:
+                    item.pop(key, None)
+                    changed = True
+    return changed
+
+
 def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
               store=None, source=None, stage=run_issue,
               validate=authorize, interval_for=model_interval, client=client_for,
@@ -201,11 +242,17 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
                 or record.get("revision") != revision):
             raise CodingError("Checkpoint issue or base commit does not match this checkout.")
         current = record["files"]
-        history = record["history"]
+        history = [dict(item) for item in record["history"]]
         if hydrogen_selected:
-            from gemini_hydrogen_free import assert_safe_history, assert_safe_snapshot, safe_tool_result
+            from gemini_hydrogen_free import assert_safe_history, assert_safe_snapshot
             current = assert_safe_snapshot(current)
+            history_before_sanitization = [dict(item) for item in history]
             assert_safe_history(history)
+            _sanitize_hydrogen_interaction_history(history)
+            if history != history_before_sanitization:
+                # Persist cleanup before model handoff; verified workspace files
+                # remain untouched and continue to be the recovery source.
+                store.save(identifier, number, revision, current, history)
         if authorized_checkpoint_version is not None:
             from external_development import snapshot_version
             if snapshot_version(current) != authorized_checkpoint_version:
@@ -256,44 +303,31 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             if rev != revision:
                 raise CodingError("Stage source commit changed.")
             if hydrogen_selected:
-                from gemini_hydrogen_free import assert_safe_snapshot, safe_tool_result
+                from gemini_hydrogen_free import assert_safe_history, assert_safe_snapshot
                 files = assert_safe_snapshot(files)
-                assert_safe_history([progress])
-            store.save(identifier, number, revision, files, stage_history + [progress])
+                next_history = [dict(item) for item in stage_history] + [dict(progress)]
+                assert_safe_history(next_history)
+                _sanitize_hydrogen_interaction_history(next_history)
+            else:
+                next_history = stage_history + [progress]
+            store.save(identifier, number, revision, files, next_history)
             current = files
-            history = (stage_history + [progress])[-12:]
+            history = next_history[-12:]
             emit("checkpoint", {"id": identifier, "changed_paths": progress.get("changed_paths", []),
                                 "model": model, "reason": progress.get("reason")})
 
         interaction_id = None
         continuation_token = None
+        created_at = None
         if hydrogen_selected and history:
             previous = history[-1]
             if (previous.get("provider") == provider and previous.get("model") == model
-                    and isinstance(previous.get("provider_interaction_id"), str)):
+                    and previous.get("provider_continuation_pending") is True):
+                # Full-history sanitation is authoritative. Only the latest
+                # matching, fresh pending record can supply an SDK resume cursor.
+                interaction_id = previous.get("provider_interaction_id")
+                continuation_token = previous.get("provider_continuation_token")
                 created_at = previous.get("provider_interaction_created_at")
-                from gemini_hydrogen_free import interaction_cursor_is_fresh
-                # AI Studio Free Tier stored Interactions live for one day.
-                # The adapter uses a 20-hour safety window before reusing a cursor.
-                token = previous.get("provider_continuation_token")
-                cursor_pending = previous.get("provider_continuation_pending") is True
-                cursor_fresh = interaction_cursor_is_fresh(created_at)
-                if (cursor_fresh and cursor_pending
-                        and isinstance(token, str) and token):
-                    # Only an explicit, unexpired SDK continuation token can resume
-                    # an interrupted stream. Completed tool cycles start fresh.
-                    interaction_id = previous["provider_interaction_id"]
-                    continuation_token = token
-                elif cursor_pending:
-                    # Expired or incomplete pending cursor state is host-only and
-                    # must not leak into the model handoff or future checkpoint.
-                    for key in (
-                        "provider_interaction_id",
-                        "provider_interaction_created_at",
-                        "provider_continuation_token",
-                        "provider_continuation_pending",
-                    ):
-                        previous.pop(key, None)
 
         def make_client():
             if hydrogen_selected:

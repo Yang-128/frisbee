@@ -273,6 +273,148 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
             "Checkpoint recovery must not replay or roll back the completed host edit.",
         )
 
+    def test_hydrogen_resume_sanitizes_all_checkpoint_history_before_handoff_and_persistence(self):
+        from datetime import datetime, timedelta, timezone
+        from github_coding import make_public_source_authorization
+
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        fresh = (now - timedelta(hours=2)).isoformat()
+        expired = (now - timedelta(hours=20)).isoformat()
+        future = (now + timedelta(seconds=1)).isoformat()
+        revision = "a" * 40
+        source_files = {
+            "app.py": "from chat import respond\\n",
+            "chat.py": "def respond(): return 'source'\\n",
+            "scripts/check.py": "pass\\n",
+        }
+        checkpoint_files = {**source_files, "chat.py": "def respond(): return 'already-applied host edit'\\n"}
+        def cursor(created, pending=True, token="cursor"):
+            return {
+                "provider_interaction_id": "interaction-" + str(created),
+                "provider_interaction_created_at": created,
+                "provider_continuation_token": token,
+                "provider_continuation_pending": pending,
+            }
+        history = [
+            {"summary": "older expired pending", **cursor(expired)},
+            {"summary": "earlier expired completed", **cursor(expired, False)},
+            {"summary": "missing timestamp", "provider_interaction_id": "missing-time",
+             "provider_continuation_pending": False},
+            {"summary": "malformed timestamp", **cursor("not-a-timestamp")},
+            {"summary": "naive timestamp", **cursor("2026-12-20T10:00:00")},
+            {"summary": "future timestamp", **cursor(future)},
+            {"summary": "exact cutoff", **cursor(expired)},
+            {"summary": "fresh completed", **cursor(fresh, False, token=None)},
+            {"summary": "fresh pending", **cursor(fresh)},
+        ]
+        history[7].pop("provider_continuation_token")
+        checkpoint = {"id": "d" * 32, "issue": 167, "revision": revision,
+                      "files": checkpoint_files, "history": history}
+        authorization = make_public_source_authorization(revision, source_files)
+        observed = {}
+        store = SimpleNamespace(save=Mock())
+
+        class CapturingAdapter:
+            def __init__(self, api_key, **kwargs):
+                observed["adapter_kwargs"] = kwargs
+
+        def stage(number, stop, emit, *, initial, handoff, client_factory, checkpoint, **kwargs):
+            observed["initial"] = initial
+            observed["handoff"] = handoff
+            client_factory()
+            checkpoint(revision, initial, {
+                "provider": "gemini", "model": "gemini-4-hydrogen",
+                "summary": "fresh stage checkpoint", "reason": "fixture",
+            })
+            return {"status": "review", "reason": "sanitization fixture", "patch": ""}
+
+        with (
+            patch("gemini_hydrogen_free._utc_now", return_value=now),
+            patch("github_coding.github_connected", return_value=True),
+            patch("github_coding.repository_is_public", return_value=True),
+            patch("providers.provider_key", return_value="fixture-key"),
+            patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED),
+            patch("gemini_hydrogen_free.GeminiHydrogenFreeAdapter", CapturingAdapter),
+            patch("coding_chain.hydrogen_quota_info", return_value={"source": "unknown"}),
+            patch("coding_chain.fetch_issue", return_value={
+                "number": 167, "title": "Fixture issue", "body": "Resume from checkpoint.",
+            }),
+        ):
+            result = run_chain(
+                167, threading.Event(), lambda *_args, **_kwargs: None,
+                selections=[HYDROGEN], checkpoint_id=checkpoint["id"], store=store,
+                source=lambda: (revision, source_files), stage=stage,
+                interval_for=lambda *_args: 1.0, use_github_source=True,
+                authorized_checkpoint=checkpoint, source_authorization=authorization,
+            )
+
+        cursor_keys = {
+            "provider_interaction_id", "provider_interaction_created_at",
+            "provider_continuation_token", "provider_continuation_pending",
+        }
+        self.assertEqual(result["status"], "review")
+        self.assertEqual(observed["initial"]["chat.py"], checkpoint_files["chat.py"])
+        self.assertEqual(observed["adapter_kwargs"]["previous_interaction_id"],
+                         history[-1]["provider_interaction_id"])
+        self.assertEqual(observed["adapter_kwargs"]["continuation_token"], "cursor")
+        self.assertEqual(observed["adapter_kwargs"]["previous_interaction_created_at"], fresh)
+        for index in range(7):
+            self.assertTrue(cursor_keys.isdisjoint(history[index]), (index, history[index]))
+        self.assertTrue(cursor_keys.isdisjoint(observed["handoff"][0]))
+        self.assertTrue(cursor_keys.isdisjoint(observed["handoff"][1]))
+        self.assertEqual(observed["handoff"][-1]["provider_interaction_id"],
+                         history[-1]["provider_interaction_id"])
+        self.assertGreaterEqual(store.save.call_count, 2)
+        persisted = store.save.call_args_list[-1].args[-1]
+        for record in persisted:
+            if record.get("summary") in {
+                "older expired pending", "earlier expired completed", "missing timestamp",
+                "malformed timestamp", "naive timestamp", "future timestamp", "exact cutoff",
+            }:
+                self.assertTrue(cursor_keys.isdisjoint(record))
+        self.assertEqual(store.save.call_args_list[0].args[3]["chat.py"], checkpoint_files["chat.py"])
+        self.assertEqual(checkpoint["files"]["chat.py"], checkpoint_files["chat.py"])
+
+    def test_fresh_completed_interaction_cursor_is_not_reused_for_continuation(self):
+        from datetime import datetime, timedelta, timezone
+        from github_coding import make_public_source_authorization
+
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        created = (now - timedelta(hours=1)).isoformat()
+        revision = "a" * 40
+        source_files = {"app.py": "pass\\n", "chat.py": "pass\\n", "scripts/check.py": "pass\\n"}
+        checkpoint = {
+            "id": "e" * 32, "issue": 167, "revision": revision, "files": source_files,
+            "history": [{"provider": "gemini", "model": "gemini-4-hydrogen",
+                         "summary": "completed", "provider_interaction_id": "completed-id",
+                         "provider_interaction_created_at": created,
+                         "provider_continuation_pending": False}],
+        }
+        observed = {}
+        class CapturingAdapter:
+            def __init__(self, api_key, **kwargs): observed.update(kwargs)
+        def stage(number, stop, emit, *, client_factory, **kwargs):
+            client_factory()
+            return {"status": "review", "reason": "fixture", "patch": ""}
+        with (
+            patch("gemini_hydrogen_free._utc_now", return_value=now),
+            patch("github_coding.github_connected", return_value=True),
+            patch("github_coding.repository_is_public", return_value=True),
+            patch("providers.provider_key", return_value="fixture-key"),
+            patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED),
+            patch("gemini_hydrogen_free.GeminiHydrogenFreeAdapter", CapturingAdapter),
+            patch("coding_chain.hydrogen_quota_info", return_value={"source": "unknown"}),
+            patch("coding_chain.fetch_issue", return_value={"number": 167, "title": "x", "body": ""}),
+        ):
+            run_chain(167, threading.Event(), lambda *_a, **_k: None,
+                      selections=[HYDROGEN], checkpoint_id=checkpoint["id"],
+                      store=SimpleNamespace(save=Mock()), source=lambda: (revision, source_files),
+                      stage=stage, interval_for=lambda *_a: 1.0, use_github_source=True,
+                      authorized_checkpoint=checkpoint,
+                      source_authorization=make_public_source_authorization(revision, source_files))
+        self.assertIsNone(observed["previous_interaction_id"])
+        self.assertIsNone(observed["continuation_token"])
+
     def test_sensitive_issue_text_is_rejected_before_source_retrieval(self):
         body = StartApprovalRequest(
             issue=167, approved=True, consent_id="f" * 32,
