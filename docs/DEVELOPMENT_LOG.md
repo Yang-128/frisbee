@@ -1071,3 +1071,13 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Workspace snapshot files and unrelated history fields are preserved. Recovery starts from the verified local workspace checkpoint; completed host-mediated operations are not replayed. Fresh pending cursor reuse remains limited to the latest matching Hydrogen provider/model record.
 - Regression matrix covers latest and earlier expired pending cursors, earlier expired completed cursors, multiple expired records, missing/malformed/naive/future timestamps, exact 20-hour boundary, fresh pending and completed records, mixed history, durable checkpoint persistence, model handoff, adapter arguments and preservation of completed workspace edits.
 - Python 3.11 exact-head focused suites passed on the current implementation candidate; full repository validation and generated-index refresh are being finalized. Do not interpret this interim note as a complete CI pass.
+
+## 2026-12-20 — F-03-R2 exact-candidate validation
+
+- Implementation and documentation/index candidate: `a28833b272bf4d8578bd874d7241356451e5abbc`.
+- Exact-head push workflow [#2159](https://github.com/Yang-128/frisbee/actions/runs/50705343892) and pull-request workflow [#2160](https://github.com/Yang-128/frisbee/actions/runs/50705348727) both completed successfully.
+- Python 3.11 and Python 3.12 each passed all focused suites and the complete repository suite (**679 tests, OK**). The Hydrogen quota/continuation group passed **74 tests** and the Hydrogen selection/authorization group passed **23 tests** in each interpreter.
+- The production Coding Mode image built successfully, passed the Docker isolation smoke test, imported `commonmark` inside the image, and passed the complete in-image check suite (**679 tests, OK**).
+- Generated repository indexes, PR diff whitespace, patch whitespace, frontend lifecycle tests and frontend syntax checks passed on the exact candidate.
+- No live Google API call, account inspection, billing mutation, or Hydrogen inference was performed. The 20-hour policy boundary and cursor lifecycle were verified with deterministic synthetic fixtures only; external Free Tier/policy acceptance gates remain separate.
+- PR #155 remains open and draft. No merge or readiness transition was performed.
