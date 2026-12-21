@@ -185,7 +185,7 @@
 - **L35** Verified Free Tier developer candidate: `def hydrogen_free_candidate():`
 - **L54** Project/model-specific quota values and unknown state: `def hydrogen_quota_info(verification=None):`
 - **L102** Dispatch-time project and model revalidation: `def authorize(selection):`
-- **L146** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
+- **L188** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
 
 ### Normal Chat exclusion — `chat.py`
 
