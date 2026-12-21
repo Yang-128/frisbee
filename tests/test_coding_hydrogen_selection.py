@@ -363,7 +363,9 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
             self.assertTrue(cursor_keys.isdisjoint(initial_persisted[index]),
                             (index, initial_persisted[index]))
         self.assertTrue(cursor_keys.isdisjoint(observed["handoff"][0]))
-        self.assertTrue(cursor_keys.isdisjoint(observed["handoff"][1]))
+        self.assertEqual(observed["handoff"][1]["provider_interaction_id"],
+                         history[-2]["provider_interaction_id"],
+                         "Fresh completed Interaction metadata is retained but not resumed.")
         self.assertEqual(observed["handoff"][-1]["provider_interaction_id"],
                          history[-1]["provider_interaction_id"])
         self.assertGreaterEqual(store.save.call_count, 2)
