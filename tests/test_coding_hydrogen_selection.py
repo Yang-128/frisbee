@@ -358,8 +358,10 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
                          history[-1]["provider_interaction_id"])
         self.assertEqual(observed["adapter_kwargs"]["continuation_token"], "cursor")
         self.assertEqual(observed["adapter_kwargs"]["previous_interaction_created_at"], fresh)
+        initial_persisted = store.save.call_args_list[0].args[-1]
         for index in range(7):
-            self.assertTrue(cursor_keys.isdisjoint(history[index]), (index, history[index]))
+            self.assertTrue(cursor_keys.isdisjoint(initial_persisted[index]),
+                            (index, initial_persisted[index]))
         self.assertTrue(cursor_keys.isdisjoint(observed["handoff"][0]))
         self.assertTrue(cursor_keys.isdisjoint(observed["handoff"][1]))
         self.assertEqual(observed["handoff"][-1]["provider_interaction_id"],
