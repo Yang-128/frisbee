@@ -811,8 +811,10 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 16 | function | `parse_lock` |
 | 19 | function | `parse_lock.finish` |
 | 47 | function | `manifest_roots` |
-| 74 | function | `verify_installed` |
-| 89 | function | `main` |
+| 55 | function | `manifest_roots.add` |
+| 85 | function | `verify_manifest_coverage` |
+| 101 | function | `verify_installed` |
+| 116 | function | `main` |
 
 ### `storage.py`
 
@@ -1303,6 +1305,17 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1019 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id.cancel_after_checkpoint` |
 | 1034 | function | `CodingRouteTests.test_fresh_pr_authorizations_revalidate_cached_result_and_fail_closed_on_remote_state` |
 | 1077 | function | `CodingRouteTests.test_fresh_publish_authorization_revalidates_cached_success_and_caches_failure` |
+
+### `tests/test_coding_worker_dependencies.py`
+
+| Line | Kind | Symbol |
+|---:|---|---|
+| 11 | class | `CodingWorkerDependencyLockTests` |
+| 12 | function | `CodingWorkerDependencyLockTests.write` |
+| 17 | function | `CodingWorkerDependencyLockTests.test_lock_entries_require_exact_versions_and_sha256_hashes` |
+| 37 | function | `CodingWorkerDependencyLockTests.test_source_manifest_versions_must_match_lock_across_includes` |
+| 61 | function | `CodingWorkerDependencyLockTests.test_conflicting_or_unpinned_direct_inputs_fail_closed` |
+| 75 | function | `CodingWorkerDependencyLockTests.test_installed_inventory_must_match_every_application_package` |
 
 ### `tests/test_document_generation.py`
 

@@ -320,6 +320,10 @@
 - `external_development`
 - `terminal_runner`
 
+### `tests/test_coding_worker_dependencies.py`
+
+- No imports of other local Python modules detected.
+
 ### `tests/test_document_generation.py`
 
 - `app`
