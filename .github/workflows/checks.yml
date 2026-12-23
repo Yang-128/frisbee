@@ -25,8 +25,6 @@ jobs:
   checks:
     name: checks (Python ${{ matrix.python-version }})
     needs: coding-lock
-    permissions:
-      contents: write
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -76,17 +74,6 @@ jobs:
 
       - name: Regenerate repository indexes
         run: python scripts/generate_code_map.py
-      - uses: actions/upload-artifact@v4
-        if: matrix.python-version == '3.12'
-        with:
-          name: final-generated-repository-indexes
-          path: |
-            docs/REPOSITORY_MAP.md
-            docs/DEPENDENCY_MAP.md
-            docs/FUNCTION_INDEX.md
-            docs/FEATURE_CODE_MAP.md
-          if-no-files-found: error
-          retention-days: 1
       - name: Verify generated repository indexes
         shell: bash
         run: |
@@ -97,17 +84,9 @@ jobs:
           python scripts/generate_code_map.py
           if ! git diff --quiet -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md; then INDEX_DRIFT=1; fi
           if [ "$INDEX_DRIFT" -ne 0 ]; then
-            if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/feature/coding-github-memory-bridge" ]; then
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git add docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
-              git commit -m "Regenerate function index for cursor handoff regression"
-              git push origin HEAD:refs/heads/feature/coding-github-memory-bridge
-            else
-              echo "::error::Generated repository indexes are stale; update them in the source branch."
-              git --no-pager diff -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
-              exit 1
-            fi
+            echo "::error::Generated repository indexes are stale; update them in the source branch."
+            git --no-pager diff -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
+            exit 1
           fi
 
   coding-image:
