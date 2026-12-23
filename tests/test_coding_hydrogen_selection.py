@@ -454,7 +454,10 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
                     }
                     authorization = make_public_source_authorization(revision, source_files)
                     observed = {}
-                    store = SimpleNamespace(save=Mock())
+                    events = []
+                    store = SimpleNamespace(save=Mock(
+                        side_effect=lambda *_args, **_kwargs: events.append("persist"),
+                    ))
 
                     class CapturingAdapter:
                         def __init__(self, api_key, **kwargs):
@@ -462,6 +465,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
 
                     def stage(number, stop, emit, *, initial, handoff, client_factory,
                               checkpoint, **kwargs):
+                        events.append("handoff")
                         observed["initial"] = initial
                         observed["handoff"] = handoff
                         client_factory()
@@ -505,6 +509,8 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
                                      "opaque.cursor-token_value/segment")
                     self.assertEqual(observed["adapter_kwargs"]["previous_interaction_created_at"], fresh)
                     self.assertEqual(store.save.call_count, 1)
+                    self.assertEqual(events, ["persist", "handoff"],
+                                     "Sanitized checkpoint history must be persisted before provider handoff.")
                     persisted = store.save.call_args.args[-1]
                     self.assertTrue(cursor_fields.isdisjoint(persisted[0]))
                     self.assertEqual(persisted[0]["unrelated_metadata"], {"keep": True})
