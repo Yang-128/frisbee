@@ -73,6 +73,17 @@ jobs:
 
       - name: Regenerate repository indexes
         run: python scripts/generate_code_map.py
+      - uses: actions/upload-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name: final-generated-repository-indexes
+          path: |
+            docs/REPOSITORY_MAP.md
+            docs/DEPENDENCY_MAP.md
+            docs/FUNCTION_INDEX.md
+            docs/FEATURE_CODE_MAP.md
+          if-no-files-found: error
+          retention-days: 1
       - name: Verify generated repository indexes
         shell: bash
         run: |
