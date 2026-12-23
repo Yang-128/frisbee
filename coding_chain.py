@@ -8,6 +8,11 @@ from coding_checkpoints import CheckpointStore
 from terminal_runner import CodingError, CodingCancelled, committed_source
 from github_coding import github_connected, remote_source
 from workplace_memory import search_project_memory
+from coding_cursor import (
+    MAX_CONTINUATION_TOKEN_LENGTH,
+    MAX_INTERACTION_ID_LENGTH,
+    valid_cursor_component,
+)
 
 SUPPORTED = ("gemini", "groq", "openrouter")
 MAX_STAGES = 3
@@ -153,30 +158,30 @@ _HYDROGEN_CURSOR_FIELDS = (
 
 
 def _sanitize_hydrogen_interaction_history(history):
-    """Remove every invalid/expired stored-Interaction cursor from checkpoint history."""
+    """Remove invalid stored-Interaction cursor pairs from every checkpoint record."""
     from gemini_hydrogen_free import interaction_cursor_is_fresh
 
     changed = False
     for item in history:
         if not any(key in item for key in _HYDROGEN_CURSOR_FIELDS):
             continue
-        valid = all(key in item for key in _HYDROGEN_CURSOR_FIELDS)
         interaction_id = item.get("provider_interaction_id")
         created_at = item.get("provider_interaction_created_at")
         pending = item.get("provider_continuation_pending")
         token = item.get("provider_continuation_token")
-        valid = valid and (
-            isinstance(interaction_id, str) and 1 <= len(interaction_id) <= 256
-            and not any(ord(char) < 32 or ord(char) == 127 for char in interaction_id)
-            and type(pending) is bool
+        valid = (
+            all(key in item for key in _HYDROGEN_CURSOR_FIELDS)
+            and valid_cursor_component(interaction_id, maximum=MAX_INTERACTION_ID_LENGTH)
             and interaction_cursor_is_fresh(created_at)
+            and type(pending) is bool
+            and (
+                valid_cursor_component(token, maximum=MAX_CONTINUATION_TOKEN_LENGTH)
+                if pending is True
+                else token is None or valid_cursor_component(
+                    token, maximum=MAX_CONTINUATION_TOKEN_LENGTH,
+                )
+            )
         )
-        if pending is True:
-            valid = valid and isinstance(token, str) and 1 <= len(token) <= 8192
-        elif token is not None:
-            valid = valid and isinstance(token, str) and 1 <= len(token) <= 8192
-        if isinstance(token, str):
-            valid = valid and not any(ord(char) < 32 or ord(char) == 127 for char in token)
         if not valid:
             for key in _HYDROGEN_CURSOR_FIELDS:
                 if key in item:

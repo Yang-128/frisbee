@@ -383,6 +383,135 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertEqual(store.save.call_args_list[0].args[3]["chat.py"], checkpoint_files["chat.py"])
         self.assertEqual(checkpoint["files"]["chat.py"], checkpoint_files["chat.py"])
 
+    def test_cursor_component_adversarial_matrix_recovers_from_verified_checkpoint(self):
+        from copy import deepcopy
+        from datetime import datetime, timedelta, timezone
+        from external_development import snapshot_version
+        from github_coding import make_public_source_authorization
+
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        fresh = (now - timedelta(hours=2)).isoformat()
+        revision = "a" * 40
+        source_files = {
+            "app.py": "from chat import respond\n",
+            "chat.py": "def respond(): return 'source'\n",
+            "scripts/check.py": "pass\n",
+        }
+        checkpoint_files = {
+            **source_files,
+            "chat.py": "def respond(): return 'already-applied host edit'\n",
+        }
+        cursor_fields = {
+            "provider_interaction_id", "provider_interaction_created_at",
+            "provider_continuation_token", "provider_continuation_pending",
+        }
+        cases = (
+            ("C0", "bad\x01cursor"), ("DEL", "bad\x7f"),
+            ("C1-start", "bad\x80"), ("C1-end", "bad\x9f"),
+            ("empty", ""), ("over-limit", None), ("non-string", 17),
+        )
+        for component in ("provider_interaction_id", "provider_continuation_token"):
+            maximum = 256 if component == "provider_interaction_id" else 8192
+            for label, bad_value in cases:
+                with self.subTest(component=component, case=label):
+                    if label == "over-limit":
+                        bad_value = "x" * (maximum + 1)
+                    invalid_record = {
+                        "provider": "gemini", "model": "gemini-4-hydrogen",
+                        "summary": "Invalid historical provider cursor",
+                        "unrelated_metadata": {"keep": True},
+                        "recent_actions": [{
+                            "operation": "replace", "path": "chat.py", "result": "changed",
+                        }],
+                        "provider_interaction_id": "historical-interaction",
+                        "provider_interaction_created_at": fresh,
+                        "provider_continuation_token": "historical-token",
+                        "provider_continuation_pending": True,
+                    }
+                    invalid_record[component] = bad_value
+                    completed = {
+                        "provider": "gemini", "model": "gemini-4-hydrogen",
+                        "summary": "Fresh completed Interaction remains audit evidence",
+                        "provider_interaction_id": "completed-interaction",
+                        "provider_interaction_created_at": fresh,
+                        "provider_continuation_token": None,
+                        "provider_continuation_pending": False,
+                    }
+                    pending = {
+                        "provider": "gemini", "model": "gemini-4-hydrogen",
+                        "summary": "Fresh valid pending Interaction remains resumable",
+                        "provider_interaction_id": "interaction_opaque-123",
+                        "provider_interaction_created_at": fresh,
+                        "provider_continuation_token": "opaque.cursor-token_value/segment",
+                        "provider_continuation_pending": True,
+                    }
+                    history = [invalid_record, completed, pending]
+                    original_history = deepcopy(history)
+                    checkpoint_id = "d" * 32
+                    checkpoint = {
+                        "id": checkpoint_id, "issue": 167, "revision": revision,
+                        "files": checkpoint_files, "history": history,
+                    }
+                    authorization = make_public_source_authorization(revision, source_files)
+                    observed = {}
+                    store = SimpleNamespace(save=Mock())
+
+                    class CapturingAdapter:
+                        def __init__(self, api_key, **kwargs):
+                            observed["adapter_kwargs"] = kwargs
+
+                    def stage(number, stop, emit, *, initial, handoff, client_factory,
+                              checkpoint, **kwargs):
+                        observed["initial"] = initial
+                        observed["handoff"] = handoff
+                        client_factory()
+                        return {"status": "review", "reason": "cursor recovery fixture", "patch": ""}
+
+                    with (
+                        patch("gemini_hydrogen_free._utc_now", return_value=now),
+                        patch("github_coding.github_connected", return_value=True),
+                        patch("github_coding.repository_is_public", return_value=True),
+                        patch("providers.provider_key", return_value="fixture-key"),
+                        patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED),
+                        patch("gemini_hydrogen_free.GeminiHydrogenFreeAdapter", CapturingAdapter),
+                        patch("coding_chain.hydrogen_quota_info", return_value={"source": "unknown"}),
+                        patch("coding_chain.fetch_issue", return_value={
+                            "number": 167, "title": "Fixture issue",
+                            "body": "Resume from the verified workspace checkpoint.",
+                        }),
+                    ):
+                        result = run_chain(
+                            167, threading.Event(), lambda *_args, **_kwargs: None,
+                            selections=[HYDROGEN], checkpoint_id=checkpoint_id, store=store,
+                            source=lambda: (revision, source_files), stage=stage,
+                            interval_for=lambda *_args: 1.0, use_github_source=True,
+                            authorized_checkpoint=checkpoint,
+                            authorized_checkpoint_version=snapshot_version(checkpoint_files),
+                            source_authorization=authorization,
+                        )
+
+                    self.assertEqual(result["status"], "review")
+                    self.assertEqual(observed["initial"]["chat.py"],
+                                     "def respond(): return 'already-applied host edit'\n")
+                    self.assertEqual(observed["handoff"][0]["summary"],
+                                     "Invalid historical provider cursor")
+                    self.assertTrue(cursor_fields.isdisjoint(observed["handoff"][0]))
+                    self.assertEqual(observed["handoff"][0]["unrelated_metadata"], {"keep": True})
+                    self.assertEqual(observed["handoff"][1]["provider_interaction_id"],
+                                     "completed-interaction")
+                    self.assertEqual(observed["adapter_kwargs"]["previous_interaction_id"],
+                                     "interaction_opaque-123")
+                    self.assertEqual(observed["adapter_kwargs"]["continuation_token"],
+                                     "opaque.cursor-token_value/segment")
+                    self.assertEqual(observed["adapter_kwargs"]["previous_interaction_created_at"], fresh)
+                    self.assertEqual(store.save.call_count, 1)
+                    persisted = store.save.call_args.args[-1]
+                    self.assertTrue(cursor_fields.isdisjoint(persisted[0]))
+                    self.assertEqual(persisted[0]["unrelated_metadata"], {"keep": True})
+                    self.assertEqual(checkpoint["files"], checkpoint_files)
+                    self.assertEqual(checkpoint["history"], original_history,
+                                     "The authorized checkpoint object must not be mutated.")
+
     def test_fresh_completed_interaction_cursor_is_not_reused_for_continuation(self):
         from datetime import datetime, timedelta, timezone
         from github_coding import make_public_source_authorization

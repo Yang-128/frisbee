@@ -15,6 +15,12 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
+from coding_cursor import (
+    MAX_CONTINUATION_TOKEN_LENGTH as _MAX_CONTINUATION_TOKEN_LENGTH,
+    MAX_INTERACTION_ID_LENGTH as _MAX_INTERACTION_ID_LENGTH,
+    valid_cursor_component as _valid_cursor_component,
+)
+
 import httpx
 
 MODEL_ID = "gemini-4-hydrogen"
@@ -154,7 +160,7 @@ def safe_tool_result(value):
 
 
 def assert_safe_history(history):
-    """Screen task history and retain only structurally usable opaque cursors.
+    """Screen task history and retain only structurally valid opaque cursors.
 
     Provider continuation tokens are local resume handles, not model context.
     A malformed or incomplete cursor is discarded so the verified workspace
@@ -172,57 +178,42 @@ def assert_safe_history(history):
         if not isinstance(item, dict):
             raise HydrogenFreeTierError("The Free Tier task history contains an invalid record.")
         safe_item = dict(item)
+        cursor_present = any(key in item for key in cursor_fields)
         interaction_id = safe_item.pop("provider_interaction_id", None)
         created_at = safe_item.pop("provider_interaction_created_at", None)
         continuation = safe_item.pop("provider_continuation_token", None)
         continuation_pending = safe_item.pop("provider_continuation_pending", False)
         cursor_valid = True
-        if interaction_id is not None and (
-            not isinstance(interaction_id, str) or not 1 <= len(interaction_id) <= 256
-            or any(ord(char) < 32 or ord(char) == 127 for char in interaction_id)
-        ):
-            cursor_valid = False
-        if continuation is not None and (
-            not isinstance(continuation, str) or not 1 <= len(continuation) <= 8192
-            or any(ord(char) < 32 or ord(char) == 127 for char in continuation)
-        ):
-            cursor_valid = False
-        if created_at is not None:
-            if not isinstance(created_at, str) or not created_at:
-                cursor_valid = False
-            else:
-                try:
-                    parsed_created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-                    if parsed_created_at.tzinfo is None or parsed_created_at.utcoffset() is None:
-                        cursor_valid = False
-                except ValueError:
-                    cursor_valid = False
-        if type(continuation_pending) is not bool:
-            cursor_valid = False
-        if continuation_pending is True and (
-            not isinstance(interaction_id, str) or not isinstance(continuation, str)
-            or not isinstance(created_at, str)
-        ):
-            cursor_valid = False
-        if cursor_valid:
-            if "provider_interaction_id" in item:
-                safe_item["provider_interaction_id"] = interaction_id
-            if "provider_interaction_created_at" in item:
-                safe_item["provider_interaction_created_at"] = created_at
-            if "provider_continuation_token" in item:
-                safe_item["provider_continuation_token"] = continuation
-            if "provider_continuation_pending" in item:
-                safe_item["provider_continuation_pending"] = continuation_pending
-        # If cursor metadata is incomplete or malformed, omit all cursor
-        # fields as one unit. This deliberately selects checkpoint recovery.
-        safe_for_dlp = {key: value for key, value in safe_item.items()
-                        if key not in cursor_fields}
+        if cursor_present:
+            cursor_valid = (
+                all(key in item for key in cursor_fields)
+                and _valid_cursor_component(interaction_id, maximum=_MAX_INTERACTION_ID_LENGTH)
+                and _parse_interaction_created_at(created_at) is not None
+                and type(continuation_pending) is bool
+                and (
+                    _valid_cursor_component(
+                        continuation, maximum=_MAX_CONTINUATION_TOKEN_LENGTH,
+                    )
+                    if continuation_pending is True
+                    else continuation is None or _valid_cursor_component(
+                        continuation, maximum=_MAX_CONTINUATION_TOKEN_LENGTH,
+                    )
+                )
+            )
+        if cursor_present and cursor_valid:
+            safe_item["provider_interaction_id"] = interaction_id
+            safe_item["provider_interaction_created_at"] = created_at
+            safe_item["provider_continuation_token"] = continuation
+            safe_item["provider_continuation_pending"] = continuation_pending
+        safe_for_dlp = {
+            key: value for key, value in safe_item.items()
+            if key not in cursor_fields
+        }
         screened.append(safe_for_dlp)
         recovered.append(safe_item)
     safe_tool_result(screened)
     history[:] = recovered
     return history
-
 
 def _access_token():
     try:
@@ -591,8 +582,6 @@ _INTERACTION_STATUSES = frozenset({
     "in_progress", "requires_action", "completed", "failed", "cancelled",
     "incomplete", "budget_exceeded", "queued", "idle", "requires_continuation",
 })
-_MAX_INTERACTION_ID_LENGTH = 256
-_MAX_CONTINUATION_TOKEN_LENGTH = 8192
 # Google AI Studio's Gemini API Free Tier retains stored Interactions for one day.
 # Stop reusing resumable cursors after 20 hours to preserve a four-hour safety margin.
 INTERACTION_CURSOR_MAX_AGE = timedelta(hours=20)
@@ -656,14 +645,6 @@ def _cursor_created_at(interaction_id, provider_created_at, request_started_at,
     if not candidates:
         return None
     return min(candidates).isoformat()
-
-
-def _valid_cursor_component(value, *, maximum):
-    return (
-        isinstance(value, str)
-        and 0 < len(value) <= maximum
-        and not any(ord(char) < 0x20 or 0x7f <= ord(char) <= 0x9f for char in value)
-    )
 
 
 def _validated_continuation_cursor(interaction_id, token):
