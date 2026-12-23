@@ -80,6 +80,7 @@
 
 - `coding_agent`
 - `coding_checkpoints`
+- `coding_cursor`
 - `external_development`
 - `gemini_hydrogen_free`
 - `github_coding`
@@ -91,6 +92,10 @@
 ### `coding_checkpoints.py`
 
 - `terminal_runner`
+
+### `coding_cursor.py`
+
+- No imports of other local Python modules detected.
 
 ### `coding_routes.py`
 
@@ -121,6 +126,7 @@
 
 ### `gemini_hydrogen_free.py`
 
+- `coding_cursor`
 - `storage`
 - `workplace_memory`
 
@@ -203,6 +209,10 @@
 
 - No imports of other local Python modules detected.
 
+### `scripts/compile_coding_worker_lock.py`
+
+- No imports of other local Python modules detected.
+
 ### `scripts/generate_code_map.py`
 
 - No imports of other local Python modules detected.
@@ -210,6 +220,14 @@
 ### `scripts/smoke_coding_sandbox.py`
 
 - `terminal_runner`
+
+### `scripts/verify_coding_image_inputs.py`
+
+- No imports of other local Python modules detected.
+
+### `scripts/verify_coding_worker_lock.py`
+
+- No imports of other local Python modules detected.
 
 ### `storage.py`
 
@@ -289,6 +307,7 @@
 
 - `coding_chain`
 - `coding_routes`
+- `external_development`
 - `gemini_hydrogen_free`
 - `github_coding`
 - `providers`

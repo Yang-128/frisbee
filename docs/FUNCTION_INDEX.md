@@ -187,20 +187,20 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 12 | constant | `SUPPORTED` |
-| 13 | constant | `MAX_STAGES` |
-| 14 | constant | `MAX_WORKPLACE_MEMORY_CONTEXT_CHARS` |
-| 17 | function | `free_candidates` |
-| 35 | function | `hydrogen_free_candidate` |
-| 54 | function | `hydrogen_quota_info` |
-| 75 | function | `verify_quota_refresh` |
-| 85 | function | `catalog` |
-| 102 | function | `authorize` |
-| 120 | function | `model_interval` |
-| 140 | function | `client_for` |
-| 147 | constant | `_HYDROGEN_CURSOR_FIELDS` |
-| 155 | function | `_sanitize_hydrogen_interaction_history` |
-| 188 | function | `run_chain` |
+| 17 | constant | `SUPPORTED` |
+| 18 | constant | `MAX_STAGES` |
+| 19 | constant | `MAX_WORKPLACE_MEMORY_CONTEXT_CHARS` |
+| 22 | function | `free_candidates` |
+| 40 | function | `hydrogen_free_candidate` |
+| 59 | function | `hydrogen_quota_info` |
+| 80 | function | `verify_quota_refresh` |
+| 90 | function | `catalog` |
+| 107 | function | `authorize` |
+| 125 | function | `model_interval` |
+| 145 | function | `client_for` |
+| 152 | constant | `_HYDROGEN_CURSOR_FIELDS` |
+| 160 | function | `_sanitize_hydrogen_interaction_history` |
+| 193 | function | `run_chain` |
 
 ### `coding_checkpoints.py`
 
@@ -219,6 +219,14 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 90 | function | `CheckpointStore.save` |
 | 111 | function | `CheckpointStore.list` |
 | 130 | function | `CheckpointStore.delete` |
+
+### `coding_cursor.py`
+
+| Line | Kind | Symbol |
+|---:|---|---|
+| 3 | constant | `MAX_INTERACTION_ID_LENGTH` |
+| 4 | constant | `MAX_CONTINUATION_TOKEN_LENGTH` |
+| 7 | function | `valid_cursor_component` |
 
 ### `coding_routes.py`
 
@@ -356,59 +364,56 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 20 | constant | `MODEL_ID` |
-| 21 | constant | `API_KEYS_LOOKUP` |
-| 22 | constant | `RESOURCE_MANAGER` |
-| 23 | constant | `CLOUD_BILLING` |
-| 24 | constant | `GEMINI_MODELS` |
-| 25 | constant | `CLOUD_SCOPES` |
-| 31 | constant | `_SECRET_PATTERNS` |
-| 45 | constant | `_PERSONAL_PATTERNS` |
-| 51 | constant | `_SENSITIVE_PARTS` |
-| 56 | constant | `_SENSITIVE_NAME_TOKENS` |
-| 62 | function | `_is_sensitive_path` |
-| 87 | class | `HydrogenFreeTierError` |
-| 92 | class | `HydrogenEvidenceSnapshot` |
-| 102 | class | `ProjectVerification` |
-| 112 | function | `assert_safe_text` |
-| 130 | function | `assert_safe_snapshot` |
-| 148 | function | `safe_tool_result` |
-| 156 | function | `assert_safe_history` |
-| 227 | function | `_access_token` |
-| 244 | constant | `_ATTESTATION_EVIDENCE` |
-| 254 | constant | `_QUOTA_EVIDENCE` |
-| 259 | constant | `_EVIDENCE_ENV_NAMES` |
-| 266 | function | `_capture_hydrogen_evidence_environment` |
-| 271 | function | `_assert_hydrogen_evidence_environment_unchanged` |
-| 278 | function | `_evidence_fingerprint` |
-| 287 | function | `_parse_evidence_time` |
-| 304 | function | `_validate_hydrogen_evidence` |
-| 404 | function | `_verification_time` |
-| 413 | function | `validate_dispatch_evidence_snapshot` |
-| 444 | function | `verify_project` |
-| 577 | function | `_get` |
-| 581 | function | `_plain` |
-| 590 | constant | `_INTERACTION_STATUSES` |
-| 594 | constant | `_MAX_INTERACTION_ID_LENGTH` |
-| 595 | constant | `_MAX_CONTINUATION_TOKEN_LENGTH` |
-| 598 | constant | `INTERACTION_CURSOR_MAX_AGE` |
-| 601 | function | `_utc_now` |
-| 605 | function | `_parse_interaction_created_at` |
-| 617 | function | `interaction_cursor_is_fresh` |
-| 635 | function | `_cursor_created_at` |
-| 661 | function | `_valid_cursor_component` |
-| 669 | function | `_validated_continuation_cursor` |
-| 680 | class | `CompatMessage` |
-| 681 | function | `CompatMessage.__init__` |
-| 684 | function | `CompatMessage.model_dump` |
-| 694 | class | `GeminiHydrogenFreeAdapter` |
-| 696 | function | `GeminiHydrogenFreeAdapter.__init__` |
-| 733 | function | `GeminiHydrogenFreeAdapter._sdk` |
-| 747 | function | `GeminiHydrogenFreeAdapter._tools` |
-| 761 | function | `GeminiHydrogenFreeAdapter._estimate_input_tokens` |
-| 777 | function | `GeminiHydrogenFreeAdapter._verify_public_source` |
-| 793 | function | `GeminiHydrogenFreeAdapter.create` |
-| 901 | function | `GeminiHydrogenFreeAdapter.create.limit` |
+| 26 | constant | `MODEL_ID` |
+| 27 | constant | `API_KEYS_LOOKUP` |
+| 28 | constant | `RESOURCE_MANAGER` |
+| 29 | constant | `CLOUD_BILLING` |
+| 30 | constant | `GEMINI_MODELS` |
+| 31 | constant | `CLOUD_SCOPES` |
+| 37 | constant | `_SECRET_PATTERNS` |
+| 51 | constant | `_PERSONAL_PATTERNS` |
+| 57 | constant | `_SENSITIVE_PARTS` |
+| 62 | constant | `_SENSITIVE_NAME_TOKENS` |
+| 68 | function | `_is_sensitive_path` |
+| 93 | class | `HydrogenFreeTierError` |
+| 98 | class | `HydrogenEvidenceSnapshot` |
+| 108 | class | `ProjectVerification` |
+| 118 | function | `assert_safe_text` |
+| 136 | function | `assert_safe_snapshot` |
+| 154 | function | `safe_tool_result` |
+| 162 | function | `assert_safe_history` |
+| 218 | function | `_access_token` |
+| 235 | constant | `_ATTESTATION_EVIDENCE` |
+| 245 | constant | `_QUOTA_EVIDENCE` |
+| 250 | constant | `_EVIDENCE_ENV_NAMES` |
+| 257 | function | `_capture_hydrogen_evidence_environment` |
+| 262 | function | `_assert_hydrogen_evidence_environment_unchanged` |
+| 269 | function | `_evidence_fingerprint` |
+| 278 | function | `_parse_evidence_time` |
+| 295 | function | `_validate_hydrogen_evidence` |
+| 395 | function | `_verification_time` |
+| 404 | function | `validate_dispatch_evidence_snapshot` |
+| 435 | function | `verify_project` |
+| 568 | function | `_get` |
+| 572 | function | `_plain` |
+| 581 | constant | `_INTERACTION_STATUSES` |
+| 587 | constant | `INTERACTION_CURSOR_MAX_AGE` |
+| 590 | function | `_utc_now` |
+| 594 | function | `_parse_interaction_created_at` |
+| 606 | function | `interaction_cursor_is_fresh` |
+| 624 | function | `_cursor_created_at` |
+| 650 | function | `_validated_continuation_cursor` |
+| 661 | class | `CompatMessage` |
+| 662 | function | `CompatMessage.__init__` |
+| 665 | function | `CompatMessage.model_dump` |
+| 675 | class | `GeminiHydrogenFreeAdapter` |
+| 677 | function | `GeminiHydrogenFreeAdapter.__init__` |
+| 714 | function | `GeminiHydrogenFreeAdapter._sdk` |
+| 728 | function | `GeminiHydrogenFreeAdapter._tools` |
+| 742 | function | `GeminiHydrogenFreeAdapter._estimate_input_tokens` |
+| 758 | function | `GeminiHydrogenFreeAdapter._verify_public_source` |
+| 774 | function | `GeminiHydrogenFreeAdapter.create` |
+| 882 | function | `GeminiHydrogenFreeAdapter.create.limit` |
 
 ### `github_coding.py`
 
@@ -735,10 +740,18 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 7 | constant | `ROOT` |
-| 10 | function | `main` |
+| 9 | constant | `ROOT` |
+| 10 | constant | `SUPPORTED_PLATFORMS` |
+| 13 | function | `main` |
 
 ### `scripts/check.py`
+
+| Line | Kind | Symbol |
+|---:|---|---|
+| 9 | constant | `ROOT` |
+| 12 | function | `main` |
+
+### `scripts/compile_coding_worker_lock.py`
 
 | Line | Kind | Symbol |
 |---:|---|---|
@@ -757,26 +770,49 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 36 | function | `git_output` |
 | 49 | function | `safe_path` |
 | 57 | function | `file_purpose` |
-| 193 | function | `inventory` |
-| 226 | function | `python_symbols` |
-| 234 | function | `python_symbols.walk` |
-| 257 | function | `js_symbols` |
-| 292 | function | `rust_symbols` |
-| 325 | function | `imports` |
-| 339 | function | `javascript_imports` |
-| 355 | function | `rust_imports` |
-| 364 | function | `frontend_external_assets` |
-| 371 | function | `declared_dependencies` |
-| 403 | function | `generate_feature_code_map` |
-| 426 | function | `generate_feature_code_map.read_lines` |
-| 433 | function | `generate_feature_code_map.section` |
-| 591 | function | `main` |
+| 198 | function | `inventory` |
+| 231 | function | `python_symbols` |
+| 239 | function | `python_symbols.walk` |
+| 262 | function | `js_symbols` |
+| 297 | function | `rust_symbols` |
+| 330 | function | `imports` |
+| 344 | function | `javascript_imports` |
+| 360 | function | `rust_imports` |
+| 369 | function | `frontend_external_assets` |
+| 376 | function | `declared_dependencies` |
+| 408 | function | `generate_feature_code_map` |
+| 431 | function | `generate_feature_code_map.read_lines` |
+| 438 | function | `generate_feature_code_map.section` |
+| 596 | function | `main` |
 
 ### `scripts/smoke_coding_sandbox.py`
 
 | Line | Kind | Symbol |
 |---:|---|---|
 | 12 | function | `main` |
+
+### `scripts/verify_coding_image_inputs.py`
+
+| Line | Kind | Symbol |
+|---:|---|---|
+| 7 | constant | `ROOT` |
+| 8 | constant | `EXPECTED` |
+| 12 | constant | `REQUIRED` |
+| 15 | function | `main` |
+
+### `scripts/verify_coding_worker_lock.py`
+
+| Line | Kind | Symbol |
+|---:|---|---|
+| 7 | constant | `PACKAGE_LINE` |
+| 8 | constant | `HASH` |
+| 9 | constant | `BOOTSTRAP` |
+| 12 | function | `canonical` |
+| 16 | function | `parse_lock` |
+| 19 | function | `parse_lock.finish` |
+| 47 | function | `manifest_roots` |
+| 74 | function | `verify_installed` |
+| 89 | function | `main` |
 
 ### `storage.py`
 
@@ -1172,18 +1208,19 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 320 | class | `GeminiHydrogenFreeSelectionTests.test_hydrogen_resume_sanitizes_all_checkpoint_history_before_handoff_and_persistence.CapturingAdapter` |
 | 321 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_resume_sanitizes_all_checkpoint_history_before_handoff_and_persistence.CapturingAdapter.__init__` |
 | 324 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_resume_sanitizes_all_checkpoint_history_before_handoff_and_persistence.stage` |
-| 386 | function | `GeminiHydrogenFreeSelectionTests.test_fresh_completed_interaction_cursor_is_not_reused_for_continuation` |
-| 402 | class | `GeminiHydrogenFreeSelectionTests.test_fresh_completed_interaction_cursor_is_not_reused_for_continuation.CapturingAdapter` |
-| 403 | function | `GeminiHydrogenFreeSelectionTests.test_fresh_completed_interaction_cursor_is_not_reused_for_continuation.CapturingAdapter.__init__` |
-| 404 | function | `GeminiHydrogenFreeSelectionTests.test_fresh_completed_interaction_cursor_is_not_reused_for_continuation.stage` |
-| 426 | function | `GeminiHydrogenFreeSelectionTests.test_sensitive_issue_text_is_rejected_before_source_retrieval` |
-| 443 | function | `GeminiHydrogenFreeSelectionTests.test_secret_bearing_public_source_is_rejected_before_start_authorization` |
-| 461 | function | `GeminiHydrogenFreeSelectionTests.test_normal_app_surface_cannot_authorize_hydrogen` |
-| 470 | function | `GeminiHydrogenFreeSelectionTests.test_dedicated_surface_allows_canonical_hydrogen_without_paid_fields` |
-| 478 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_rejects_workplace_memory_opt_in` |
-| 486 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_rejects_any_fallback_model` |
-| 494 | function | `GeminiHydrogenFreeSelectionTests.test_provider_qualified_alias_cannot_be_substituted_into_openrouter` |
-| 503 | function | `GeminiHydrogenFreeSelectionTests.test_isolated_workspace_discloses_free_tier_boundary_with_current_branding` |
+| 386 | function | `GeminiHydrogenFreeSelectionTests.test_cursor_component_adversarial_matrix_recovers_from_verified_checkpoint` |
+| 515 | function | `GeminiHydrogenFreeSelectionTests.test_fresh_completed_interaction_cursor_is_not_reused_for_continuation` |
+| 531 | class | `GeminiHydrogenFreeSelectionTests.test_fresh_completed_interaction_cursor_is_not_reused_for_continuation.CapturingAdapter` |
+| 532 | function | `GeminiHydrogenFreeSelectionTests.test_fresh_completed_interaction_cursor_is_not_reused_for_continuation.CapturingAdapter.__init__` |
+| 533 | function | `GeminiHydrogenFreeSelectionTests.test_fresh_completed_interaction_cursor_is_not_reused_for_continuation.stage` |
+| 555 | function | `GeminiHydrogenFreeSelectionTests.test_sensitive_issue_text_is_rejected_before_source_retrieval` |
+| 572 | function | `GeminiHydrogenFreeSelectionTests.test_secret_bearing_public_source_is_rejected_before_start_authorization` |
+| 590 | function | `GeminiHydrogenFreeSelectionTests.test_normal_app_surface_cannot_authorize_hydrogen` |
+| 599 | function | `GeminiHydrogenFreeSelectionTests.test_dedicated_surface_allows_canonical_hydrogen_without_paid_fields` |
+| 607 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_rejects_workplace_memory_opt_in` |
+| 615 | function | `GeminiHydrogenFreeSelectionTests.test_hydrogen_rejects_any_fallback_model` |
+| 623 | function | `GeminiHydrogenFreeSelectionTests.test_provider_qualified_alias_cannot_be_substituted_into_openrouter` |
+| 632 | function | `GeminiHydrogenFreeSelectionTests.test_isolated_workspace_discloses_free_tier_boundary_with_current_branding` |
 
 ### `tests/test_coding_routes.py`
 
@@ -1406,50 +1443,51 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1426 | function | `GeminiHydrogenFreeSecurityTests.test_source_snapshot_rejects_sensitive_paths_and_contents` |
 | 1441 | function | `GeminiHydrogenFreeSecurityTests.test_stored_interaction_cursor_freshness_has_strict_twenty_hour_safety_window` |
 | 1457 | function | `GeminiHydrogenFreeSecurityTests.test_adapter_refuses_resume_without_a_fresh_provider_creation_timestamp` |
-| 1475 | function | `GeminiHydrogenFreeSecurityTests.test_opaque_interactions_cursor_is_preserved_in_private_checkpoint_history` |
-| 1489 | function | `GeminiHydrogenFreeSecurityTests.test_checkpoint_history_still_rejects_sensitive_command_output_with_cursor` |
-| 1504 | function | `GeminiHydrogenFreeSecurityTests.test_incomplete_or_malformed_cursor_is_discarded_for_checkpoint_recovery` |
-| 1523 | function | `GeminiHydrogenFreeSecurityTests.test_tool_output_is_screened_before_it_can_become_follow_up_context` |
-| 1528 | function | `GeminiHydrogenFreeSecurityTests.test_only_declared_client_function_tools_are_supported` |
-| 1536 | function | `GeminiHydrogenFreeSecurityTests.test_create_verification_snapshot_is_rechecked_after_writer_lock_acquisition` |
-| 1559 | function | `GeminiHydrogenFreeSecurityTests.test_input_estimate_is_reserved_before_dispatch_and_failure_blocks_provider` |
-| 1583 | function | `GeminiHydrogenFreeSecurityTests.test_streaming_uses_hydrogen_function_tools_and_provider_usage` |
-| 1622 | function | `GeminiHydrogenFreeSecurityTests.test_multiple_function_call_cycles_continue_with_interaction_id` |
-| 1666 | function | `GeminiHydrogenFreeSecurityTests.test_host_managed_continuation_reserves_and_settles_each_hop` |
-| 1714 | function | `GeminiHydrogenFreeSecurityTests.test_decode_continuation_paces_each_hop_for_unknown_and_configured_rpm` |
-| 1754 | function | `GeminiHydrogenFreeSecurityTests.test_quota_exhaustion_between_decode_hops_preserves_cursor_without_second_dispatch` |
-| 1783 | function | `GeminiHydrogenFreeSecurityTests.test_stream_interruption_after_valid_continuation_preserves_cursor_for_resume` |
-| 1791 | function | `GeminiHydrogenFreeSecurityTests.test_stream_interruption_after_valid_continuation_preserves_cursor_for_resume.interrupted_stream` |
-| 1854 | function | `GeminiHydrogenFreeSecurityTests.test_expired_interaction_creation_time_blocks_second_continuation_dispatch` |
-| 1884 | function | `GeminiHydrogenFreeSecurityTests.test_status_update_cursor_validation_preserves_latest_valid_checkpoint` |
-| 1920 | function | `GeminiHydrogenFreeSecurityTests.test_status_update_cursor_validation_preserves_latest_valid_checkpoint.stale_after_new_valid` |
-| 1946 | function | `GeminiHydrogenFreeSecurityTests.test_delayed_authenticated_source_revalidation_precedes_dispatch_timestamp` |
-| 1952 | function | `GeminiHydrogenFreeSecurityTests.test_delayed_authenticated_source_revalidation_precedes_dispatch_timestamp.current_time` |
-| 1992 | function | `GeminiHydrogenFreeSecurityTests.test_stream_status_update_usage_is_used_when_interrupted_hop_reports_it` |
-| 1998 | function | `GeminiHydrogenFreeSecurityTests.test_stream_status_update_usage_is_used_when_interrupted_hop_reports_it.interrupted` |
-| 2025 | function | `GeminiHydrogenFreeSecurityTests.test_concurrent_adapters_share_atomic_project_rolling_window` |
-| 2044 | function | `GeminiHydrogenFreeSecurityTests.test_concurrent_adapters_share_atomic_project_rolling_window.attempt` |
-| 2073 | function | `GeminiHydrogenFreeSecurityTests.test_sdk_and_public_source_checks_precede_reservation_and_dispatch` |
-| 2098 | function | `GeminiHydrogenFreeSecurityTests.test_visibility_revoked_after_start_authorization_blocks_first_inference` |
-| 2117 | function | `GeminiHydrogenFreeSecurityTests.test_visibility_is_rechecked_before_every_continuation_http_hop` |
-| 2145 | function | `GeminiHydrogenFreeSecurityTests.test_input_tpm_reservation_blocks_95_plus_20_and_allows_80_plus_20` |
-| 2172 | function | `GeminiHydrogenFreeSecurityTests.test_concurrent_input_tpm_reservations_cannot_oversubscribe_budget` |
-| 2198 | function | `GeminiHydrogenFreeSecurityTests.test_provider_usage_reconciles_below_and_above_estimates` |
-| 2225 | function | `GeminiHydrogenFreeSecurityTests.test_failed_settlement_transaction_keeps_estimate_reserved` |
-| 2260 | function | `GeminiHydrogenFreeSecurityTests.test_stream_error_429_is_not_retried_or_reclassified` |
-| 2281 | function | `GeminiHydrogenFreeSecurityTests.test_malformed_explicit_quota_limits_fail_closed_before_provider_dispatch` |
-| 2363 | function | `GeminiHydrogenFreeSecurityTests.test_model_requested_function_arguments_are_screened_before_host_authorization` |
-| 2387 | function | `GeminiHydrogenFreeSecurityTests.test_model_alias_or_unsupported_request_option_is_rejected` |
-| 2397 | class | `GeminiHydrogenF03FollowupTests` |
-| 2398 | function | `GeminiHydrogenF03FollowupTests.setUp` |
-| 2402 | function | `GeminiHydrogenF03FollowupTests.tearDown` |
-| 2405 | function | `GeminiHydrogenF03FollowupTests.connect` |
-| 2410 | function | `GeminiHydrogenF03FollowupTests.test_cold_cache_pacific_zone_is_resolved_before_writer_transactions` |
-| 2456 | function | `GeminiHydrogenF03FollowupTests.test_schema_version_one_to_two_migration_preserves_usage_and_identity` |
-| 2568 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation` |
-| 2613 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation.reserve` |
-| 2621 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation.hold_writer` |
-| 2630 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation.dispatch` |
+| 1475 | function | `GeminiHydrogenFreeSecurityTests.test_adapter_rejects_invalid_interaction_and_continuation_components` |
+| 1508 | function | `GeminiHydrogenFreeSecurityTests.test_opaque_interactions_cursor_is_preserved_in_private_checkpoint_history` |
+| 1522 | function | `GeminiHydrogenFreeSecurityTests.test_checkpoint_history_still_rejects_sensitive_command_output_with_cursor` |
+| 1537 | function | `GeminiHydrogenFreeSecurityTests.test_incomplete_or_malformed_cursor_is_discarded_for_checkpoint_recovery` |
+| 1556 | function | `GeminiHydrogenFreeSecurityTests.test_tool_output_is_screened_before_it_can_become_follow_up_context` |
+| 1561 | function | `GeminiHydrogenFreeSecurityTests.test_only_declared_client_function_tools_are_supported` |
+| 1569 | function | `GeminiHydrogenFreeSecurityTests.test_create_verification_snapshot_is_rechecked_after_writer_lock_acquisition` |
+| 1592 | function | `GeminiHydrogenFreeSecurityTests.test_input_estimate_is_reserved_before_dispatch_and_failure_blocks_provider` |
+| 1616 | function | `GeminiHydrogenFreeSecurityTests.test_streaming_uses_hydrogen_function_tools_and_provider_usage` |
+| 1655 | function | `GeminiHydrogenFreeSecurityTests.test_multiple_function_call_cycles_continue_with_interaction_id` |
+| 1699 | function | `GeminiHydrogenFreeSecurityTests.test_host_managed_continuation_reserves_and_settles_each_hop` |
+| 1747 | function | `GeminiHydrogenFreeSecurityTests.test_decode_continuation_paces_each_hop_for_unknown_and_configured_rpm` |
+| 1787 | function | `GeminiHydrogenFreeSecurityTests.test_quota_exhaustion_between_decode_hops_preserves_cursor_without_second_dispatch` |
+| 1816 | function | `GeminiHydrogenFreeSecurityTests.test_stream_interruption_after_valid_continuation_preserves_cursor_for_resume` |
+| 1824 | function | `GeminiHydrogenFreeSecurityTests.test_stream_interruption_after_valid_continuation_preserves_cursor_for_resume.interrupted_stream` |
+| 1887 | function | `GeminiHydrogenFreeSecurityTests.test_expired_interaction_creation_time_blocks_second_continuation_dispatch` |
+| 1917 | function | `GeminiHydrogenFreeSecurityTests.test_status_update_cursor_validation_preserves_latest_valid_checkpoint` |
+| 1953 | function | `GeminiHydrogenFreeSecurityTests.test_status_update_cursor_validation_preserves_latest_valid_checkpoint.stale_after_new_valid` |
+| 1979 | function | `GeminiHydrogenFreeSecurityTests.test_delayed_authenticated_source_revalidation_precedes_dispatch_timestamp` |
+| 1985 | function | `GeminiHydrogenFreeSecurityTests.test_delayed_authenticated_source_revalidation_precedes_dispatch_timestamp.current_time` |
+| 2025 | function | `GeminiHydrogenFreeSecurityTests.test_stream_status_update_usage_is_used_when_interrupted_hop_reports_it` |
+| 2031 | function | `GeminiHydrogenFreeSecurityTests.test_stream_status_update_usage_is_used_when_interrupted_hop_reports_it.interrupted` |
+| 2058 | function | `GeminiHydrogenFreeSecurityTests.test_concurrent_adapters_share_atomic_project_rolling_window` |
+| 2077 | function | `GeminiHydrogenFreeSecurityTests.test_concurrent_adapters_share_atomic_project_rolling_window.attempt` |
+| 2106 | function | `GeminiHydrogenFreeSecurityTests.test_sdk_and_public_source_checks_precede_reservation_and_dispatch` |
+| 2131 | function | `GeminiHydrogenFreeSecurityTests.test_visibility_revoked_after_start_authorization_blocks_first_inference` |
+| 2150 | function | `GeminiHydrogenFreeSecurityTests.test_visibility_is_rechecked_before_every_continuation_http_hop` |
+| 2178 | function | `GeminiHydrogenFreeSecurityTests.test_input_tpm_reservation_blocks_95_plus_20_and_allows_80_plus_20` |
+| 2205 | function | `GeminiHydrogenFreeSecurityTests.test_concurrent_input_tpm_reservations_cannot_oversubscribe_budget` |
+| 2231 | function | `GeminiHydrogenFreeSecurityTests.test_provider_usage_reconciles_below_and_above_estimates` |
+| 2258 | function | `GeminiHydrogenFreeSecurityTests.test_failed_settlement_transaction_keeps_estimate_reserved` |
+| 2293 | function | `GeminiHydrogenFreeSecurityTests.test_stream_error_429_is_not_retried_or_reclassified` |
+| 2314 | function | `GeminiHydrogenFreeSecurityTests.test_malformed_explicit_quota_limits_fail_closed_before_provider_dispatch` |
+| 2396 | function | `GeminiHydrogenFreeSecurityTests.test_model_requested_function_arguments_are_screened_before_host_authorization` |
+| 2420 | function | `GeminiHydrogenFreeSecurityTests.test_model_alias_or_unsupported_request_option_is_rejected` |
+| 2430 | class | `GeminiHydrogenF03FollowupTests` |
+| 2431 | function | `GeminiHydrogenF03FollowupTests.setUp` |
+| 2435 | function | `GeminiHydrogenF03FollowupTests.tearDown` |
+| 2438 | function | `GeminiHydrogenF03FollowupTests.connect` |
+| 2443 | function | `GeminiHydrogenF03FollowupTests.test_cold_cache_pacific_zone_is_resolved_before_writer_transactions` |
+| 2489 | function | `GeminiHydrogenF03FollowupTests.test_schema_version_one_to_two_migration_preserves_usage_and_identity` |
+| 2601 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation` |
+| 2646 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation.reserve` |
+| 2654 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation.hold_writer` |
+| 2663 | function | `GeminiHydrogenF03FollowupTests.test_failed_writer_wait_authorization_releases_only_current_reservation.dispatch` |
 
 ### `tests/test_gemini_hydrogen_provider.py`
 

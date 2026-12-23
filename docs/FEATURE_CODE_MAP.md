@@ -154,15 +154,15 @@
 
 ### Hydrogen Free Tier project and Interactions adapter — `gemini_hydrogen_free.py`
 
-- **L92** Immutable project/operator/quota evidence snapshot: `class HydrogenEvidenceSnapshot:`
-- **L112** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
-- **L130** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
-- **L148** Function argument and tool-output screening: `def safe_tool_result(value):`
-- **L304** Pure local attestation and quota timestamp validation: `def _validate_hydrogen_evidence(project_id, environment, current):`
-- **L413** Post-lock local dispatch-boundary freshness authorization: `def validate_dispatch_evidence_snapshot(snapshot, project_id, current):`
-- **L444** Google project verification and completion-time freshness check: `def verify_project(api_key, *, access_token=None, http_get=None, now=None,`
-- **L694** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
-- **L793** Streaming, function calling, usage and per-hop continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+- **L98** Immutable project/operator/quota evidence snapshot: `class HydrogenEvidenceSnapshot:`
+- **L118** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
+- **L136** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
+- **L154** Function argument and tool-output screening: `def safe_tool_result(value):`
+- **L295** Pure local attestation and quota timestamp validation: `def _validate_hydrogen_evidence(project_id, environment, current):`
+- **L404** Post-lock local dispatch-boundary freshness authorization: `def validate_dispatch_evidence_snapshot(snapshot, project_id, current):`
+- **L435** Google project verification and completion-time freshness check: `def verify_project(api_key, *, access_token=None, http_get=None, now=None,`
+- **L675** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L774** Streaming, function calling, usage and per-hop continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
 
 ### Hydrogen quota ledger and dispatch boundary — `storage.py`
 
@@ -182,10 +182,10 @@
 
 ### Coding orchestration and recovery — `coding_chain.py`
 
-- **L35** Verified Free Tier developer candidate: `def hydrogen_free_candidate():`
-- **L54** Project/model-specific quota values and unknown state: `def hydrogen_quota_info(verification=None):`
-- **L102** Dispatch-time project and model revalidation: `def authorize(selection):`
-- **L188** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
+- **L40** Verified Free Tier developer candidate: `def hydrogen_free_candidate():`
+- **L59** Project/model-specific quota values and unknown state: `def hydrogen_quota_info(verification=None):`
+- **L107** Dispatch-time project and model revalidation: `def authorize(selection):`
+- **L193** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
 
 ### Normal Chat exclusion — `chat.py`
 
