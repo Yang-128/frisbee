@@ -1472,6 +1472,39 @@ class GeminiHydrogenFreeSecurityTests(unittest.TestCase):
                             previous_interaction_created_at=created_at,
                         )
 
+    def test_adapter_rejects_invalid_interaction_and_continuation_components(self):
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        fresh = (now - timedelta(hours=1)).isoformat()
+        cases = (
+            ("C0-NUL", "bad\x00cursor"),
+            ("C0-SOH", "bad\x01cursor"),
+            ("C0-US", "bad\x1fcursor"),
+            ("DEL", "bad\x7fcursor"),
+            ("C1-start", "bad\x80cursor"),
+            ("C1-end", "bad\x9fcursor"),
+            ("empty", ""),
+            ("over-limit", None),
+            ("non-string", 17),
+        )
+        for component in ("previous_interaction_id", "continuation_token"):
+            maximum = 256 if component == "previous_interaction_id" else 8192
+            for label, bad_value in cases:
+                with self.subTest(component=component, case=label):
+                    if label == "over-limit":
+                        bad_value = "x" * (maximum + 1)
+                    kwargs = {
+                        "previous_interaction_id": "interaction_valid-opaque",
+                        "continuation_token": "opaque.cursor-token/segment",
+                        "previous_interaction_created_at": fresh,
+                    }
+                    kwargs[component] = bad_value
+                    with patch("gemini_hydrogen_free._utc_now", return_value=now):
+                        with self.assertRaises(HydrogenFreeTierError):
+                            adapter_for(
+                                SimpleNamespace(interactions=SimpleNamespace(create=Mock())),
+                                **kwargs,
+                            )
+
     def test_opaque_interactions_cursor_is_preserved_in_private_checkpoint_history(self):
         history = [{
             "provider": "gemini",

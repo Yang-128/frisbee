@@ -106,8 +106,8 @@ class RepositoryIndexGenerationTests(unittest.TestCase):
 
         expected_purposes = {
             "coding_sandbox/Dockerfile": (
-                "Builds the isolated coding workspace image with pinned Node.js and Python runtimes, "
-                "trusted worker helpers, and a non-root writable workspace."
+                "Builds the isolated coding workspace image from immutable multi-platform Node.js and Python "
+                "OCI digests and a hash-verified Python dependency lock."
             ),
             "coding_sandbox/policy.py": (
                 "Defines the coding workspace source allowlist, path-safety checks, and per-file "
