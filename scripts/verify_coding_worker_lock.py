@@ -48,15 +48,26 @@ def manifest_roots(path, seen=None):
     path = Path(path).resolve()
     seen = set() if seen is None else seen
     if path in seen:
-        return set()
+        return {}
     seen.add(path)
-    roots = set()
+    roots = {}
+
+    def add(name, version, source):
+        previous = roots.get(name)
+        if previous is not None and previous != version:
+            raise ValueError(
+                f"conflicting direct worker pins for {name}: {previous} and {version} ({source})"
+            )
+        roots[name] = version
+
     for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
         if line.startswith(("-r ", "--requirement ")):
-            roots.update(manifest_roots(path.parent / line.split(maxsplit=1)[1], seen))
+            nested = manifest_roots(path.parent / line.split(maxsplit=1)[1], seen)
+            for name, version in nested.items():
+                add(name, version, f"{path}:{number}")
             continue
         if line.startswith("-"):
             raise ValueError(f"unsupported dependency option in {path}:{number}: {line}")
@@ -67,7 +78,23 @@ def manifest_roots(path, seen=None):
         match = PACKAGE_LINE.match(requirement)
         if not match:
             raise ValueError(f"direct worker dependency must be pinned: {path}:{number}: {line}")
-        roots.add(canonical(match.group(1)))
+        add(canonical(match.group(1)), match.group(2), f"{path}:{number}")
+    return roots
+
+
+def verify_manifest_coverage(manifest, entries):
+    """Require every active direct input to have the exact version selected in the lock."""
+    roots = manifest_roots(manifest)
+    missing = set(roots) - set(entries)
+    if missing:
+        raise ValueError(f"direct dependencies missing from lock: {sorted(missing)}")
+    mismatched = {
+        name: (source_version, entries[name][0])
+        for name, source_version in roots.items()
+        if entries[name][0] != source_version
+    }
+    if mismatched:
+        raise ValueError(f"locked versions differ from direct worker inputs: {mismatched}")
     return roots
 
 
@@ -93,10 +120,10 @@ def main():
     parser.add_argument("--check-installed", action="store_true")
     args = parser.parse_args()
     entries = parse_lock(args.lock)
-    roots = manifest_roots(args.manifest)
-    missing = roots - set(entries)
-    if missing:
-        raise SystemExit(f"direct dependencies missing from lock: {sorted(missing)}")
+    try:
+        roots = verify_manifest_coverage(args.manifest, entries)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     if "commonmark" not in entries:
         raise SystemExit("commonmark must remain in the production worker lock")
     if args.check_installed:
