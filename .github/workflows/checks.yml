@@ -7,43 +7,21 @@ permissions:
 
 jobs:
   coding-lock:
-    name: Resolve hash-locked Coding worker dependencies
+    name: Verify hash-locked Coding worker dependencies
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install the pinned lock compiler
-        run: python -m pip install --disable-pip-version-check 'pip-tools==7.7.0'
-      - name: Compile and validate the complete worker dependency lock
+      - name: Verify complete pinned dependency lock and direct input coverage
         run: |
-          python scripts/compile_coding_worker_lock.py
           python scripts/verify_coding_worker_lock.py --manifest requirements-test.txt --lock requirements-coding-worker.lock
-      - uses: actions/upload-artifact@v4
-        with:
-          name: coding-worker-lock
-          path: requirements-coding-worker.lock
-          if-no-files-found: error
-          retention-days: 1
-      - name: Commit freshly compiled lock on the feature branch
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/coding-github-memory-bridge'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add requirements-coding-worker.lock
-          if ! git diff --cached --quiet -- requirements-coding-worker.lock; then
-            git commit -m "Add verified Coding worker dependency lock"
-            git push origin HEAD:refs/heads/feature/coding-github-memory-bridge
-          fi
+          git diff --exit-code -- requirements-coding-worker.lock
 
   checks:
     name: checks (Python ${{ matrix.python-version }})
     needs: coding-lock
-    permissions:
-      contents: write
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -52,11 +30,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Fast-forward to the verified lock commit
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/coding-github-memory-bridge'
-        run: |
-          git fetch origin feature/coding-github-memory-bridge
-          git merge --ff-only FETCH_HEAD
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -97,20 +70,7 @@ jobs:
 
       - name: Regenerate repository indexes
         run: python scripts/generate_code_map.py
-      - uses: actions/upload-artifact@v4
-        if: matrix.python-version == '3.12'
-        with:
-          name: generated-repository-indexes
-          path: |
-            docs/REPOSITORY_MAP.md
-            docs/DEPENDENCY_MAP.md
-            docs/FUNCTION_INDEX.md
-            docs/FEATURE_CODE_MAP.md
-          if-no-files-found: error
-          retention-days: 1
       - name: Verify generated repository indexes
-        if: matrix.python-version == '3.12'
-        shell: bash
         run: |
           set -euo pipefail
           INDEX_DRIFT=0
@@ -119,17 +79,9 @@ jobs:
           python scripts/generate_code_map.py
           if ! git diff --quiet -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md; then INDEX_DRIFT=1; fi
           if [ "$INDEX_DRIFT" -ne 0 ]; then
-            if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/feature/coding-github-memory-bridge" ]; then
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git add docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
-              git commit -m "Regenerate repository indexes for verified worker lock"
-              git push origin HEAD:refs/heads/feature/coding-github-memory-bridge
-            else
-              echo "::error::Generated repository indexes are stale; update them in the source branch."
-              git --no-pager diff -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
-              exit 1
-            fi
+            echo "::error::Generated repository indexes are stale; update them in the source branch."
+            git --no-pager diff -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
+            exit 1
           fi
 
   coding-image:
@@ -149,10 +101,6 @@ jobs:
           python-version: '3.12'
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
-      - uses: actions/download-artifact@v4
-        with:
-          name: coding-worker-lock
-          path: .
       - name: Build the production Coding Mode image
         run: python scripts/build_coding_image.py --platform "${{ matrix.platform }}"
       - name: Smoke-test the production Docker isolation boundary
