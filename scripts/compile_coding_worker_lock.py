@@ -13,7 +13,7 @@ def main():
     subprocess.run([
         sys.executable, "-m", "piptools", "compile", "--resolver=backtracking",
         "--generate-hashes", "--allow-unsafe", "--strip-extras",
-        "--output-file", str(ROOT / "requirements-coding-worker.lock"),
+        "--output-file=requirements-coding-worker.lock",
         "requirements-test.txt",
     ], cwd=ROOT, check=True)
 
