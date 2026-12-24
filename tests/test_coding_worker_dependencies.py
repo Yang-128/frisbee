@@ -188,5 +188,118 @@ class CodingWorkerDependencyLockTests(unittest.TestCase):
                 verifier.verify_installed(entries)
 
 
+
+    def test_duplicate_lock_entries_reject_canonical_name_collisions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            digest = "a" * 64
+            duplicate = self.write(
+                root, "duplicate.lock",
+                f"Demo_Pkg==1.0 --hash=sha256:{digest}\n"
+                f"demo.pkg==1.1 --hash=sha256:{digest}\n",
+            )
+            with self.assertRaisesRegex(ValueError, "duplicate lock entry for demo-pkg at line 2"):
+                verifier.parse_lock(duplicate)
+
+    def test_manifest_direct_dependencies_must_all_be_covered_by_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = self.write(root, "requirements.txt", "fastapi==1.0\n")
+            entries = {"other-package": ("1.0", {"a" * 64})}
+            with self.assertRaisesRegex(
+                ValueError, r"direct dependencies missing from lock: \['fastapi'\]"
+            ):
+                verifier.verify_manifest_coverage(manifest, entries)
+
+    def test_installed_inventory_rejects_missing_and_incorrect_versions(self):
+        entries = {"commonmark": ("0.9.1", {"a" * 64})}
+        with patch.object(verifier.importlib.metadata, "distributions", return_value=[]):
+            with self.assertRaisesRegex(ValueError, r"missing=\['commonmark'\]"):
+                verifier.verify_installed(entries)
+
+        wrong_version = SimpleNamespace(metadata={"Name": "commonmark"}, version="0.9.2")
+        with patch.object(
+            verifier.importlib.metadata, "distributions", return_value=[wrong_version],
+        ):
+            with self.assertRaisesRegex(
+                ValueError, r"versions=\{'commonmark': \('0.9.1', '0.9.2'\)\}"
+            ):
+                verifier.verify_installed(entries)
+
+    def test_valid_pep440_pre_post_dev_and_local_versions_work_in_lock_and_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            versions = {
+                "alpha-version": "1.0a1",
+                "release-candidate": "1.0RC1",
+                "post-release": "1.0.post1",
+                "development-release": "1.0.dev1",
+                "local-release": "1.0+Vendor.1",
+                "epoch-release": "2!1.0",
+            }
+            lock_lines = []
+            manifest_lines = []
+            for index, (name, version) in enumerate(versions.items(), 1):
+                digest = f"{index:064x}"
+                lock_lines.append(
+                    f"{name}=={version} --hash=sha256:{digest}\n"
+                )
+                manifest_lines.append(f"{name}=={version}\n")
+            lock = self.write(root, "valid-versions.lock", "".join(lock_lines))
+            manifest = self.write(root, "requirements.txt", "".join(manifest_lines))
+
+            entries = verifier.parse_lock(lock)
+            roots = verifier.verify_manifest_coverage(manifest, entries)
+            self.assertEqual(roots, versions)
+            self.assertEqual({name: value[0] for name, value in entries.items()}, versions)
+
+    def test_malformed_pep440_versions_and_non_exact_operators_fail_in_both_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            digest = "b" * 64
+            malformed_versions = (
+                "1...",
+                "1.0abc",
+                "1.0+",
+                "1.0..1",
+                "1.0rcx",
+                "1.0+local..x",
+                "1.0.dev1.post2",
+                "1.0*",
+            )
+            for index, version in enumerate(malformed_versions):
+                lock = self.write(
+                    root, f"invalid-{index}.lock",
+                    f"demo-package=={version} --hash=sha256:{digest}\n",
+                )
+                with self.assertRaisesRegex(ValueError, "unsupported or unpinned lock syntax"):
+                    verifier.parse_lock(lock)
+
+                manifest = self.write(
+                    root, f"invalid-{index}.txt", f"demo-package=={version}\n",
+                )
+                with self.assertRaisesRegex(
+                    ValueError, "direct worker dependency must be pinned"
+                ):
+                    verifier.manifest_roots(manifest)
+
+            for index, requirement in enumerate(
+                ("demo-package>=1.0", "demo-package===1.0", "demo-package==1.0.*")
+            ):
+                lock = self.write(
+                    root, f"operator-{index}.lock",
+                    f"{requirement} --hash=sha256:{digest}\n",
+                )
+                with self.assertRaisesRegex(ValueError, "unsupported or unpinned lock syntax"):
+                    verifier.parse_lock(lock)
+
+                manifest = self.write(
+                    root, f"operator-{index}.txt", requirement + "\n",
+                )
+                with self.assertRaisesRegex(
+                    ValueError, "direct worker dependency must be pinned"
+                ):
+                    verifier.manifest_roots(manifest)
+
 if __name__ == "__main__":
     unittest.main()

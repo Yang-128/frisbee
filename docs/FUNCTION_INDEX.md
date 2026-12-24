@@ -804,7 +804,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 7 | constant | `PACKAGE_LINE` |
+| 7 | constant | `PEP440_VERSION` |
+| 8 | constant | `PACKAGE_LINE` |
 | 12 | constant | `HASH` |
 | 13 | constant | `HASH_LINE` |
 | 17 | constant | `DIRECTIVE_WITH_VALUE` |
@@ -1328,6 +1329,11 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 136 | function | `CodingWorkerDependencyLockTests.test_source_manifest_versions_must_match_lock_across_includes` |
 | 160 | function | `CodingWorkerDependencyLockTests.test_conflicting_or_unpinned_direct_inputs_fail_closed` |
 | 174 | function | `CodingWorkerDependencyLockTests.test_installed_inventory_must_match_every_application_package` |
+| 192 | function | `CodingWorkerDependencyLockTests.test_duplicate_lock_entries_reject_canonical_name_collisions` |
+| 204 | function | `CodingWorkerDependencyLockTests.test_manifest_direct_dependencies_must_all_be_covered_by_lock` |
+| 214 | function | `CodingWorkerDependencyLockTests.test_installed_inventory_rejects_missing_and_incorrect_versions` |
+| 229 | function | `CodingWorkerDependencyLockTests.test_valid_pep440_pre_post_dev_and_local_versions_work_in_lock_and_manifest` |
+| 256 | function | `CodingWorkerDependencyLockTests.test_malformed_pep440_versions_and_non_exact_operators_fail_in_both_inputs` |
 
 ### `tests/test_document_generation.py`
 

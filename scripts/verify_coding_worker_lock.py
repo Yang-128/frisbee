@@ -4,9 +4,9 @@ import importlib.metadata
 import re
 from pathlib import Path
 
+PEP440_VERSION = r"v?(?:(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*)(?:[-_.]?(?:alpha|a|beta|b|preview|pre|c|rc)[-_.]?[0-9]*)?(?:-(?:[0-9]+)|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?(?:[-_.]?dev[-_.]?[0-9]*)?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?"
 PACKAGE_LINE = re.compile(
-    r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[A-Za-z0-9][A-Za-z0-9._-]*(?:,[A-Za-z0-9][A-Za-z0-9._-]*)*\])?=="
-    r"([0-9][A-Za-z0-9.!+_-]*)"
+    r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[A-Za-z0-9][A-Za-z0-9._-]*(?:,[A-Za-z0-9][A-Za-z0-9._-]*)*\])?==((?i:" + PEP440_VERSION + r"))"
     r"(?:[ \t]+--hash=sha256:[0-9a-f]{64})*$"
 )
 HASH = re.compile(r"--hash=sha256:([0-9a-f]{64})")
