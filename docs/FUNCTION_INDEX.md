@@ -805,16 +805,22 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | Line | Kind | Symbol |
 |---:|---|---|
 | 7 | constant | `PACKAGE_LINE` |
-| 8 | constant | `HASH` |
-| 9 | constant | `BOOTSTRAP` |
-| 12 | function | `canonical` |
-| 16 | function | `parse_lock` |
-| 19 | function | `parse_lock.finish` |
-| 47 | function | `manifest_roots` |
-| 55 | function | `manifest_roots.add` |
-| 85 | function | `verify_manifest_coverage` |
-| 101 | function | `verify_installed` |
-| 116 | function | `main` |
+| 12 | constant | `HASH` |
+| 13 | constant | `HASH_LINE` |
+| 17 | constant | `DIRECTIVE_WITH_VALUE` |
+| 21 | constant | `DIRECTIVE_FLAG` |
+| 22 | constant | `BOOTSTRAP` |
+| 25 | function | `canonical` |
+| 29 | function | `_meaningful_line` |
+| 37 | function | `_split_continuation` |
+| 46 | function | `_supported_directive` |
+| 51 | function | `parse_lock` |
+| 55 | function | `parse_lock.finish` |
+| 110 | function | `manifest_roots` |
+| 118 | function | `manifest_roots.add` |
+| 148 | function | `verify_manifest_coverage` |
+| 164 | function | `verify_installed` |
+| 179 | function | `main` |
 
 ### `storage.py`
 
@@ -1310,12 +1316,18 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 11 | class | `CodingWorkerDependencyLockTests` |
-| 12 | function | `CodingWorkerDependencyLockTests.write` |
-| 17 | function | `CodingWorkerDependencyLockTests.test_lock_entries_require_exact_versions_and_sha256_hashes` |
-| 37 | function | `CodingWorkerDependencyLockTests.test_source_manifest_versions_must_match_lock_across_includes` |
-| 61 | function | `CodingWorkerDependencyLockTests.test_conflicting_or_unpinned_direct_inputs_fail_closed` |
-| 75 | function | `CodingWorkerDependencyLockTests.test_installed_inventory_must_match_every_application_package` |
+| 10 | constant | `ROOT` |
+| 13 | class | `CodingWorkerDependencyLockTests` |
+| 14 | function | `CodingWorkerDependencyLockTests.write` |
+| 19 | function | `CodingWorkerDependencyLockTests.test_checked_in_pip_tools_lock_is_valid_and_covers_manifest` |
+| 28 | function | `CodingWorkerDependencyLockTests.test_lock_entries_require_exact_versions_and_sha256_hashes` |
+| 48 | function | `CodingWorkerDependencyLockTests.test_valid_pip_tools_continuations_comments_and_directives` |
+| 68 | function | `CodingWorkerDependencyLockTests.test_trailing_garbage_after_a_valid_package_or_hash_is_rejected` |
+| 86 | function | `CodingWorkerDependencyLockTests.test_malformed_hash_syntax_and_unsupported_meaningful_lines_fail_closed` |
+| 106 | function | `CodingWorkerDependencyLockTests.test_broken_or_incomplete_continuation_records_are_rejected` |
+| 136 | function | `CodingWorkerDependencyLockTests.test_source_manifest_versions_must_match_lock_across_includes` |
+| 160 | function | `CodingWorkerDependencyLockTests.test_conflicting_or_unpinned_direct_inputs_fail_closed` |
+| 174 | function | `CodingWorkerDependencyLockTests.test_installed_inventory_must_match_every_application_package` |
 
 ### `tests/test_document_generation.py`
 
