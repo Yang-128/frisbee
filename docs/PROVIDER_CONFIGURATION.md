@@ -59,11 +59,17 @@ Keychain when available. Checking **Save an unverified credential without
 calling the endpoint** skips automatic authentication and marks the credential
 unverified.
 
-Changing a custom endpoint removes its existing credential so the old key is
-not silently reused against a different host. Removing a custom connection
-also removes its session/Keychain credential. Custom endpoint and model
-metadata are stored locally in an owner-only configuration file. API keys are
-never stored in that metadata file or included in status responses.
+Changing a custom endpoint invalidates its existing session and Keychain
+credentials so an old key is not silently reused against a different host.
+The update first snapshots the exact credential state, then invalidates the
+credential and atomically replaces the registry. If registry persistence fails,
+the prior endpoint and credential state are restored. Deletion follows the
+same compensating transaction: a failed registry commit restores the prior
+credential. If Keychain rollback itself cannot be confirmed, the API reports
+a storage failure and requires the connection to be revalidated before use.
+Custom endpoint and model metadata are stored locally in an owner-only
+configuration file. API keys are never stored in that metadata file or
+included in status responses.
 
 ## Import and export
 
@@ -142,9 +148,26 @@ credential source. Environment credentials remain unchanged.
 - Custom endpoints are user-entered, HTTPS-only, and restricted to the
   OpenAI-compatible Chat Completions protocol; the adapter does not claim
   support for arbitrary vendor-specific request formats.
-- DNS names are not resolved during configuration. Do not point a custom
-  hostname at an untrusted or private service; credentialed requests still
-  rely on the user's DNS/network trust.
+- Every credentialed custom request uses a connection-boundary DNS transport:
+  all A/AAAA answers are validated, mixed public/restricted answers fail
+  closed, and only a validated numeric address is passed to the TCP backend.
+  HTTPcore retains the original hostname for TLS verification and SNI. DNS
+  rebinding, redirects, environment proxies, and unchecked connection retries
+  cannot bypass this destination validation.
+- Hostname and IP literals are normalized; loopback, private, link-local,
+  reserved, multicast, unspecified, and non-global destinations are rejected.
+  Configuration-time URL validation is supplemental and is not the DNS
+  security boundary.
+- Model capabilities are selected-model-specific. Custom profile flags are
+  explicit user assertions; ModelScope image support uses authoritative
+  catalog metadata or a documented exact-ID registry. Unknown capabilities
+  default to unsupported.
+- ModelScope catalogs represent models available to the authenticated account,
+  not a universally free catalog. Discovery failures are surfaced separately
+  from a valid empty catalog. ModelScope image registry references:
+  https://modelscope.cn/models/Qwen/Qwen4-35B-A3B,
+  https://modelscope.cn/models/Qwen/Qwen3.8-27B, and the text-only
+  https://www.modelscope.cn/models/Qwen/Qwen3.8-2.4T-A95B.
 - Keychain persistence is currently macOS-only.
 
 ## Recovery

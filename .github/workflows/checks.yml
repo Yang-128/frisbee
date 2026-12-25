@@ -42,3 +42,14 @@ jobs:
           git diff --exit-code -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
       - name: Check source and run unit tests
         run: python scripts/check.py
+      - name: Upload generated repository indexes for audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-indexes-python-${{ matrix.python-version }}
+          path: |
+            docs/REPOSITORY_MAP.md
+            docs/DEPENDENCY_MAP.md
+            docs/FUNCTION_INDEX.md
+            docs/FEATURE_CODE_MAP.md
+          if-no-files-found: error

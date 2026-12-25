@@ -44,6 +44,7 @@ from custom_api_connections import (
     get_custom_api_connection,
     list_custom_api_connections,
 )
+from custom_api_transport import ValidatedHTTPTransport
 
 load_dotenv(ENV_FILE, override=True)
 
@@ -70,6 +71,123 @@ GROQ_VISION_MODELS = {
     "qwen/qwen3.8-27b",
     "meta-models/muse-spark-open",
 }
+
+
+MODELSCOPE_IMAGE_MODELS = frozenset({
+    # Explicit ModelScope image-capable IDs verified against official Qwen cards:
+    # Qwen4-35B-A3B and Qwen3.8-27B. The Qwen3.8 2.4T model is text-only.
+    "Qwen/Qwen4-35B-A3B",
+    "Qwen/Qwen3.8-27B",
+})
+
+
+class ModelScopeDiscoveryError(RuntimeError):
+    """Safe, provider-specific failure while retrieving the account catalog."""
+
+    def __init__(self, status_code, message):
+        super().__init__(message)
+        self.status_code = status_code
+        self.safe_message = message
+
+
+def _modelscope_metadata(model):
+    extra = getattr(model, "model_extra", None)
+    if isinstance(extra, dict):
+        return extra
+    raw = getattr(model, "__dict__", {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def _modelscope_input_modalities(metadata):
+    modalities = metadata.get("input_modalities")
+    if modalities is None:
+        modalities = metadata.get("modalities")
+    if isinstance(modalities, dict):
+        modalities = modalities.get("input") or modalities.get("inputs")
+    if isinstance(modalities, (list, tuple, set)):
+        return {item.strip().lower() for item in modalities if isinstance(item, str)}
+    return set()
+
+
+def _modelscope_capabilities(model_id, model):
+    metadata = _modelscope_metadata(model)
+    declared = metadata.get("capabilities")
+    declared = declared if isinstance(declared, dict) else {}
+    modalities = _modelscope_input_modalities(metadata)
+    task = metadata.get("task") or metadata.get("pipeline_tag")
+    image_tasks = {
+        "image-text-to-text",
+        "visual-question-answering",
+        "image-to-text",
+        "video-text-to-text",
+    }
+    supports_image = (
+        model_id in MODELSCOPE_IMAGE_MODELS
+        or declared.get("image") is True
+        or metadata.get("supports_image") is True
+        or metadata.get("image_input") is True
+        or "image" in modalities
+        or (isinstance(task, str) and task.strip().lower() in image_tasks)
+    )
+
+    supported_parameters = metadata.get("supported_parameters")
+    supports_tools = (
+        declared.get("tools") is True
+        or metadata.get("supports_tools") is True
+        or metadata.get("tool_calling") is True
+        or (
+            isinstance(supported_parameters, (list, tuple, set))
+            and "tools" in supported_parameters
+        )
+    )
+
+    context_length = (
+        metadata.get("context_length")
+        or metadata.get("context_window")
+        or getattr(model, "context_window", 0)
+    )
+    if type(context_length) is not int or context_length < 0:
+        context_length = 0
+
+    return {
+        "text": True,
+        "image": bool(supports_image),
+        "tools": bool(supports_tools),
+        "document": False,
+    }, context_length
+
+
+def _modelscope_discovery_error(error):
+    response = getattr(error, "response", None)
+    status = (
+        getattr(error, "status_code", None)
+        or getattr(response, "status_code", None)
+    )
+    error_name = type(error).__name__.lower()
+    if status in {401, 403, 402, 429}:
+        messages = {
+            401: "ModelScope rejected authentication. Check the Access Token.",
+            403: "ModelScope denied access to the account model catalog.",
+            402: "ModelScope requires eligible account credits or model access.",
+            429: "ModelScope rate-limited model discovery. Try again later.",
+        }
+        return ModelScopeDiscoveryError(status, messages[status])
+    if isinstance(status, int) and 500 <= status <= 599:
+        return ModelScopeDiscoveryError(
+            status,
+            f"ModelScope returned HTTP {status} while retrieving the account model catalog.",
+        )
+    if "timeout" in error_name:
+        return ModelScopeDiscoveryError(504, "ModelScope model discovery timed out.")
+    if "connection" in error_name or isinstance(error, OSError):
+        return ModelScopeDiscoveryError(
+            502, "Could not connect to ModelScope to retrieve the account model catalog."
+        )
+    return ModelScopeDiscoveryError(
+        502, "ModelScope returned a malformed or unexpected model catalog."
+    )
+
+
 
 
 def is_non_chat_model(model_id, provider=None):
@@ -306,13 +424,15 @@ def get_provider_client(provider_name):
         raise ValueError(f"{config['name']} API key is not configured")
 
     if config.get("custom_api"):
-        # Custom endpoints are user-entered and validated as public HTTPS URLs.
-        # Never follow redirects or inherit proxy settings for credentialed calls.
+        # DNS policy is enforced at each TCP connection. HTTPX/HTTPcore retain
+        # the original origin hostname for TLS certificate verification/SNI.
         return OpenAI(
             api_key=api_key,
             base_url=config["base_url"],
             http_client=httpx.Client(
-                follow_redirects=False, trust_env=False
+                transport=ValidatedHTTPTransport(),
+                follow_redirects=False,
+                trust_env=False,
             ),
             timeout=45.0,
             max_retries=0,
@@ -330,6 +450,40 @@ def get_provider_client(provider_name):
         return OpenAI(api_key=api_key, base_url=config["base_url"],
                       http_client=httpx.Client(follow_redirects=False), timeout=45.0)
     return OpenAI(api_key=api_key, base_url=config["base_url"])
+
+
+def get_provider_model_capabilities(provider_name, model_id):
+    """Resolve capabilities from the selected provider/model, never tool inventory."""
+    config = provider_config(provider_name)
+    if config is None or not provider_enabled(provider_name):
+        return {"available": False, "tools": False, "image": False}
+
+    if config.get("custom_api"):
+        record = config["custom_record"]
+        available = model_id in record["model_ids"]
+        return {
+            "available": available,
+            "tools": bool(record["supports_tools"]) if available else False,
+            "image": bool(record["supports_image"]) if available else False,
+        }
+
+    # All catalog-backed providers require the selected model to appear in
+    # the account's current available-model listing. In particular, API
+    # registration or a free-model discovery entry alone is not evidence of
+    # model tool support.
+    models = get_available_models(provider_name, strict=True)
+    model = next(
+        (item for item in models if item.get("id") == model_id),
+        None,
+    )
+    if model is None:
+        return {"available": False, "tools": False, "image": False}
+    capabilities = model.get("capabilities") or {}
+    return {
+        "available": True,
+        "tools": capabilities.get("tools") is True,
+        "image": capabilities.get("image") is True,
+    }
 
 
 def get_provider_model(provider_name):
@@ -506,8 +660,10 @@ def is_supported_chat_model(provider, model_id):
 
 def discover_free_models(provider="openrouter"):
     config = provider_config(provider)
-    if config and (config.get("custom_api") or provider == "modelscope"):
+    if config and config.get("custom_api"):
         return get_available_models(provider)
+    if provider == "modelscope":
+        return get_available_models(provider, strict=True)
     if provider in EXTERNAL_CONNECTIONS:
         models = external_free_models(provider)
     elif provider == "openrouter":
@@ -563,30 +719,48 @@ def get_available_models(provider_name, *, strict=False):
         if provider_name in {"groq", "modelscope"}:
             client = get_provider_client(provider_name)
             available = client.models.list()
+            page_data = getattr(available, "data", None)
+            if not isinstance(page_data, list):
+                raise ValueError("The provider catalog is not a model list.")
 
-            for model in available.data:
-                model_id = model.id
+            model_listing = page_data
+            if (
+                provider_name == "modelscope"
+                and getattr(available, "has_more", False) is True
+                and callable(getattr(available, "auto_paging_iter", None))
+            ):
+                model_listing = available.auto_paging_iter()
+
+            for model in model_listing:
+                model_id = getattr(model, "id", None)
+                if not isinstance(model_id, str) or not model_id.strip():
+                    raise ValueError(
+                        "The provider catalog contains a model without an identifier."
+                    )
                 if (
                     getattr(model, "active", True) is False
                     or not is_supported_chat_model(provider_name, model_id)
                 ):
                     continue
-                supports_image = (
-                    model_id in GROQ_VISION_MODELS
-                    if provider_name == "groq"
-                    else any(marker in model_id.lower()
-                             for marker in ("vision", "-vl", "qwen4-", "qwen3.8-"))
-                )
+
+                if provider_name == "groq":
+                    capabilities = {
+                        "text": True,
+                        "image": model_id in GROQ_VISION_MODELS,
+                        "tools": True,
+                        "document": False,
+                    }
+                    context_length = getattr(model, "context_window", 0)
+                else:
+                    capabilities, context_length = _modelscope_capabilities(
+                        model_id, model
+                    )
+
                 models.append({
                     "id": model_id,
                     "name": model_display_name(model_id),
-                    "context_length": getattr(model, "context_window", 0),
-                    "capabilities": {
-                        "text": True,
-                        "image": supports_image,
-                        "tools": True,
-                        "document": False,
-                    },
+                    "context_length": context_length,
+                    "capabilities": capabilities,
                 })
 
         elif provider_name == "openrouter":
@@ -667,6 +841,8 @@ def get_available_models(provider_name, *, strict=False):
 
     except Exception as error:
         if strict:
+            if provider_name == "modelscope":
+                raise _modelscope_discovery_error(error) from None
             raise
         print(f"Model discovery failed for {provider_name}: {type(error).__name__}")
         return []

@@ -54,6 +54,7 @@ from provider_configuration import (
 from providers import provider_preference, provider_enabled
 from provider_keychain import (
     KeychainError,
+    read_saved_credential,
     save_saved_credential,
     delete_saved_credential,
 )
@@ -61,9 +62,26 @@ from provider_credentials import (
     validate_provider_key,
     CredentialValidationError,
 )
-from providers import SESSION_PROVIDER_KEYS, SESSION_PROVIDER_VALIDATION, credential_status, provider_key, EXTERNAL_CONNECTIONS, FREE_TIER_PAGES, discover_free_models, PROVIDERS, get_provider_client, get_provider_model, get_available_models, provider_config, all_provider_configs
+from providers import (
+    SESSION_PROVIDER_KEYS,
+    SESSION_PROVIDER_VALIDATION,
+    credential_status,
+    provider_key,
+    EXTERNAL_CONNECTIONS,
+    FREE_TIER_PAGES,
+    discover_free_models,
+    PROVIDERS,
+    get_provider_client,
+    get_provider_model,
+    get_available_models,
+    provider_config,
+    all_provider_configs,
+    ModelScopeDiscoveryError,
+)
 from custom_api_connections import (
     CustomAPIConnectionError,
+    CustomAPIConnectionPersistenceError,
+    LOCK as CUSTOM_API_CONNECTION_LOCK,
     create_custom_api_connection,
     delete_custom_api_connection,
     get_custom_api_connection,
@@ -490,9 +508,16 @@ def check_free_models(provider: str = "openrouter"):
         raise HTTPException(409, "This provider is disabled or removed.")
     try:
         models = discover_free_models(provider)
-    except Exception as error:
+    except ModelScopeDiscoveryError as error:
+        raise HTTPException(
+            error.status_code, detail=error.safe_message
+        ) from None
+    except Exception:
         label = config["name"]
-        raise HTTPException(502, f"Could not verify the model catalog for {label}. Check the connection and API key, then retry.") from error
+        raise HTTPException(
+            502,
+            f"Could not verify the model catalog for {label}. Check the connection and API key, then retry.",
+        ) from None
     custom = bool(config.get("custom_api"))
     return {
         "provider": provider,
@@ -581,6 +606,55 @@ def disconnect_provider(provider: str, request: Request):
     return credential_status(provider)
 
 
+_CUSTOM_CREDENTIAL_MISSING = object()
+
+
+def _snapshot_custom_api_credential(connection_id):
+    return {
+        "saved": read_saved_credential(connection_id),
+        "session_key": SESSION_PROVIDER_KEYS.get(
+            connection_id, _CUSTOM_CREDENTIAL_MISSING
+        ),
+        "session_validation": SESSION_PROVIDER_VALIDATION.get(
+            connection_id, _CUSTOM_CREDENTIAL_MISSING
+        ),
+    }
+
+
+def _restore_custom_api_credential(connection_id, snapshot):
+    saved = snapshot["saved"]
+    try:
+        if saved is None:
+            delete_saved_credential(connection_id)
+        else:
+            save_saved_credential(
+                connection_id, saved["key"], saved["state"]
+            )
+    finally:
+        # Restore the in-memory half even if Keychain rollback fails. The
+        # endpoint remains unchanged; the caller reports incomplete persistent
+        # rollback and blocks the mutation response.
+        for mapping, field in (
+            (SESSION_PROVIDER_KEYS, "session_key"),
+            (SESSION_PROVIDER_VALIDATION, "session_validation"),
+        ):
+            value = snapshot[field]
+            if value is _CUSTOM_CREDENTIAL_MISSING:
+                mapping.pop(connection_id, None)
+            else:
+                mapping[connection_id] = value
+
+
+def _rollback_custom_api_credential(connection_id, snapshot):
+    try:
+        _restore_custom_api_credential(connection_id, snapshot)
+    except KeychainError:
+        raise HTTPException(
+            503,
+            "The connection mutation failed and its credential rollback could not be confirmed. Revalidate this connection before using it.",
+        ) from None
+
+
 @app.get("/api/custom-api-connections")
 def list_custom_api_connections_endpoint(request: Request):
     require_local_provider_request(request)
@@ -632,23 +706,29 @@ def create_custom_api_connection_endpoint(request: Request, body: dict):
     except CredentialValidationError as error:
         raise HTTPException(error.status_code, str(error)) from None
 
-    try:
-        if body.get("persist_key") is True:
-            save_saved_credential(connection_id, body["key"], state)
-        else:
-            SESSION_PROVIDER_KEYS[connection_id] = body["key"]
-            SESSION_PROVIDER_VALIDATION[connection_id] = state
-        record = create_custom_api_connection(clean, connection_id=connection_id)
-    except KeychainError as error:
-        raise HTTPException(503, str(error)) from None
-    except CustomAPIConnectionError as error:
-        SESSION_PROVIDER_KEYS.pop(connection_id, None)
-        SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
+    with CUSTOM_API_CONNECTION_LOCK:
         try:
-            delete_saved_credential(connection_id)
-        except KeychainError:
-            pass
-        raise HTTPException(422, str(error)) from None
+            if body.get("persist_key") is True:
+                save_saved_credential(connection_id, body["key"], state)
+            else:
+                SESSION_PROVIDER_KEYS[connection_id] = body["key"]
+                SESSION_PROVIDER_VALIDATION[connection_id] = state
+            record = create_custom_api_connection(clean, connection_id=connection_id)
+        except (KeychainError, CustomAPIConnectionError, CustomAPIConnectionPersistenceError) as error:
+            SESSION_PROVIDER_KEYS.pop(connection_id, None)
+            SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
+            try:
+                delete_saved_credential(connection_id)
+            except KeychainError:
+                raise HTTPException(
+                    503,
+                    "Connection creation failed and credential cleanup could not be confirmed.",
+                ) from None
+            if isinstance(error, CustomAPIConnectionPersistenceError):
+                raise HTTPException(503, str(error)) from None
+            if isinstance(error, KeychainError):
+                raise HTTPException(503, str(error)) from None
+            raise HTTPException(422, str(error)) from None
 
     return {
         **public_custom_api_connection(record),
@@ -661,9 +741,6 @@ def update_custom_api_connection_endpoint(
     connection_id: str, request: Request, body: dict
 ):
     require_local_provider_request(request)
-    existing = get_custom_api_connection(connection_id)
-    if not existing:
-        raise HTTPException(404, "Custom API connection not found.")
     if not isinstance(body, dict) or set(body) - {
         "name", "base_url", "model_ids", "default_model",
         "supports_tools", "supports_image", "enabled",
@@ -671,17 +748,34 @@ def update_custom_api_connection_endpoint(
         raise HTTPException(422, "Invalid custom API connection settings.")
     try:
         clean = validate_custom_api_connection(body)
-        if clean["base_url"] != existing["base_url"]:
-            # Invalidate the credential before changing its destination. If
-            # Keychain is unavailable, keep the old profile and key untouched.
-            delete_saved_credential(connection_id)
-            SESSION_PROVIDER_KEYS.pop(connection_id, None)
-            SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
-        previous, updated = update_custom_api_connection(connection_id, clean)
     except CustomAPIConnectionError as error:
         raise HTTPException(422, str(error)) from None
-    except KeychainError as error:
-        raise HTTPException(503, str(error)) from None
+
+    with CUSTOM_API_CONNECTION_LOCK:
+        existing = get_custom_api_connection(connection_id)
+        if not existing:
+            raise HTTPException(404, "Custom API connection not found.")
+        endpoint_changed = clean["base_url"] != existing["base_url"]
+        snapshot = None
+        try:
+            if endpoint_changed:
+                # Snapshot both stores before invalidating the old endpoint's
+                # credential. A failed registry commit restores the exact
+                # previous credential and association.
+                snapshot = _snapshot_custom_api_credential(connection_id)
+                delete_saved_credential(connection_id)
+                SESSION_PROVIDER_KEYS.pop(connection_id, None)
+                SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
+            _previous, updated = update_custom_api_connection(connection_id, clean)
+        except (CustomAPIConnectionError, CustomAPIConnectionPersistenceError, KeychainError) as error:
+            if snapshot is not None:
+                _rollback_custom_api_credential(connection_id, snapshot)
+            if isinstance(error, CustomAPIConnectionPersistenceError):
+                raise HTTPException(503, str(error)) from None
+            if isinstance(error, KeychainError):
+                raise HTTPException(503, str(error)) from None
+            raise HTTPException(422, str(error)) from None
+
     return {
         **public_custom_api_connection(updated),
         **credential_status(connection_id),
@@ -693,17 +787,25 @@ def delete_custom_api_connection_endpoint(
     connection_id: str, request: Request
 ):
     require_local_provider_request(request)
-    if not get_custom_api_connection(connection_id):
-        raise HTTPException(404, "Custom API connection not found.")
-    try:
-        delete_saved_credential(connection_id)
-        SESSION_PROVIDER_KEYS.pop(connection_id, None)
-        SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
-        deleted = delete_custom_api_connection(connection_id)
-    except KeychainError as error:
-        raise HTTPException(503, str(error)) from None
-    except CustomAPIConnectionError as error:
-        raise HTTPException(422, str(error)) from None
+    with CUSTOM_API_CONNECTION_LOCK:
+        existing = get_custom_api_connection(connection_id)
+        if not existing:
+            raise HTTPException(404, "Custom API connection not found.")
+        snapshot = None
+        try:
+            snapshot = _snapshot_custom_api_credential(connection_id)
+            delete_saved_credential(connection_id)
+            SESSION_PROVIDER_KEYS.pop(connection_id, None)
+            SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
+            deleted = delete_custom_api_connection(connection_id)
+        except (CustomAPIConnectionError, CustomAPIConnectionPersistenceError, KeychainError) as error:
+            if snapshot is not None:
+                _rollback_custom_api_credential(connection_id, snapshot)
+            if isinstance(error, CustomAPIConnectionPersistenceError):
+                raise HTTPException(503, str(error)) from None
+            if isinstance(error, KeychainError):
+                raise HTTPException(503, str(error)) from None
+            raise HTTPException(422, str(error)) from None
     return {"deleted": bool(deleted)}
 
 
@@ -946,11 +1048,30 @@ def workflow_run_endpoint(run_id: str):
 def provider_status():
     result = []
     for provider_id, config in all_provider_configs().items():
+        enabled = provider_enabled(provider_id)
+        catalog_error = None
+        try:
+            models = (
+                []
+                if not enabled
+                else get_available_models(
+                    provider_id,
+                    strict=provider_id == "modelscope",
+                )
+            )
+        except ModelScopeDiscoveryError as error:
+            # Keep other providers manageable when ModelScope is unavailable,
+            # but never misrepresent the failure as a valid empty catalog.
+            models = []
+            catalog_error = {
+                "status_code": error.status_code,
+                "detail": error.safe_message,
+            }
         result.append({
             "id": provider_id,
             "name": config["name"],
             "configuration": provider_preference(provider_id),
-            "enabled": provider_enabled(provider_id),
+            "enabled": enabled,
             **credential_status(provider_id),
             "default_model": config["default_model"],
             "display_model": config.get("display_model", config["default_model"]),
@@ -959,8 +1080,8 @@ def provider_status():
             "custom_api": bool(config.get("custom_api")),
             "catalog_type": config.get("catalog_type", "configured" if config.get("custom_api") else "free"),
             "show_in_provider_manager": bool(config.get("show_in_provider_manager")),
-            "models": [] if not provider_enabled(provider_id)
-                else get_available_models(provider_id),
+            "models": models,
+            "catalog_error": catalog_error,
         })
     return result
 

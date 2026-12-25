@@ -322,8 +322,14 @@ async function checkCatalog(showResults) {
   catalogStatus.textContent = "Checking " + name + "…";
   try {
     const response = await fetch("/api/free-models?provider=" + encodeURIComponent(provider), {cache: "no-store"});
-    if (!response.ok) throw new Error("Could not verify " + name + "’s model catalog. Try again.");
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(
+        typeof data.detail === "string"
+          ? data.detail
+          : "Could not verify " + name + "’s model catalog. Try again."
+      );
+    }
     if (request !== catalogRequest || provider !== selectedProvider) return;
     freeCatalogs.set(provider, data);
     discoveredModels = data.models;
@@ -587,6 +593,7 @@ function renderCustomAPIConnections(connections) {
           enabled: !connection.enabled
         };
         await customAPIRequest("/" + encodeURIComponent(connection.id), "PUT", body);
+        invalidateCustomAPIModelCache(connection.id);
         await refreshProviderStatus();
         await loadCustomAPIConnections();
         customAPIStatus.textContent = connection.enabled
@@ -607,6 +614,7 @@ function renderCustomAPIConnections(connections) {
       remove.disabled = true;
       try {
         await customAPIRequest("/" + encodeURIComponent(connection.id), "DELETE");
+        invalidateCustomAPIModelCache(connection.id);
         await refreshProviderStatus();
         await loadCustomAPIConnections();
         customAPIFormReset();
@@ -620,6 +628,15 @@ function renderCustomAPIConnections(connections) {
     actions.append(edit, toggle, remove);
     row.append(actions);
     customAPIList.append(row);
+  }
+}
+
+function invalidateCustomAPIModelCache(connectionId) {
+  freeCatalogs.delete(connectionId);
+  catalogRequest++;
+  if (selectedProvider === connectionId) {
+    selectedModel = "";
+    automaticModel = true;
   }
 }
 
@@ -660,6 +677,8 @@ customAPIForm.addEventListener("submit", async event => {
       payload.allow_unverified = document.getElementById("custom-api-unverified").checked;
       connection = await customAPIRequest("", "POST", payload);
     }
+    if (editing) invalidateCustomAPIModelCache(connection.id);
+    else catalogRequest++;
     await refreshProviderStatus();
     await loadCustomAPIConnections();
     customAPIFormReset();

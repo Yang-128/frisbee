@@ -27,15 +27,29 @@ class CustomAPIConnectionError(ValueError):
     """Invalid or unavailable custom API connection metadata."""
 
 
+class CustomAPIConnectionPersistenceError(RuntimeError):
+    """A valid registry mutation could not be durably persisted."""
+
+
 def new_connection_id():
     return "custom-" + str(uuid.uuid4())
 
 
 def validate_base_url(value):
-    if not isinstance(value, str) or not value or len(value) > 2048:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 2048
+        or value != value.strip()
+        or any(ord(character) < 33 or ord(character) > 126 for character in value)
+        or "\\" in value
+        or "?" in value
+        or "#" in value
+    ):
         raise CustomAPIConnectionError("Enter a valid HTTPS API base URL.")
+
     try:
-        parsed = urlsplit(value.strip())
+        parsed = urlsplit(value)
         hostname = parsed.hostname
         port = parsed.port
     except ValueError:
@@ -43,26 +57,32 @@ def validate_base_url(value):
 
     if (
         parsed.scheme.lower() != "https"
+        or not parsed.netloc
         or not hostname
+        or "@" in parsed.netloc
         or parsed.username is not None
         or parsed.password is not None
         or parsed.query
         or parsed.fragment
-        or any(ord(character) < 33 or ord(character) > 126 for character in value)
+        or (port is not None and not 1 <= port <= 65535)
     ):
         raise CustomAPIConnectionError(
             "Custom API endpoints must use HTTPS without credentials, query parameters, or fragments."
         )
 
-    host = hostname.rstrip(".").lower()
+    host = hostname.lower()
+    if host.endswith("."):
+        host = host[:-1]
     if (
         not host
-        or "." not in host
+        or host.endswith(".")
+        or ".." in host
         or host in {"localhost", "metadata"}
         or host.endswith((
             ".localhost", ".local", ".internal", ".test", ".invalid",
             ".home", ".lan",
         ))
+        or "%" in host
     ):
         raise CustomAPIConnectionError(
             "Use a public HTTPS hostname for a third-party API."
@@ -71,7 +91,9 @@ def validate_base_url(value):
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        if re.fullmatch(r"[0-9.]+", host):
+        # Reject common non-canonical IPv4 forms before IDNA parsing. Other
+        # numeric encodings are resolved and checked again at socket connect.
+        if re.fullmatch(r"(?:[0-9.]+|0[xX][0-9a-fA-F]+)", host):
             raise CustomAPIConnectionError(
                 "The API hostname is not a valid public address."
             ) from None
@@ -85,15 +107,44 @@ def validate_base_url(value):
         ):
             raise CustomAPIConnectionError("The API hostname is invalid.")
         host = ascii_host
+        if len(host.split(".")) < 2:
+            raise CustomAPIConnectionError(
+                "Use a public HTTPS hostname for a third-party API."
+            )
     else:
-        if not address.is_global:
+        if (
+            isinstance(address, ipaddress.IPv6Address)
+            and address.ipv4_mapped is not None
+        ):
+            raise CustomAPIConnectionError("IPv4-mapped IPv6 addresses are not allowed.")
+        if (
+            not address.is_global
+            or address.is_private
+            or address.is_loopback
+            or address.is_link_local
+            or address.is_multicast
+            or address.is_reserved
+            or address.is_unspecified
+        ):
             raise CustomAPIConnectionError(
                 "Private, loopback, link-local, and reserved IP addresses are not allowed."
             )
+        host = str(address)
 
     path = parsed.path or ""
-    path_segments = [unquote(part) for part in path.split("/")]
-    if any(part in {".", ".."} for part in path_segments):
+    decoded_path = path
+    for _ in range(8):
+        next_path = unquote(decoded_path)
+        if next_path == decoded_path:
+            break
+        decoded_path = next_path
+    else:
+        raise CustomAPIConnectionError("The API base path is invalid.")
+    if (
+        "\\" in decoded_path
+        or any(ord(character) < 32 for character in decoded_path)
+        or any(part in {".", ".."} for part in decoded_path.split("/"))
+    ):
         raise CustomAPIConnectionError("The API base path is invalid.")
 
     authority = f"[{host}]" if ":" in host else host
@@ -240,9 +291,9 @@ def _write_connections(records):
     if len(raw) > MAX_BYTES:
         raise CustomAPIConnectionError("Custom API connection settings are too large.")
 
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             dir=CONFIG_PATH.parent,
             prefix=".custom-api-connections-",
@@ -253,14 +304,19 @@ def _write_connections(records):
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
+        # os.replace is the commit point: any earlier error leaves the
+        # existing registry file untouched.
         os.replace(temporary, CONFIG_PATH)
     except OSError:
-        raise CustomAPIConnectionError(
-            "Could not save custom API connections."
+        raise CustomAPIConnectionPersistenceError(
+            "Could not persist custom API connection settings."
         ) from None
     finally:
         if temporary and os.path.exists(temporary):
-            os.unlink(temporary)
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
 
 
 def create_custom_api_connection(payload, *, connection_id=None):

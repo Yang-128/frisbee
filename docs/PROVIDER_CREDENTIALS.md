@@ -24,17 +24,24 @@ remaining quota or compatibility with a particular model.
 
 Custom API connections validate against the configured endpoint's
 `/models` route using Bearer authentication and the OpenAI-compatible
-`data: [{id: ...}]` response shape. The endpoint is the user-saved HTTPS
-base URL, never a directory-supplied destination. An API that does not expose
-that compatible model-list route can only be connected when the user
-explicitly selects the unverified option; Frisbee then skips validation and
-labels the credential unverified. This option does not test connectivity or
-guarantee chat compatibility.
+`data: [{id: ...}]` response shape. Credential validation uses the same
+connection-boundary DNS-pinned transport as inference: it validates all
+resolved A/AAAA answers and connects to a validated numeric address while
+retaining TLS hostname verification and SNI. The endpoint is the user-saved
+HTTPS base URL, never a directory-supplied destination. An API that does not
+expose that compatible model-list route can only be connected when the user
+explicitly selects the unverified option; Frisbee still validates the URL and
+then skips the network request, labeling the credential unverified. This
+option does not test connectivity or guarantee chat compatibility.
 
 ## Security
 
 - Credential management is restricted to local, same-origin requests.
-- Validation does not follow HTTP redirects.
+- Validation does not follow HTTP redirects; custom endpoint validation and
+  inference also disable inherited environment proxies.
+- Custom endpoint requests resolve and validate DNS at the actual TCP
+  connection boundary. They do not use a DNS preflight followed by an
+  independent hostname resolution.
 - Credentials are not included in status responses.
 - Failed validation does not replace existing credentials.
 - Credentials entered through the connection form are stored in server memory by default; restarting the server clears them.

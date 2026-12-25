@@ -105,6 +105,28 @@ class CustomAPIConnectionTests(unittest.TestCase):
             "https://api.example.com/v1",
         )
 
+    def test_rejects_numeric_host_spellings_and_ipv4_mapped_ipv6(self):
+        for endpoint in (
+            "https://127.1/v1",
+            "https://2130706433/v1",
+            "https://0x7f000001/v1",
+            "https://0177.0.0.1/v1",
+            "https://[::ffff:127.0.0.1]/v1",
+        ):
+            with self.subTest(endpoint=endpoint):
+                with self.assertRaises(custom.CustomAPIConnectionError):
+                    custom.validate_base_url(endpoint)
+
+    def test_canonicalizes_idna_hostname_and_public_ipv6(self):
+        self.assertEqual(
+            custom.validate_base_url("https://XN--BCHER-KVA.example./v1/"),
+            "https://xn--bcher-kva.example/v1",
+        )
+        self.assertEqual(
+            custom.validate_base_url("https://[2606:4700:4700::1111]/v1"),
+            "https://[2606:4700:4700::1111]/v1",
+        )
+
     def test_rejects_unsafe_or_ambiguous_endpoints(self):
         endpoints = (
             "http://api.example.com/v1",
@@ -118,11 +140,37 @@ class CustomAPIConnectionTests(unittest.TestCase):
             "https://192.168.1.10/v1",
             "https://169.254.169.254/latest",
             "https://api.example.com/v1/../admin",
+            "https://api.example.com/v1/%252e%252e/admin",
+            "https://api.example.com:99999/v1",
+            "https://api.example.com/v1/\nmodels",
         )
         for endpoint in endpoints:
             with self.subTest(endpoint=endpoint):
                 with self.assertRaises(custom.CustomAPIConnectionError):
                     custom.validate_base_url(endpoint)
+
+    def test_custom_inference_client_uses_connection_bound_dns_transport(self):
+        record = custom.create_custom_api_connection(self.payload())
+        custom_id = record["id"]
+        providers.SESSION_PROVIDER_KEYS[custom_id] = "test-api-key"
+        providers.SESSION_PROVIDER_VALIDATION[custom_id] = "verified"
+
+        with (
+            patch("providers.ValidatedHTTPTransport") as transport,
+            patch("providers.httpx.Client") as http_client,
+            patch("providers.OpenAI") as sdk,
+        ):
+            providers.get_provider_client(custom_id)
+
+        kwargs = sdk.call_args.kwargs
+        self.assertIs(kwargs["http_client"], http_client.return_value)
+        self.assertIs(
+            http_client.call_args.kwargs["transport"],
+            transport.return_value,
+        )
+        self.assertFalse(http_client.call_args.kwargs["follow_redirects"])
+        self.assertFalse(http_client.call_args.kwargs["trust_env"])
+        self.assertEqual(kwargs["max_retries"], 0)
 
     def test_custom_provider_is_available_through_normal_provider_contract(self):
         record = custom.create_custom_api_connection(self.payload())
@@ -232,6 +280,31 @@ class CustomAPICredentialValidationTests(unittest.TestCase):
                         "custom-test", "secret-test-key",
                         custom_endpoint="https://api.example.com/v1",
                     )
+
+    @patch("provider_credentials.ValidatedHTTPTransport")
+    @patch("provider_credentials.httpx.Client")
+    def test_custom_endpoint_redirect_is_not_followed(
+        self, client_factory, _transport_factory
+    ):
+        client = client_factory.return_value.__enter__.return_value
+        client.get.return_value = httpx.Response(
+            302, headers={"Location": "https://127.0.0.1/internal"}
+        )
+        with self.assertRaises(provider_credentials.CredentialValidationError):
+            provider_credentials.validate_provider_key(
+                "custom-test",
+                "secret-test-key",
+                custom_endpoint="https://api.example.com/v1",
+            )
+        client_factory.assert_called_once()
+        self.assertFalse(client_factory.call_args.kwargs["follow_redirects"])
+        client.get.assert_called_once_with(
+            "https://api.example.com/v1/models",
+            headers={
+                "Authorization": "Bearer secret-test-key",
+                "Accept": "application/json",
+            },
+        )
 
     @patch("provider_credentials.httpx.get")
     def test_custom_endpoint_can_be_explicitly_saved_unverified(self, get):

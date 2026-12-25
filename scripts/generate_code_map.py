@@ -503,6 +503,18 @@ def generate_feature_code_map():
     ])
 
     output.extend([
+        "## Provider configuration, custom API connections, and ModelScope",
+        "",
+        "- **Provider discovery and routing:** `providers.py` owns provider registration, account model discovery, and the selected provider/model capability resolver. `app.py` exposes provider and free-model catalogs; ModelScope catalog failures remain distinguishable from a valid empty account catalog, and ModelScope's catalog classification stays `available` rather than `free`.",
+        "- **Custom connection registry:** `custom_api_connections.py` validates normalized HTTPS endpoint metadata and persists profiles through a size-bounded, owner-only atomic registry. The registry contains no credentials. `app.py` holds the registry lock across credential/registry mutations and compensates endpoint replacement or deletion when a registry commit fails.",
+        "- **Credential and inference transport:** `provider_credentials.py` and `providers.py` both construct `ValidatedHTTPTransport` for custom endpoint requests. `custom_api_transport.py` resolves all A/AAAA answers for each new TCP connection, rejects the entire answer set if any address is restricted, and connects to a validated numeric IP while preserving the original TLS hostname/SNI. Redirects, environment proxies, and unchecked retries are disabled.",
+        "- **Chat capability enforcement:** `chat.py` resolves the selected model's current capabilities before constructing provider requests. Unsupported models receive neither `tools` nor `tool_choice`; provider responses containing unsolicited tool calls are rejected before tool execution. Custom connection edits invalidate frontend catalog/model selection state.",
+        "- **ModelScope capability evidence:** `providers.py` uses authoritative per-model metadata where present and an explicit, exact-ID Qwen image registry otherwise. Unknown image and tool capabilities are false; no model-family prefix is treated as proof. The provider's account catalog is not represented as universally free.",
+        "- **Regression coverage:** `tests/test_custom_api_transport.py`, `tests/test_custom_api_transactions.py`, `tests/test_modelscope_provider.py`, `tests/test_custom_api_connections.py`, and `tests/test_chat_intent_assessment.py` cover DNS/IP classes, DNS rebinding and mixed answers, TLS SNI, failed credential/registry mutations, account catalog errors, capability metadata, and actual chat request construction.",
+        "",
+    ])
+
+    output.extend([
         "## Project-scoped workplace memory",
         "",
         "- **Composer association:** `static/index.html` and `static/app.js` expose a default-off one-turn checkbox; `chat.py` validates and propagates the key to saved user and assistant messages.",

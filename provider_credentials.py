@@ -51,16 +51,19 @@ def validate_provider_key(provider, key, *, allow_unverified=False, custom_endpo
         )
 
     if custom_endpoint is not None:
+        try:
+            canonical_endpoint = validate_base_url(custom_endpoint)
+        except CustomAPIConnectionError:
+            raise CredentialValidationError(
+                422, "The custom API endpoint is invalid."
+            ) from None
         if allow_unverified is True:
             return "unverified"
-        if (
-            not isinstance(custom_endpoint, str)
-            or not custom_endpoint.startswith("https://")
-            or len(custom_endpoint) > 2048
-            or any(ord(character) < 33 or ord(character) > 126 for character in custom_endpoint)
-        ):
-            raise CredentialValidationError(422, "The custom API endpoint is invalid.")
-        endpoint = (custom_endpoint.rstrip("/") + "/models", "Authorization", "data")
+        endpoint = (
+            canonical_endpoint.rstrip("/") + "/models",
+            "Authorization",
+            "data",
+        )
     else:
         endpoint = VALIDATION_ENDPOINTS.get(provider)
 

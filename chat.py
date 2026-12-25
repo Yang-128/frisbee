@@ -49,7 +49,12 @@ from workflows import (
     validate_workflow_inputs,
     workflow_apps,
 )
-from providers import get_provider_client, get_provider_model
+from providers import (
+    get_provider_client,
+    get_provider_model,
+    get_provider_model_capabilities,
+    ModelScopeDiscoveryError,
+)
 from intent_assessment import assess_intent, assess_intent_with_model
 from school_timetable import weekly_school_actions
 from calendar_approval import create_pending_calendar_actions
@@ -765,7 +770,10 @@ def chat(request: ChatRequest):
     try:
         if images:
             from providers import get_available_models
-            available = get_available_models(request.provider)
+            available = get_available_models(
+                request.provider,
+                strict=request.provider == "modelscope",
+            )
             model_info = next(
                 (item for item in available
                  if item["id"] == (request.model or get_provider_model(request.provider))),
@@ -777,6 +785,13 @@ def chat(request: ChatRequest):
                     detail="The selected model does not support image input. Please choose a vision-capable model.",
                 )
 
+    except ModelScopeDiscoveryError as error:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=error.safe_message,
+        ) from None
     except Exception:
         if retry_reservation is not None:
             retry_reservation.release()
@@ -785,10 +800,25 @@ def chat(request: ChatRequest):
     try:
         client = get_provider_client(request.provider)
         selected_model = request.model or get_provider_model(request.provider)
+        model_capabilities = get_provider_model_capabilities(
+            request.provider, selected_model
+        )
+        if not model_capabilities.get("available"):
+            raise ValueError(
+                "The selected model is not configured or available for this provider."
+            )
+        model_supports_tools = model_capabilities.get("tools") is True
+    except ModelScopeDiscoveryError as error:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=error.safe_message,
+        ) from None
     except ValueError as error:
         if retry_reservation is not None:
             retry_reservation.release()
-        raise HTTPException(status_code=400, detail=str(error))
+        raise HTTPException(status_code=400, detail=str(error)) from None
     except Exception:
         if retry_reservation is not None:
             retry_reservation.release()
@@ -1009,7 +1039,7 @@ def chat(request: ChatRequest):
                 daily_digest=is_daily_digest(message),
                 required_apps=workflow_app_ids,
             )
-            tool_calling_supported = bool(available_tools)
+            tool_calling_supported = bool(available_tools) and model_supports_tools
             progress(
                 "tool_end", "completed",
                 step_id="app-selection", detail="Select relevant apps",
@@ -1387,7 +1417,7 @@ def chat(request: ChatRequest):
                     tool["function"]["name"]
                     for tool in available_tools
                 }
-                tool_calling_supported = bool(available_tools)
+                tool_calling_supported = bool(available_tools) and model_supports_tools
 
                 messages.append({
                     "role": "user",
@@ -1435,7 +1465,7 @@ def chat(request: ChatRequest):
                     ):
                         available_tools = list(all_tool_definitions)
                         enabled_names = set(registered_names)
-                        tool_calling_supported = bool(available_tools)
+                        tool_calling_supported = bool(available_tools) and model_supports_tools
                         tool_scope = "full"
                         result = None
                         print(
@@ -1488,6 +1518,23 @@ def chat(request: ChatRequest):
 
                 result = completion.choices[0].message
                 tool_calls = result.tool_calls or []
+                if tool_calls and not tool_calling_supported:
+                    for call in tool_calls:
+                        progress(
+                            "tool_failed", "failed",
+                            step_id=call.id,
+                            detail="The selected model does not support tool calling",
+                        )
+                    # A provider response cannot override the application's
+                    # capability decision. Do not execute unsolicited calls.
+                    result = type("UnsupportedToolCallMessage", (), {
+                        "content": (
+                            "The selected model returned a tool call, but tool calling "
+                            "is disabled for this provider/model. No tool was executed."
+                        ),
+                        "tool_calls": [],
+                    })()
+                    break
                 for call in tool_calls:
                     progress(
                         "tool_start", "running",
@@ -1588,7 +1635,7 @@ def chat(request: ChatRequest):
                     if EXPAND_TOOL_NAME not in enabled_names:
                         tool_scope = "full"
 
-                    tool_calling_supported = bool(available_tools)
+                    tool_calling_supported = bool(available_tools) and model_supports_tools
 
                     for call in tool_calls:
                         if call.function.name == EXPAND_TOOL_NAME:
@@ -1617,7 +1664,7 @@ def chat(request: ChatRequest):
                     ):
                         available_tools = list(all_tool_definitions)
                         enabled_names = set(registered_names)
-                        tool_calling_supported = bool(available_tools)
+                        tool_calling_supported = bool(available_tools) and model_supports_tools
                         tool_scope = "full"
 
                     messages.append(result.model_dump(exclude_none=True))
