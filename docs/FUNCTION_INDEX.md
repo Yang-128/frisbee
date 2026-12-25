@@ -1083,6 +1083,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 2052 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_conversation_id_cannot_select_personal_history` |
 | 2107 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_keeps_global_history_for_unassociated_conversations` |
 | 2143 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_without_conversation_keeps_empty_history` |
+| 2164 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_provider_history_uses_one_wal_snapshot_during_concurrent_association` |
+| 2297 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_snapshot_assertions_detect_split_transaction_reader` |
 
 ### `tests/test_chat_paid_model_boundary.py`
 

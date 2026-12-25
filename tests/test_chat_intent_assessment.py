@@ -2161,5 +2161,225 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertTrue(result["needs_extensions"])
 
 
+    def test_extension_assessment_provider_history_uses_one_wal_snapshot_during_concurrent_association(self):
+        personal_user = "WAL_SNAPSHOT_PERSONAL_USER_SENTINEL"
+        personal_assistant = "WAL_SNAPSHOT_PERSONAL_ASSISTANT_SENTINEL"
+        concurrent_project = "WAL_SNAPSHOT_CONCURRENT_PROJECT_SENTINEL"
+
+        for project_key in (None, "frisbee"):
+            with self.subTest(project_key=project_key):
+                with tempfile.TemporaryDirectory() as directory:
+                    database = Path(directory) / "extension-assessment-wal.sqlite3"
+                    with patch.object(storage, "DB_PATH", database):
+                        storage.init_db()
+                        conversation_id = storage.create_conversation()
+                        storage.save_message(conversation_id, "user", personal_user)
+                        storage.save_message(conversation_id, "assistant", personal_assistant)
+
+                        real_connect = storage.connect
+                        with real_connect() as db:
+                            journal_mode = db.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+                        self.assertEqual(str(journal_mode).lower(), "wal")
+
+                        writer_commits = []
+
+                        def commit_project_association():
+                            with real_connect() as writer:
+                                writer.execute("BEGIN IMMEDIATE")
+                                writer.execute(
+                                    """INSERT INTO messages
+                                       (conversation_id, role, content, created_at,
+                                        document, project_key)
+                                       VALUES (?, 'user', ?, ?, 'null', ?)""",
+                                    (conversation_id, concurrent_project, storage.now(), "frisbee"),
+                                )
+                                writer.commit()
+                            writer_commits.append(concurrent_project)
+
+                        triggered = {"value": False}
+
+                        class SnapshotCursor:
+                            def __init__(self, cursor, after_metadata):
+                                self.cursor = cursor
+                                self.after_metadata = after_metadata
+
+                            def fetchone(self):
+                                return self.cursor.fetchone()
+
+                            def fetchall(self):
+                                rows = self.cursor.fetchall()
+                                if self.after_metadata is not None:
+                                    callback = self.after_metadata
+                                    self.after_metadata = None
+                                    callback()
+                                return rows
+
+                        class SnapshotConnection:
+                            def __init__(self, connection):
+                                self.connection = connection
+
+                            def __enter__(self):
+                                return self
+
+                            def __exit__(self, exc_type, exc_value, traceback):
+                                try:
+                                    return self.connection.__exit__(exc_type, exc_value, traceback)
+                                finally:
+                                    self.connection.close()
+
+                            def __getattr__(self, name):
+                                return getattr(self.connection, name)
+
+                            def execute(self, sql, parameters=()):
+                                cursor = self.connection.execute(sql, parameters)
+                                normalized = " ".join(sql.lower().split())
+                                after_metadata = None
+                                if (
+                                    not triggered["value"]
+                                    and "select id, typeof(content)" in normalized
+                                    and "from messages" in normalized
+                                ):
+                                    triggered["value"] = True
+                                    after_metadata = commit_project_association
+                                return SnapshotCursor(cursor, after_metadata)
+
+                        request = chat.ExtensionDecisionRequest(
+                            message=(
+                                "Search the web for project documentation. "
+                                "WAL_SNAPSHOT_CURRENT_REQUEST_SENTINEL"
+                            ),
+                            conversation_id=conversation_id,
+                            provider="groq",
+                            model="selected-model",
+                            project_key=project_key,
+                        )
+                        with patch.object(
+                            storage,
+                            "connect",
+                            side_effect=lambda: SnapshotConnection(real_connect()),
+                        ):
+                            result, provider_prompt, create = (
+                                self._run_captured_extension_assessment(request)
+                            )
+
+                        self.assertTrue(triggered["value"])
+                        self.assertEqual(writer_commits, [concurrent_project])
+                        with real_connect() as db:
+                            persisted = db.execute(
+                                """SELECT role, content, project_key FROM messages
+                                   WHERE conversation_id = ? ORDER BY id""",
+                                (conversation_id,),
+                            ).fetchall()
+                        self.assertEqual(len(persisted), 3)
+                        self.assertEqual(persisted[-1]["project_key"], "frisbee")
+                        self.assertEqual(persisted[-1]["content"], concurrent_project)
+
+                self.assertIn("WAL_SNAPSHOT_CURRENT_REQUEST_SENTINEL", provider_prompt)
+                self.assertNotIn(concurrent_project, provider_prompt)
+                self.assertTrue(result["needs_extensions"])
+                self.assertEqual(
+                    set(result["required_extensions"]),
+                    {"mcp_web_search", "mcp_web_fetch"},
+                )
+                self.assertEqual(create.call_count, 1)
+
+                if project_key is None:
+                    # The unscoped decision predates the writer commit, so the
+                    # same read snapshot retains ordinary personal history.
+                    self.assertIn(personal_user, provider_prompt)
+                    self.assertIn(personal_assistant, provider_prompt)
+                else:
+                    # Explicit project assessment must not combine an empty
+                    # project metadata snapshot with later project message text.
+                    self.assertNotIn(personal_user, provider_prompt)
+                    self.assertNotIn(personal_assistant, provider_prompt)
+
+    def test_extension_assessment_snapshot_assertions_detect_split_transaction_reader(self):
+        concurrent_project = "WAL_SPLIT_TRANSACTION_PROJECT_SENTINEL"
+        personal_user = "WAL_SPLIT_TRANSACTION_PERSONAL_USER_SENTINEL"
+        personal_assistant = "WAL_SPLIT_TRANSACTION_PERSONAL_ASSISTANT_SENTINEL"
+
+        for project_key in (None, "frisbee"):
+            with self.subTest(project_key=project_key):
+                with tempfile.TemporaryDirectory() as directory:
+                    database = Path(directory) / "deliberately-split-wal.sqlite3"
+                    with patch.object(storage, "DB_PATH", database):
+                        storage.init_db()
+                        conversation_id = storage.create_conversation()
+                        storage.save_message(conversation_id, "user", personal_user)
+                        storage.save_message(conversation_id, "assistant", personal_assistant)
+
+                        real_connect = storage.connect
+                        with real_connect() as db:
+                            journal_mode = db.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+                        self.assertEqual(str(journal_mode).lower(), "wal")
+
+                        # Deliberately broken reference implementation:
+                        # determine scope and validate metadata in transaction A.
+                        with real_connect() as scope_db:
+                            scope_db.execute("BEGIN")
+                            if project_key is None:
+                                associated = scope_db.execute(
+                                    """SELECT 1 FROM messages
+                                       WHERE conversation_id = ?
+                                         AND project_key IS NOT NULL
+                                       LIMIT 1""",
+                                    (conversation_id,),
+                                ).fetchone()
+                                self.assertIsNone(associated)
+                                scope_clause = "conversation_id = ?"
+                                scope_parameters = (conversation_id,)
+                            else:
+                                scope_clause = "conversation_id = ? AND project_key = ?"
+                                scope_parameters = (conversation_id, project_key)
+
+                            metadata = scope_db.execute(
+                                f"""SELECT id, typeof(content) AS content_storage_class,
+                                           typeof(content_bytes) AS mirror_storage_class
+                                    FROM messages WHERE {scope_clause} ORDER BY id""",
+                                scope_parameters,
+                            ).fetchall()
+                            storage._validate_message_metadata_rows(scope_db, metadata)
+                            self.assertEqual(len(metadata), 2 if project_key is None else 0)
+
+                        # The transaction above is now closed. A concurrent
+                        # writer commits before the broken reader opens its
+                        # second transaction for message bodies.
+                        with real_connect() as writer:
+                            writer.execute("BEGIN IMMEDIATE")
+                            writer.execute(
+                                """INSERT INTO messages
+                                   (conversation_id, role, content, created_at,
+                                    document, project_key)
+                                   VALUES (?, 'user', ?, ?, 'null', ?)""",
+                                (conversation_id, concurrent_project, storage.now(), "frisbee"),
+                            )
+                            writer.commit()
+
+                        with real_connect() as body_db:
+                            broken_rows = body_db.execute(
+                                f"""SELECT role, content FROM messages
+                                    WHERE {scope_clause} ORDER BY id""",
+                                scope_parameters,
+                            ).fetchall()
+                        broken_history = [dict(row) for row in broken_rows]
+                        rendered = str(broken_history)
+
+                # The split reader combines the earlier scope/metadata result
+                # with a later body snapshot. The exact regression assertion
+                # used by the production-path test therefore fails.
+                self.assertIn(concurrent_project, rendered)
+                with self.assertRaises(AssertionError):
+                    self.assertNotIn(concurrent_project, rendered)
+
+                if project_key is None:
+                    self.assertIn(personal_user, rendered)
+                    self.assertIn(personal_assistant, rendered)
+                else:
+                    self.assertNotIn(personal_user, rendered)
+                    self.assertNotIn(personal_assistant, rendered)
+
+
+
 if __name__ == "__main__":
     unittest.main()
