@@ -587,27 +587,27 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 270 | constant | `EXTERNAL_CONNECTIONS` |
 | 297 | constant | `SESSION_PROVIDER_KEYS` |
 | 298 | constant | `SESSION_PROVIDER_VALIDATION` |
-| 305 | function | `provider_config` |
-| 325 | function | `all_provider_configs` |
-| 335 | function | `credential_status` |
-| 384 | function | `provider_key` |
-| 402 | function | `provider_preference` |
-| 413 | function | `provider_enabled` |
-| 422 | function | `get_provider_client` |
-| 463 | function | `get_provider_model_capabilities` |
-| 529 | function | `get_provider_model` |
-| 543 | function | `is_listed_free_chat` |
-| 555 | function | `external_free_models` |
-| 567 | function | `openrouter_chat_models` |
-| 625 | function | `free_chat_models` |
-| 630 | constant | `FREE_TIER_PAGES` |
-| 637 | function | `public_catalog` |
-| 643 | function | `free_plan_ids` |
-| 668 | function | `rank_models` |
-| 672 | function | `rank_models.order` |
-| 681 | function | `is_supported_chat_model` |
-| 701 | function | `discover_free_models` |
-| 737 | function | `get_available_models` |
+| 306 | function | `provider_config` |
+| 326 | function | `all_provider_configs` |
+| 336 | function | `credential_status` |
+| 385 | function | `provider_key` |
+| 403 | function | `provider_preference` |
+| 414 | function | `provider_enabled` |
+| 423 | function | `get_provider_client` |
+| 464 | function | `get_provider_model_capabilities` |
+| 551 | function | `get_provider_model` |
+| 565 | function | `is_listed_free_chat` |
+| 577 | function | `external_free_models` |
+| 589 | function | `openrouter_chat_models` |
+| 647 | function | `free_chat_models` |
+| 652 | constant | `FREE_TIER_PAGES` |
+| 659 | function | `public_catalog` |
+| 665 | function | `free_plan_ids` |
+| 690 | function | `rank_models` |
+| 694 | function | `rank_models.order` |
+| 703 | function | `is_supported_chat_model` |
+| 723 | function | `discover_free_models` |
+| 759 | function | `get_available_models` |
 
 ### `runtime.py`
 
@@ -1044,7 +1044,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 304 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_redirect_is_not_followed` |
 | 328 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_can_be_explicitly_saved_unverified` |
 | 338 | function | `CustomAPICredentialValidationTests.test_modelscope_credential_validation_uses_access_token` |
-| 349 | function | `CustomAPICredentialValidationTests.test_frontend_model_id_parser_executes_exact_identifier_parsing` |
+| 349 | function | `CustomAPICredentialValidationTests.test_frontend_model_id_parser_executes_actual_form_submission` |
 
 ### `tests/test_custom_api_transactions.py`
 
