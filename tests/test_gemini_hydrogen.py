@@ -154,7 +154,7 @@ class GeminiHydrogenFreeTierTests(unittest.TestCase):
         ])
         result = verify_free_tier_model(API_KEY, http_get=get)
 
-        self.assertTrue(result.model_available)
+        self.assertIs(result, True)
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[1][1]["pageToken"], "next-page")
 
