@@ -10,7 +10,7 @@ import threading
 import uuid
 
 from coding_agent import fetch_issue, issue_plan, report_plan_progress
-from coding_checkpoints import CheckpointStore
+from coding_checkpoints import CheckpointStore, latest_verification, verification_from_checks
 from coding_sandbox.policy import allowed_source
 from terminal_runner import CodingError, DockerWorkspace, committed_source, make_patch, verified_snapshot
 
@@ -69,6 +69,7 @@ def saved_patch(identifier, *, store=None, source=None):
     return {"checkpoint_id": identifier, "issue": record["issue"], "source_commit": revision,
             "workspace_version": snapshot_version(files), "changed_paths": changed_paths(original, files),
             "patch": make_patch(original, files), "checks": latest_checks(history),
+            "verification": latest_verification(history),
             "summary": last.get("summary", ""), "issue_progress": last.get("issue_progress")}
 
 
@@ -177,8 +178,8 @@ def failure_locations(checks, files):
 
 
 def compact_checks(checks):
-    if not checks:
-        return checks
+    if not isinstance(checks, dict):
+        return None
     # Repeated traceback blocks can consume most of a small package.
     stderr = str(checks.get("stderr", ""))
     blocks = re.split(r"(?m)^={20,}\n", stderr)
@@ -353,7 +354,7 @@ def issue_progress(plan, history, focus=""):
     prior = next((h for h in reversed(history) if h.get("reason") != "external prompt exported"), {})
     remaining = unfinished_handoff(str(prior.get("summary", "")))
     checks = latest_checks(history)
-    repair = checks is not None and checks.get("exit_code") != 0
+    repair = verification_from_checks(checks)["status"] == "failed"
     task = ("Repair failed checks" if repair else
             focus or (last.get("current_task") if last.get("current_task") != "Select the next unfinished requirement" else "") or
             (remaining[:240] if remaining else "") or "Select the next unfinished requirement")
@@ -411,7 +412,7 @@ def export_prompt(number, identifier=None, paths=None, *, focus="", profile="sta
     explicit_focus = focus
     suggested = suggested_paths(issue, files, changes, history, focus)
     checks = latest_checks(history)
-    failed = checks is not None and checks.get("exit_code") != 0
+    failed = verification_from_checks(checks)["status"] == "failed"
     locations = failure_locations(checks, files) if failed else {}
     focused = mentioned_paths(focus, files)
     # Failed tests outrank unrelated work. Focus can be empty; diagnostics
@@ -450,6 +451,7 @@ def export_prompt(number, identifier=None, paths=None, *, focus="", profile="sta
         **metadata, "issue": issue, "issue_progress": roadmap, "changed_paths": changes, "available_paths": sorted(files),
         "focus": focus, "work_scope": work_scope, "source": {}, "source_excerpts": {}, "omitted_related_paths": suggested,
         "last_checks": compact_checks(checks) if profile != "standard" else checks,
+        "last_verification": latest_verification(history),
         "last_status": str(last_progress.get("reason", ""))[:300],
         "last_summary": str(last_progress.get("summary", ""))[:MAX_SUMMARY_CHARS],
         "last_developer": str(last_progress.get("model", ""))[:60],
@@ -502,7 +504,8 @@ PROJECT DATA (JSON):
             "suggested_paths": suggested, "omitted_paths": omitted, "automatic": automatic,
             "changed_paths": changes, "checks": checks, "profile": profile,
             "prompt_bytes": len(prompt.encode("utf-8")), "prompt_budget": budget, "work_scope": work_scope,
-            "partial_paths": list(excerpts), "issue_progress": roadmap}
+            "partial_paths": list(excerpts), "issue_progress": roadmap,
+            "verification": latest_verification(history)}
 
 
 def decode_response(raw):
@@ -617,7 +620,8 @@ def import_response(number, identifier, raw, provider, *, store=None, source=Non
             "workspace_version": snapshot_version(files), "issue_progress": roadmap}])
         return {"status": "no_changes", "checkpoint_id": identifier, "source_commit": revision,
                 "workspace_version": snapshot_version(files), "summary": response["summary"],
-                "changed_paths": changes, "patch": diff, "checks": checks, "issue_progress": roadmap}
+                "changed_paths": changes, "patch": diff, "checks": checks,
+                "verification": verification_from_checks(checks), "issue_progress": roadmap}
     progress = {"provider": "external", "model": provider, "reason": "external edits saved",
                 "summary": response["summary"], "changed_paths": changes,
                 "workspace_version": snapshot_version(candidate), "checks": None, "issue_progress": roadmap}
@@ -632,12 +636,18 @@ def import_response(number, identifier, raw, provider, *, store=None, source=Non
         return {"status": "untested", "checkpoint_id": identifier, "source_commit": revision,
                 "workspace_version": snapshot_version(candidate), "summary": response["summary"],
                 "changed_paths": changes, "patch": diff, "checks": None, "issue_progress": roadmap,
+                "verification": verification_from_checks(None),
                 "message": "Edits saved, but isolated checks could not finish. Check Docker and export the current workspace."}
-    checks = {"exit_code": checks.get("exit_code"), "stdout": str(checks.get("stdout", ""))[-3000:],
-              "stderr": str(checks.get("stderr", ""))[-8000:], "truncated": bool(checks.get("truncated"))}
+    checks = ({"exit_code": checks.get("exit_code"), "stdout": str(checks.get("stdout", ""))[-3000:],
+               "stderr": str(checks.get("stderr", ""))[-8000:], "truncated": bool(checks.get("truncated"))}
+              if isinstance(checks, dict) else None)
     progress = {**progress, "reason": "external checks finished", "checks": checks}
     store.save(identifier, number, revision, candidate, history + [progress])
-    return {"status": "partial_review" if checks["exit_code"] == 0 else "checks_failed",
+    verification = verification_from_checks(checks)
+    status = {"passed": "partial_review", "failed": "checks_failed",
+              "unavailable": "untested"}[verification["status"]]
+    return {"status": status,
             "checkpoint_id": identifier, "source_commit": revision,
             "workspace_version": snapshot_version(candidate), "summary": response["summary"],
-            "changed_paths": changes, "patch": diff, "checks": checks, "issue_progress": roadmap}
+            "changed_paths": changes, "patch": diff, "checks": checks,
+            "verification": verification, "issue_progress": roadmap}

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 import chat
 import storage
@@ -55,6 +56,41 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 "clarification_context": None,
             }),
         )
+
+    def test_paid_coding_only_model_is_rejected_by_chat_before_client_creation(self):
+        request = chat.ChatRequest(
+            conversation_id="conversation-1",
+            message="Hello",
+            provider="gemini",
+            model="gemini-4-hydrogen",
+        )
+        with (
+            patch.object(chat, "get_conversation", return_value=self.conversation),
+            patch.object(chat, "validate_images", return_value=[]),
+            patch.object(chat, "get_provider_client") as get_client,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                chat.chat(request)
+
+        self.assertEqual(raised.exception.status_code, 403)
+        get_client.assert_not_called()
+
+    def test_paid_coding_only_model_is_rejected_by_extension_assessment(self):
+        request = chat.ExtensionDecisionRequest(
+            message="Choose tools",
+            provider="gemini",
+            model="gemini-4-hydrogen",
+        )
+        with (
+            patch.object(chat, "get_all_tool_definitions") as get_tools,
+            patch.object(chat, "ai_decide_extensions") as decide,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                chat.decide_extensions(request)
+
+        self.assertEqual(raised.exception.status_code, 403)
+        get_tools.assert_not_called()
+        decide.assert_not_called()
 
     def test_clarification_is_persisted_without_starting_execution(self):
         patches = self._common_patches()
@@ -783,8 +819,8 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         transcript = {
             "id": "conversation-1",
             "messages": [
-                {"id": 1, "role": "user", "content": "Earlier context", "images": [], "document": None},
-                {"id": 2, "role": "assistant", "content": "Earlier answer", "images": [], "document": None},
+                {"id": 1, "role": "user", "content": "Earlier context", "images": [], "document": None, "project_key": "frisbee"},
+                {"id": 2, "role": "assistant", "content": "Earlier answer", "images": [], "document": None, "project_key": "frisbee"},
                 dict(latest_user),
                 {"id": 4, "role": "assistant", "content": "OLD_ASSISTANT_RESPONSE_SENTINEL",
                  "images": [], "document": None},
@@ -829,7 +865,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertNotIn("OLD_IMAGE_PRIVATE_SENTINEL", rendered)
         self.assertNotIn("OLD_ASSISTANT_RESPONSE_SENTINEL", rendered)
         get_latest.assert_called_once_with("conversation-1")
-        get_conversation.assert_called_once_with("conversation-1", 3, project_key=None)
+        get_conversation.assert_called_once_with("conversation-1", 3, project_key="frisbee")
         get_project.assert_not_called()
         save.assert_not_called()
         self.retry_reservation.complete_assistant_message.assert_called_once_with(
@@ -1497,6 +1533,967 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                                 newer["document"]["content"], "B_DOCUMENT_SENTINEL",
                             )
                             self.assertIsNone(newer["project_key"])
+
+
+
+
+
+    def test_edited_project_retry_uses_persisted_scope_and_blocks_global_history(self):
+        # This test intentionally uses the real latest-message lookup,
+        # get_conversation_for_retry(), retry reservation, and SQLite snapshot
+        # revalidation. Only the provider and external tool boundary are faked.
+        captured = {}
+        fake_client = self._fake_streaming_client(captured)
+        history_tool_names = {
+            "mcp_search_conversations",
+            "mcp_get_conversation_history",
+        }
+        history_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": "Global conversation history",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+            for name in sorted(history_tool_names)
+        ]
+        personal_image = "data:image/png;base64,PERSONAL_IMAGE_PRIVATE_SENTINEL"
+        target_image = "data:image/png;base64,OLD_TARGET_IMAGE_PRIVATE_SENTINEL"
+        edited_image = "data:image/png;base64,NEW_EDITED_IMAGE_SENTINEL"
+        personal_document = {
+            "path": "personal.txt",
+            "content": "PERSONAL_DOCUMENT_PRIVATE_SENTINEL",
+        }
+        target_document = {
+            "path": "old-project.txt",
+            "content": "OLD_TARGET_DOCUMENT_PRIVATE_SENTINEL",
+        }
+        edited_document = {
+            "path": "new-project.txt",
+            "content": "NEW_EDITED_DOCUMENT_SENTINEL",
+        }
+        edited_message = (
+            "Edited retry: revise the Frisbee plan using what we discussed "
+            "in our previous conversation about deployment."
+        )
+        executed_tools = []
+        body_scopes = []
+        metadata_scopes = []
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "edited-project-retry.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id,
+                    "user",
+                    "PERSONAL_USER_PRIVATE_SENTINEL",
+                    images=[personal_image],
+                    document=personal_document,
+                )
+                storage.save_message(
+                    conversation_id,
+                    "assistant",
+                    "PERSONAL_ASSISTANT_PRIVATE_SENTINEL",
+                )
+                storage.save_message(
+                    conversation_id,
+                    "user",
+                    "FRISBEE_PROJECT_USER_CONTEXT_SENTINEL",
+                    project_key="frisbee",
+                )
+                storage.save_message(
+                    conversation_id,
+                    "assistant",
+                    "FRISBEE_PROJECT_ASSISTANT_CONTEXT_SENTINEL",
+                    project_key="frisbee",
+                )
+                storage.save_message(
+                    conversation_id,
+                    "user",
+                    "Original project retry request.",
+                    images=[target_image],
+                    document=target_document,
+                    project_key="frisbee",
+                )
+                storage.save_message(
+                    conversation_id,
+                    "assistant",
+                    "OLD_PROJECT_ASSISTANT_AFTER_TARGET_SENTINEL",
+                    project_key="frisbee",
+                )
+                selected = storage.get_latest_user_message(conversation_id)
+                self.assertEqual(selected["project_key"], "frisbee")
+
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message=edited_message,
+                    provider="groq",
+                    model="selected-model",
+                    retry_without_saving=True,
+                    images=[edited_image],
+                    document_path="new-project.txt",
+                )
+
+                original_body_rows = storage._retry_body_rows
+                original_metadata_rows = storage._retry_message_rows
+
+                def track_body_scope(db, current_conversation_id, project_key):
+                    body_scopes.append(project_key)
+                    return original_body_rows(db, current_conversation_id, project_key)
+
+                def track_metadata_scope(db, current_conversation_id, project_key):
+                    metadata_scopes.append(project_key)
+                    return original_metadata_rows(db, current_conversation_id, project_key)
+
+                def execute(name, arguments):
+                    executed_tools.append((name, arguments))
+                    if name in history_tool_names:
+                        return "UNAUTHORIZED_GLOBAL_HISTORY_LEAK_SENTINEL"
+                    return "LOCAL_TIME"
+
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(
+                        storage, "_retry_body_rows", side_effect=track_body_scope,
+                    ))
+                    stack.enter_context(patch.object(
+                        storage, "_retry_message_rows", side_effect=track_metadata_scope,
+                    ))
+                    reservation = stack.enter_context(patch.object(
+                        chat, "reserve_retry_snapshot",
+                        wraps=storage.reserve_retry_snapshot,
+                    ))
+                    deterministic_assessment = stack.enter_context(patch.object(
+                        chat, "assess_intent",
+                    ))
+                    model_assessment = stack.enter_context(patch.object(
+                        chat, "assess_intent_with_model",
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_provider_client", return_value=fake_client,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_all_tool_definitions", return_value=history_tools,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "select_initial_tools",
+                        side_effect=lambda message, definitions, **kwargs: (
+                            list(definitions), "full",
+                        ),
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "execute_tool", side_effect=execute,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "validate_images", return_value=[edited_image],
+                    ))
+                    stack.enter_context(patch(
+                        "app.read_document_content", return_value=edited_document,
+                    ))
+                    stack.enter_context(patch(
+                        "providers.get_available_models",
+                        return_value=[{
+                            "id": "selected-model",
+                            "capabilities": {"image": True},
+                        }],
+                    ))
+                    for context in (
+                        patch.object(chat, "save_provider_headers"),
+                        patch.object(chat, "append_execution_event", return_value=1),
+                        patch.object(chat, "start_execution"),
+                        patch.object(chat, "record_provider_request"),
+                        patch.object(chat, "record_usage"),
+                        patch.object(chat, "record_turn_usage"),
+                    ):
+                        stack.enter_context(context)
+
+                    response = chat.chat(request)
+                    chunks = self._consume_stream(response)
+                    self.assertFalse(any("[Error:" in chunk for chunk in chunks), "".join(chunks))
+
+                provider_messages = captured["arguments"]["messages"]
+                rendered = str(provider_messages)
+                self.assertIn(edited_message, rendered)
+                self.assertIn("FRISBEE_PROJECT_USER_CONTEXT_SENTINEL", rendered)
+                self.assertIn("FRISBEE_PROJECT_ASSISTANT_CONTEXT_SENTINEL", rendered)
+                self.assertIn("NEW_EDITED_DOCUMENT_SENTINEL", rendered)
+                self.assertIn("NEW_EDITED_IMAGE_SENTINEL", rendered)
+                for private_sentinel in (
+                    "PERSONAL_USER_PRIVATE_SENTINEL",
+                    "PERSONAL_ASSISTANT_PRIVATE_SENTINEL",
+                    "PERSONAL_IMAGE_PRIVATE_SENTINEL",
+                    "PERSONAL_DOCUMENT_PRIVATE_SENTINEL",
+                    "OLD_TARGET_DOCUMENT_PRIVATE_SENTINEL",
+                    "OLD_TARGET_IMAGE_PRIVATE_SENTINEL",
+                    "OLD_PROJECT_ASSISTANT_AFTER_TARGET_SENTINEL",
+                    "Original project retry request.",
+                    "UNAUTHORIZED_GLOBAL_HISTORY_LEAK_SENTINEL",
+                ):
+                    self.assertNotIn(private_sentinel, rendered)
+
+                supplied_tool_names = {
+                    item["function"]["name"]
+                    for item in captured["arguments"].get("tools", [])
+                }
+                self.assertTrue(history_tool_names.isdisjoint(supplied_tool_names))
+                invoked_tool_names = {name for name, _ in executed_tools}
+                self.assertTrue(history_tool_names.isdisjoint(invoked_tool_names))
+                self.assertEqual(invoked_tool_names, {"mcp_get_current_time"})
+                self.assertIn("This is a project-scoped turn.", rendered)
+                deterministic_assessment.assert_not_called()
+                model_assessment.assert_not_called()
+
+                reservation.assert_called_once()
+                self.assertEqual(reservation.call_args.kwargs["project_key"], "frisbee")
+                self.assertEqual(body_scopes, ["frisbee", "frisbee"])
+                self.assertEqual(metadata_scopes, ["frisbee", "frisbee"])
+
+                stored = storage.get_conversation(
+                    conversation_id,
+                    include_documents=True,
+                    include_project_metadata=True,
+                )
+                target_after = next(
+                    row for row in stored["messages"]
+                    if row["content"] == "Original project retry request."
+                )
+                self.assertEqual(target_after["content"], "Original project retry request.")
+                self.assertEqual(target_after["project_key"], "frisbee")
+                self.assertEqual(target_after["images"], [target_image])
+                self.assertEqual(target_after["document"], target_document)
+                self.assertEqual(stored["messages"][-1]["content"], "safe generated response")
+                # Preserve the pre-existing unsaved-edit persistence policy:
+                # the assistant response does not acquire project association.
+                self.assertIsNone(stored["messages"][-1]["project_key"])
+                self.assertFalse(any(
+                    row["role"] == "user" and row["content"] == edited_message
+                    for row in stored["messages"]
+                ))
+                with storage.connect() as db:
+                    reservations_left = db.execute(
+                        "SELECT COUNT(*) FROM retry_reservations WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()[0]
+                self.assertEqual(reservations_left, 0)
+
+    def test_edited_unassociated_retry_keeps_ordinary_global_history_behavior(self):
+        # Project scoping is derived from the persisted retry target. A truly
+        # unassociated target must retain ordinary whole-conversation context
+        # and global previous-conversation retrieval.
+        captured = {}
+        fake_client = self._fake_streaming_client(captured)
+        history_tool_names = {
+            "mcp_search_conversations",
+            "mcp_get_conversation_history",
+        }
+        history_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": "Global conversation history",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+            for name in sorted(history_tool_names)
+        ]
+        executed_tools = []
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "edited-unassociated-retry.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", "UNSCOPED_PRIOR_USER_SENTINEL")
+                storage.save_message(conversation_id, "assistant", "UNSCOPED_PRIOR_ASSISTANT_SENTINEL")
+                storage.save_message(conversation_id, "user", "Original unassociated retry target.")
+                storage.save_message(conversation_id, "assistant", "OLD_UNSCOPED_ASSISTANT_AFTER_TARGET")
+                selected = storage.get_latest_user_message(conversation_id)
+                self.assertIsNone(selected["project_key"])
+                edited_message = (
+                    "Edited retry: what did we discuss in our previous conversation "
+                    "about the design review?"
+                )
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message=edited_message,
+                    provider="groq",
+                    model="selected-model",
+                    retry_without_saving=True,
+                )
+
+                def execute(name, arguments):
+                    executed_tools.append((name, arguments))
+                    if name == "mcp_search_conversations":
+                        return (
+                            "Title: Prior design review\n"
+                            "Conversation ID: external-history-conversation\n"
+                            "Excerpts: previous design review"
+                        )
+                    if name == "mcp_get_conversation_history":
+                        return "UNSCOPED_EXTERNAL_HISTORY_SENTINEL"
+                    return "LOCAL_TIME"
+
+                with ExitStack() as stack:
+                    reservation = stack.enter_context(patch.object(
+                        chat, "reserve_retry_snapshot",
+                        wraps=storage.reserve_retry_snapshot,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_provider_client", return_value=fake_client,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_all_tool_definitions", return_value=history_tools,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "select_initial_tools",
+                        side_effect=lambda message, definitions, **kwargs: (
+                            list(definitions), "full",
+                        ),
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "execute_tool", side_effect=execute,
+                    ))
+                    for context in (
+                        patch.object(chat, "save_provider_headers"),
+                        patch.object(chat, "append_execution_event", return_value=1),
+                        patch.object(chat, "start_execution"),
+                        patch.object(chat, "record_provider_request"),
+                        patch.object(chat, "record_usage"),
+                        patch.object(chat, "record_turn_usage"),
+                    ):
+                        stack.enter_context(context)
+
+                    response = chat.chat(request)
+                    chunks = self._consume_stream(response)
+                    self.assertFalse(any("[Error:" in chunk for chunk in chunks), "".join(chunks))
+
+                rendered = str(captured["arguments"]["messages"])
+                self.assertIn(edited_message, rendered)
+                self.assertIn("UNSCOPED_PRIOR_USER_SENTINEL", rendered)
+                self.assertIn("UNSCOPED_PRIOR_ASSISTANT_SENTINEL", rendered)
+                self.assertIn("UNSCOPED_EXTERNAL_HISTORY_SENTINEL", rendered)
+                supplied_tool_names = {
+                    item["function"]["name"]
+                    for item in captured["arguments"].get("tools", [])
+                }
+                self.assertTrue(history_tool_names.issubset(supplied_tool_names))
+                invoked_tool_names = {name for name, _ in executed_tools}
+                self.assertTrue(history_tool_names.issubset(invoked_tool_names))
+                self.assertIsNone(reservation.call_args.kwargs["project_key"])
+                stored = storage.get_conversation(
+                    conversation_id, include_project_metadata=True,
+                )
+                self.assertEqual(stored["messages"][-1]["content"], "safe generated response")
+                self.assertIsNone(stored["messages"][-1]["project_key"])
+
+
+    @staticmethod
+    def _extension_tool_definitions():
+        return [
+            {"function": {
+                "name": "mcp_web_search",
+                "description": "Search the web.",
+                "parameters": {},
+            }},
+            {"function": {
+                "name": "mcp_web_fetch",
+                "description": "Fetch a webpage.",
+                "parameters": {},
+            }},
+        ]
+
+    def _run_captured_extension_assessment(self, request):
+        response = SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(
+                content='{"needs_extensions":true,"required_extensions":["mcp_web_search"],"reason":"Use web search and fetch."}'
+            ))
+        ])
+        create = Mock(return_value=response)
+        client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=create),
+            )
+        )
+        with (
+            patch.object(
+                chat, "get_all_tool_definitions",
+                return_value=self._extension_tool_definitions(),
+            ),
+            patch.object(chat, "get_provider_client", return_value=client),
+        ):
+            result = chat.decide_extensions(request)
+        provider_prompt = create.call_args.kwargs["messages"][1]["content"]
+        return result, provider_prompt, create
+
+    def test_extension_assessment_project_scope_isolates_mixed_sqlite_history_and_attachments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "extension-assessment.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user",
+                    "PERSONAL_USER_HISTORY_PRIVATE_SENTINEL",
+                    images=["data:image/png;base64,PERSONAL_IMAGE_ATTACHMENT_PRIVATE_SENTINEL"],
+                    document={
+                        "path": "personal-private.txt",
+                        "content": "PERSONAL_DOCUMENT_ATTACHMENT_PRIVATE_SENTINEL",
+                    },
+                )
+                storage.save_message(
+                    conversation_id, "assistant",
+                    "PERSONAL_ASSISTANT_HISTORY_PRIVATE_SENTINEL",
+                )
+                storage.save_message(
+                    conversation_id, "user",
+                    "PROJECT_USER_HISTORY_ALLOWED_SENTINEL",
+                    images=["data:image/png;base64,PROJECT_IMAGE_ATTACHMENT_NOT_FOR_ASSESSMENT"],
+                    document={
+                        "path": "project-reference.txt",
+                        "content": "PROJECT_DOCUMENT_ATTACHMENT_NOT_FOR_ASSESSMENT",
+                    },
+                    project_key="frisbee",
+                )
+                storage.save_message(
+                    conversation_id, "assistant",
+                    "PROJECT_ASSISTANT_HISTORY_ALLOWED_SENTINEL",
+                    project_key="frisbee",
+                )
+
+                request = chat.ExtensionDecisionRequest(
+                    message=(
+                        "Search the web for authoritative project documentation. "
+                        "EXTENSION_CURRENT_MESSAGE_ALLOWED_SENTINEL"
+                    ),
+                    conversation_id=conversation_id,
+                    provider="groq",
+                    model="selected-model",
+                    project_key="frisbee",
+                )
+                with patch.object(
+                    chat, "get_conversation", wraps=storage.get_conversation
+                ) as unfiltered_loader:
+                    result, provider_prompt, create = (
+                        self._run_captured_extension_assessment(request)
+                    )
+
+        self.assertIn("PROJECT_USER_HISTORY_ALLOWED_SENTINEL", provider_prompt)
+        self.assertIn("PROJECT_ASSISTANT_HISTORY_ALLOWED_SENTINEL", provider_prompt)
+        self.assertIn("EXTENSION_CURRENT_MESSAGE_ALLOWED_SENTINEL", provider_prompt)
+        for private_value in (
+            "PERSONAL_USER_HISTORY_PRIVATE_SENTINEL",
+            "PERSONAL_ASSISTANT_HISTORY_PRIVATE_SENTINEL",
+            "PERSONAL_IMAGE_ATTACHMENT_PRIVATE_SENTINEL",
+            "PERSONAL_DOCUMENT_ATTACHMENT_PRIVATE_SENTINEL",
+            "PROJECT_IMAGE_ATTACHMENT_NOT_FOR_ASSESSMENT",
+            "PROJECT_DOCUMENT_ATTACHMENT_NOT_FOR_ASSESSMENT",
+        ):
+            self.assertNotIn(private_value, provider_prompt)
+        unfiltered_loader.assert_not_called()
+        self.assertTrue(result["needs_extensions"])
+        self.assertEqual(
+            set(result["required_extensions"]),
+            {"mcp_web_search", "mcp_web_fetch"},
+        )
+        self.assertEqual(create.call_count, 1)
+
+    def test_extension_assessment_requires_scope_for_project_associated_conversation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "extension-assessment.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "PERSONAL_HISTORY_SENTINEL"
+                )
+                storage.save_message(
+                    conversation_id, "assistant", "PROJECT_HISTORY_SENTINEL",
+                    project_key="frisbee",
+                )
+                request = chat.ExtensionDecisionRequest(
+                    message="Search the web for project guidance.",
+                    conversation_id=conversation_id,
+                    provider="groq",
+                    model="selected-model",
+                )
+                with (
+                    patch.object(chat, "get_all_tool_definitions") as get_tools,
+                    patch.object(chat, "get_provider_client") as get_client,
+                ):
+                    with self.assertRaises(HTTPException) as caught:
+                        chat.decide_extensions(request)
+
+        self.assertEqual(caught.exception.status_code, 403)
+        self.assertIn("explicit project_key", caught.exception.detail)
+        get_tools.assert_not_called()
+        get_client.assert_not_called()
+
+    def test_extension_assessment_project_key_cannot_be_substituted_by_other_fields(self):
+        base = {
+            "message": "Search the web for project guidance.",
+            "conversation_id": "conversation-1",
+            "provider": "groq",
+            "model": "selected-model",
+        }
+        for field, value in (
+            ("project_key", "other-project"),
+            ("project_scope", "frisbee"),
+            ("project_id", "frisbee"),
+            ("memory_scope", "frisbee"),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaises(ValidationError):
+                    chat.ExtensionDecisionRequest(**base, **{field: value})
+
+    def test_extension_assessment_conversation_id_cannot_select_personal_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "extension-assessment.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                personal_conversation_id = storage.create_conversation()
+                storage.save_message(
+                    personal_conversation_id, "user",
+                    "MANIPULATED_CONVERSATION_PERSONAL_USER_SENTINEL",
+                    document={
+                        "path": "private.txt",
+                        "content": "MANIPULATED_CONVERSATION_PERSONAL_DOCUMENT_SENTINEL",
+                    },
+                )
+                storage.save_message(
+                    personal_conversation_id, "assistant",
+                    "MANIPULATED_CONVERSATION_PERSONAL_ASSISTANT_SENTINEL",
+                )
+                other_project_conversation_id = storage.create_conversation()
+                storage.save_message(
+                    other_project_conversation_id, "user",
+                    "DIFFERENT_PROJECT_CONVERSATION_SENTINEL",
+                    project_key="frisbee",
+                )
+
+                request = chat.ExtensionDecisionRequest(
+                    message="Search the web for a current project reference.",
+                    conversation_id=personal_conversation_id,
+                    provider="groq",
+                    model="selected-model",
+                    project_key="frisbee",
+                )
+                result, provider_prompt, _ = (
+                    self._run_captured_extension_assessment(request)
+                )
+
+        self.assertNotIn(
+            "MANIPULATED_CONVERSATION_PERSONAL_USER_SENTINEL",
+            provider_prompt,
+        )
+        self.assertNotIn(
+            "MANIPULATED_CONVERSATION_PERSONAL_ASSISTANT_SENTINEL",
+            provider_prompt,
+        )
+        self.assertNotIn(
+            "MANIPULATED_CONVERSATION_PERSONAL_DOCUMENT_SENTINEL",
+            provider_prompt,
+        )
+        self.assertNotIn(
+            "DIFFERENT_PROJECT_CONVERSATION_SENTINEL",
+            provider_prompt,
+        )
+        self.assertIn("Latest user message:", provider_prompt)
+        self.assertTrue(result["needs_extensions"])
+
+    def test_extension_assessment_keeps_global_history_for_unassociated_conversations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "extension-assessment.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user",
+                    "ORDINARY_USER_HISTORY_COMPATIBILITY_SENTINEL",
+                )
+                storage.save_message(
+                    conversation_id, "assistant",
+                    "ORDINARY_ASSISTANT_HISTORY_COMPATIBILITY_SENTINEL",
+                )
+                request = chat.ExtensionDecisionRequest(
+                    message=(
+                        "Frisbee is just a word in this request. "
+                        "Search the web for a public explanation."
+                    ),
+                    conversation_id=conversation_id,
+                    provider="groq",
+                    model="selected-model",
+                )
+                result, provider_prompt, _ = (
+                    self._run_captured_extension_assessment(request)
+                )
+
+        self.assertIn(
+            "ORDINARY_USER_HISTORY_COMPATIBILITY_SENTINEL", provider_prompt
+        )
+        self.assertIn(
+            "ORDINARY_ASSISTANT_HISTORY_COMPATIBILITY_SENTINEL",
+            provider_prompt,
+        )
+        self.assertTrue(result["needs_extensions"])
+
+    def test_extension_assessment_without_conversation_keeps_empty_history(self):
+        request = chat.ExtensionDecisionRequest(
+            message="Search the web for a public explanation.",
+            provider="groq",
+            model="selected-model",
+        )
+        with patch.object(
+            chat, "get_extension_assessment_conversation"
+        ) as load_history:
+            result, provider_prompt, _ = (
+                self._run_captured_extension_assessment(request)
+            )
+
+        load_history.assert_not_called()
+        self.assertIn("Recent conversation (oldest first):\n[]", provider_prompt)
+        self.assertIn(
+            "Search the web for a public explanation.", provider_prompt
+        )
+        self.assertTrue(result["needs_extensions"])
+
+
+    def test_extension_assessment_provider_history_uses_one_wal_snapshot_during_concurrent_association(self):
+        personal_user = "WAL_SNAPSHOT_PERSONAL_USER_SENTINEL"
+        personal_assistant = "WAL_SNAPSHOT_PERSONAL_ASSISTANT_SENTINEL"
+        concurrent_project = "WAL_SNAPSHOT_CONCURRENT_PROJECT_SENTINEL"
+
+        for project_key in (None, "frisbee"):
+            with self.subTest(project_key=project_key):
+                with tempfile.TemporaryDirectory() as directory:
+                    database = Path(directory) / "extension-assessment-wal.sqlite3"
+                    with patch.object(storage, "DB_PATH", database):
+                        storage.init_db()
+                        conversation_id = storage.create_conversation()
+                        storage.save_message(conversation_id, "user", personal_user)
+                        storage.save_message(conversation_id, "assistant", personal_assistant)
+
+                        real_connect = storage.connect
+                        with real_connect() as db:
+                            journal_mode = db.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+                        self.assertEqual(str(journal_mode).lower(), "wal")
+
+                        writer_commits = []
+
+                        def commit_project_association():
+                            with real_connect() as writer:
+                                writer.execute("BEGIN IMMEDIATE")
+                                writer.execute(
+                                    """INSERT INTO messages
+                                       (conversation_id, role, content, created_at,
+                                        document, project_key)
+                                       VALUES (?, 'user', ?, ?, 'null', ?)""",
+                                    (conversation_id, concurrent_project, storage.now(), "frisbee"),
+                                )
+                                writer.commit()
+                            writer_commits.append(concurrent_project)
+
+                        triggered = {"value": False}
+
+                        class SnapshotCursor:
+                            def __init__(self, cursor, after_fetchone):
+                                self.cursor = cursor
+                                self.after_fetchone = after_fetchone
+
+                            def fetchone(self):
+                                row = self.cursor.fetchone()
+                                if self.after_fetchone is not None:
+                                    callback = self.after_fetchone
+                                    self.after_fetchone = None
+                                    callback()
+                                return row
+
+                            def fetchall(self):
+                                return self.cursor.fetchall()
+
+                        class SnapshotConnection:
+                            def __init__(self, connection):
+                                self.connection = connection
+
+                            def __enter__(self):
+                                return self
+
+                            def __exit__(self, exc_type, exc_value, traceback):
+                                try:
+                                    return self.connection.__exit__(exc_type, exc_value, traceback)
+                                finally:
+                                    self.connection.close()
+
+                            def __getattr__(self, name):
+                                return getattr(self.connection, name)
+
+                            def execute(self, sql, parameters=()):
+                                cursor = self.connection.execute(sql, parameters)
+                                normalized = " ".join(sql.lower().split())
+                                after_fetchone = None
+                                if not triggered["value"]:
+                                    if (
+                                        project_key is None
+                                        and "select 1 from messages" in normalized
+                                        and "project_key is not null" in normalized
+                                    ):
+                                        triggered["value"] = True
+                                        after_fetchone = commit_project_association
+                                    elif (
+                                        project_key == "frisbee"
+                                        and "select id from conversations" in normalized
+                                        and "where id = ?" in normalized
+                                    ):
+                                        triggered["value"] = True
+                                        after_fetchone = commit_project_association
+                                return SnapshotCursor(cursor, after_fetchone)
+
+                        request = chat.ExtensionDecisionRequest(
+                            message=(
+                                "Search the web for project documentation. "
+                                "WAL_SNAPSHOT_CURRENT_REQUEST_SENTINEL"
+                            ),
+                            conversation_id=conversation_id,
+                            provider="groq",
+                            model="selected-model",
+                            project_key=project_key,
+                        )
+                        with patch.object(
+                            storage,
+                            "connect",
+                            side_effect=lambda: SnapshotConnection(real_connect()),
+                        ):
+                            result, provider_prompt, create = (
+                                self._run_captured_extension_assessment(request)
+                            )
+
+                        self.assertTrue(triggered["value"])
+                        self.assertEqual(writer_commits, [concurrent_project])
+                        with real_connect() as db:
+                            persisted = db.execute(
+                                """SELECT role, content, project_key FROM messages
+                                   WHERE conversation_id = ? ORDER BY id""",
+                                (conversation_id,),
+                            ).fetchall()
+                        self.assertEqual(len(persisted), 3)
+                        self.assertEqual(persisted[-1]["project_key"], "frisbee")
+                        self.assertEqual(persisted[-1]["content"], concurrent_project)
+
+                self.assertIn("WAL_SNAPSHOT_CURRENT_REQUEST_SENTINEL", provider_prompt)
+                self._assert_provider_prompt_excludes_concurrent_project_history(
+                    provider_prompt, concurrent_project
+                )
+                self.assertTrue(result["needs_extensions"])
+                self.assertEqual(
+                    set(result["required_extensions"]),
+                    {"mcp_web_search", "mcp_web_fetch"},
+                )
+                self.assertEqual(create.call_count, 1)
+
+                if project_key is None:
+                    # The unscoped decision predates the writer commit, so the
+                    # same read snapshot retains ordinary personal history.
+                    self.assertIn(personal_user, provider_prompt)
+                    self.assertIn(personal_assistant, provider_prompt)
+                else:
+                    # Explicit project assessment must not combine an empty
+                    # project metadata snapshot with later project message text.
+                    self.assertNotIn(personal_user, provider_prompt)
+                    self.assertNotIn(personal_assistant, provider_prompt)
+
+    def _assert_provider_prompt_excludes_concurrent_project_history(
+        self, provider_prompt, concurrent_project
+    ):
+        self.assertNotIn(
+            concurrent_project,
+            provider_prompt,
+            "A concurrent project message reached provider-bound extension history.",
+        )
+
+    def _broken_get_extension_assessment_conversation(
+        self,
+        conversation_id,
+        *,
+        project_key,
+        concurrent_project,
+        events,
+    ):
+        """Deliberately split scope detection and history reads across WAL snapshots."""
+        with storage.connect() as scope_db:
+            scope_db.execute("BEGIN")
+            conversation = scope_db.execute(
+                "SELECT id FROM conversations WHERE id = ?", (conversation_id,)
+            ).fetchone()
+            self.assertIsNotNone(conversation)
+            events.append("conversation-read")
+
+            if project_key is None:
+                associated = scope_db.execute(
+                    """SELECT 1 FROM messages
+                       WHERE conversation_id = ? AND project_key IS NOT NULL
+                       LIMIT 1""",
+                    (conversation_id,),
+                ).fetchone()
+                self.assertIsNone(associated)
+                scope_clause = "conversation_id = ?"
+                scope_parameters = (conversation_id,)
+                events.append("unassociated-scope-detected")
+            else:
+                self.assertEqual(project_key, "frisbee")
+                scope_clause = "conversation_id = ? AND project_key = ?"
+                scope_parameters = (conversation_id, project_key)
+
+            # This is the deliberate defect: transaction A ends before the
+            # writer commits and before the loader starts reading message history.
+            scope_db.commit()
+        events.append("scope-transaction-closed")
+
+        with storage.connect() as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute(
+                """INSERT INTO messages
+                   (conversation_id, role, content, created_at, document, project_key)
+                   VALUES (?, 'user', ?, ?, 'null', ?)""",
+                (conversation_id, concurrent_project, storage.now(), "frisbee"),
+            )
+            writer.commit()
+        events.append("writer-committed")
+
+        # The second transaction observes a newer WAL snapshot than the scope
+        # decision above, so the concurrent row is now included in the result.
+        with storage.connect() as history_db:
+            history_db.execute("BEGIN")
+            metadata = history_db.execute(
+                f"""SELECT id, typeof(content) AS content_storage_class,
+                           typeof(content_bytes) AS mirror_storage_class
+                    FROM messages WHERE {scope_clause} ORDER BY id""",
+                scope_parameters,
+            ).fetchall()
+            storage._validate_message_metadata_rows(history_db, metadata)
+            self.assertEqual(
+                len(metadata), 3 if project_key is None else 1
+            )
+            rows = history_db.execute(
+                f"""SELECT role, content FROM messages
+                    WHERE {scope_clause} ORDER BY id""",
+                scope_parameters,
+            ).fetchall()
+
+        history = [dict(row) for row in rows]
+        self.assertIn(concurrent_project, [message["content"] for message in history])
+        events.append("history-snapshot-read")
+        return {"id": conversation["id"], "messages": history}
+
+    def test_extension_assessment_snapshot_assertions_detect_split_transaction_reader(self):
+        concurrent_project = "WAL_SPLIT_TRANSACTION_PROJECT_SENTINEL"
+        personal_user = "WAL_SPLIT_TRANSACTION_PERSONAL_USER_SENTINEL"
+        personal_assistant = "WAL_SPLIT_TRANSACTION_PERSONAL_ASSISTANT_SENTINEL"
+
+        for project_key in (None, "frisbee"):
+            with self.subTest(project_key=project_key):
+                with tempfile.TemporaryDirectory() as directory:
+                    database = Path(directory) / "deliberately-split-wal.sqlite3"
+                    with patch.object(storage, "DB_PATH", database):
+                        storage.init_db()
+                        conversation_id = storage.create_conversation()
+                        storage.save_message(conversation_id, "user", personal_user)
+                        storage.save_message(conversation_id, "assistant", personal_assistant)
+
+                        with storage.connect() as db:
+                            journal_mode = db.execute(
+                                "PRAGMA journal_mode = WAL"
+                            ).fetchone()[0]
+                        self.assertEqual(str(journal_mode).lower(), "wal")
+
+                        events = []
+                        request = chat.ExtensionDecisionRequest(
+                            message=(
+                                "Search the web for project documentation. "
+                                "WAL_SPLIT_TRANSACTION_CURRENT_REQUEST_SENTINEL"
+                            ),
+                            conversation_id=conversation_id,
+                            provider="groq",
+                            model="selected-model",
+                            project_key=project_key,
+                        )
+                        broken_loader = lambda requested_id, *, project_key=None: (
+                            self._broken_get_extension_assessment_conversation(
+                                requested_id,
+                                project_key=project_key,
+                                concurrent_project=concurrent_project,
+                                events=events,
+                            )
+                        )
+                        with patch.object(
+                            chat,
+                            "get_extension_assessment_conversation",
+                            side_effect=broken_loader,
+                        ) as load_history:
+                            result, provider_prompt, create = (
+                                self._run_captured_extension_assessment(request)
+                            )
+
+                        # Prove that the actual chat integration called the
+                        # substituted loader for the requested scope.
+                        load_history.assert_called_once_with(
+                            conversation_id, project_key=project_key
+                        )
+                        expected_events = ["conversation-read"]
+                        if project_key is None:
+                            expected_events.append("unassociated-scope-detected")
+                        expected_events.extend([
+                            "scope-transaction-closed",
+                            "writer-committed",
+                            "history-snapshot-read",
+                        ])
+                        self.assertEqual(events, expected_events)
+
+                        # Tie the assertion input to the exact prompt sent to
+                        # the mocked provider, not to a separately built list.
+                        self.assertEqual(create.call_count, 1)
+                        provider_messages = create.call_args.kwargs["messages"]
+                        self.assertEqual(provider_prompt, provider_messages[1]["content"])
+                        self.assertIn(
+                            "WAL_SPLIT_TRANSACTION_CURRENT_REQUEST_SENTINEL",
+                            provider_prompt,
+                        )
+                        self.assertIn(concurrent_project, provider_prompt)
+                        with self.assertRaises(AssertionError):
+                            self._assert_provider_prompt_excludes_concurrent_project_history(
+                                provider_prompt, concurrent_project
+                            )
+
+                        # Verify independently that the writer's commit reached
+                        # the original database and created the associated row.
+                        with storage.connect() as db:
+                            persisted = db.execute(
+                                """SELECT role, content, project_key FROM messages
+                                   WHERE conversation_id = ? ORDER BY id""",
+                                (conversation_id,),
+                            ).fetchall()
+                        self.assertEqual(len(persisted), 3)
+                        self.assertEqual(persisted[-1]["role"], "user")
+                        self.assertEqual(persisted[-1]["project_key"], "frisbee")
+                        self.assertEqual(persisted[-1]["content"], concurrent_project)
+
+                self.assertTrue(result["needs_extensions"])
+                self.assertEqual(
+                    set(result["required_extensions"]),
+                    {"mcp_web_search", "mcp_web_fetch"},
+                )
+                if project_key is None:
+                    # The scope detector observed an unassociated conversation,
+                    # so the broken global reader retains personal history too.
+                    self.assertIn(personal_user, provider_prompt)
+                    self.assertIn(personal_assistant, provider_prompt)
+                else:
+                    # The project filter is applied only after the writer commit;
+                    # the post-read message therefore contaminates provider history.
+                    self.assertNotIn(personal_user, provider_prompt)
+                    self.assertNotIn(personal_assistant, provider_prompt)
 
 
 

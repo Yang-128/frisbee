@@ -16,6 +16,8 @@ from pydantic import BaseModel
 
 from storage import (
     get_conversation,
+    get_extension_assessment_conversation,
+    ProjectScopeRequiredError,
     get_latest_user_message,
     get_conversation_for_retry,
     get_project_conversation,
@@ -49,7 +51,7 @@ from workflows import (
     validate_workflow_inputs,
     workflow_apps,
 )
-from providers import get_provider_client, get_provider_model
+from providers import get_provider_client, get_provider_model, is_developer_only_model
 from intent_assessment import assess_intent, assess_intent_with_model
 from school_timetable import weekly_school_actions
 from calendar_approval import create_pending_calendar_actions
@@ -552,6 +554,10 @@ class ExtensionDecisionRequest(BaseModel):
     conversation_id: str = ""
     provider: str = "groq"
     model: str = ""
+    project_key: Literal["frisbee"] | None = None
+
+    class Config:
+        extra = "forbid"
 
 
 @router.post("/api/ai-decide-extensions")
@@ -562,15 +568,27 @@ def decide_extensions(request: ExtensionDecisionRequest):
 
     try:
         model = request.model or get_provider_model(request.provider)
-        available = get_all_tool_definitions()
+        if is_developer_only_model(model):
+            raise HTTPException(
+                status_code=403,
+                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
+            )
         conversation = (
-            get_conversation(request.conversation_id)
+            get_extension_assessment_conversation(
+                request.conversation_id,
+                project_key=request.project_key,
+            )
             if request.conversation_id else None
         )
         history = conversation.get("messages", []) if conversation else []
+        available = get_all_tool_definitions()
         return ai_decide_extensions(
             message, request.provider, model, available, history
         )
+    except HTTPException:
+        raise
+    except ProjectScopeRequiredError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception as error:
@@ -585,7 +603,8 @@ def decide_extensions(request: ExtensionDecisionRequest):
 @router.post("/api/chat")
 def chat(request: ChatRequest):
     message = request.message.strip()
-    project_key_for_turn = request.project_key
+    persistence_project_key_for_turn = request.project_key
+    execution_project_key_for_turn = request.project_key
     retry_user_message = None
     retry_matches_persisted_turn = False
     retry_target_id = None
@@ -612,17 +631,18 @@ def chat(request: ChatRequest):
         retry_matches_persisted_turn = (
             str(selected_retry_message.get("content") or "").strip() == message
         )
-        # Edited, unsaved text is a replacement for this execution only; it
-        # never inherits the persisted turn's project association.
-        project_key_for_turn = (
-            selected_retry_message.get("project_key")
-            if retry_matches_persisted_turn else None
+        # Execution authorization follows the persisted target even when the
+        # retry text is edited. Persistence association remains unset for an
+        # edited, unsaved replacement.
+        execution_project_key_for_turn = selected_retry_message.get("project_key")
+        persistence_project_key_for_turn = (
+            execution_project_key_for_turn if retry_matches_persisted_turn else None
         )
         try:
             conversation = get_conversation_for_retry(
                 request.conversation_id,
                 retry_target_id,
-                project_key=project_key_for_turn,
+                project_key=execution_project_key_for_turn,
             )
         except StoredMessageContentError as error:
             raise HTTPException(
@@ -660,11 +680,11 @@ def chat(request: ChatRequest):
                     status_code=409,
                     detail="The retry target changed before execution. Reload and retry.",
                 )
-    elif project_key_for_turn:
+    elif execution_project_key_for_turn:
         try:
             conversation = get_project_conversation(
                 request.conversation_id,
-                project_key_for_turn,
+                execution_project_key_for_turn,
                 include_documents=request.retry_without_saving,
             )
         except StoredMessageContentError as error:
@@ -747,6 +767,18 @@ def chat(request: ChatRequest):
             document = persisted_document
 
 
+    try:
+        selected_model = request.model or get_provider_model(request.provider)
+        if is_developer_only_model(selected_model):
+            raise HTTPException(
+                status_code=403,
+                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
+            )
+    except HTTPException:
+        raise
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
     # Reserve immediately after snapshot/attachment verification. Image
     # capability discovery can itself create provider clients or make
     # catalogue requests, so stale retries must be rejected before it.
@@ -754,7 +786,7 @@ def chat(request: ChatRequest):
         retry_reservation = reserve_retry_snapshot(
             request.conversation_id,
             retry_target_id,
-            project_key=project_key_for_turn,
+            project_key=execution_project_key_for_turn,
             expected_conversation=conversation,
         )
         if retry_reservation is None:
@@ -784,7 +816,6 @@ def chat(request: ChatRequest):
 
     try:
         client = get_provider_client(request.provider)
-        selected_model = request.model or get_provider_model(request.provider)
     except ValueError as error:
         if retry_reservation is not None:
             retry_reservation.release()
@@ -891,7 +922,7 @@ def chat(request: ChatRequest):
                 request.conversation_id,
                 "assistant",
                 clarification_reply,
-                project_key=project_key_for_turn,
+                project_key=persistence_project_key_for_turn,
             )
             # Clarification is a normal persisted assistant turn, not an execution.
             if isinstance(assessment_usage, dict):
@@ -948,10 +979,10 @@ def chat(request: ChatRequest):
             retry_turn["document"] = document
             if not retry_matches_persisted_turn:
                 retry_turn["project_key"] = None
-        elif project_key_for_turn:
+        elif execution_project_key_for_turn:
             updated = get_project_conversation(
                 request.conversation_id,
-                project_key_for_turn,
+                execution_project_key_for_turn,
                 include_documents=True,
             )
         else:
@@ -992,7 +1023,7 @@ def chat(request: ChatRequest):
                 step_id="app-selection", detail="Select relevant apps",
             )
             all_tool_definitions = get_all_tool_definitions()
-            if project_key_for_turn:
+            if execution_project_key_for_turn:
                 all_tool_definitions = [
                     tool for tool in all_tool_definitions
                     if tool.get("function", {}).get("name")
@@ -1232,7 +1263,7 @@ def chat(request: ChatRequest):
                 "requirements to satisfy a style preference."
             )
 
-            if project_key_for_turn:
+            if execution_project_key_for_turn:
                 system_message["content"] += (
                     " This is a project-scoped turn. Only the explicitly "
                     "project-associated transcript is available; do not search "
@@ -1248,7 +1279,7 @@ def chat(request: ChatRequest):
                 re.I,
             )
 
-            if history_intent and not project_key_for_turn:
+            if history_intent and not execution_project_key_for_turn:
                 stop_words = {
                     "previous", "prior", "earlier", "past", "last",
                     "conversation", "conversations", "discussion",
@@ -2185,7 +2216,7 @@ def chat(request: ChatRequest):
                 if not retry_reservation.complete_assistant_message(
                     request.conversation_id,
                     full_reply,
-                    project_key=project_key_for_turn,
+                    project_key=persistence_project_key_for_turn,
                 ):
                     raise RuntimeError(
                         "The retry reservation was lost before response persistence."
@@ -2215,7 +2246,7 @@ def chat(request: ChatRequest):
                     request.conversation_id,
                     "assistant",
                     full_reply,
-                    project_key=project_key_for_turn,
+                    project_key=persistence_project_key_for_turn,
                 )
                 assistant_saved = True
 
@@ -2279,7 +2310,7 @@ def chat(request: ChatRequest):
                     assistant_saved = retry_reservation.complete_assistant_message(
                         request.conversation_id,
                         persisted_reply,
-                        project_key=project_key_for_turn,
+                        project_key=persistence_project_key_for_turn,
                     )
                     if not assistant_saved:
                         raise RuntimeError(
@@ -2292,7 +2323,7 @@ def chat(request: ChatRequest):
                             request.conversation_id,
                             "assistant",
                             persisted_reply,
-                            project_key=project_key_for_turn,
+                            project_key=persistence_project_key_for_turn,
                         )
                         assistant_saved = True
                     except Exception as save_error:

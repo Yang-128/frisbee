@@ -23,7 +23,23 @@ EXCLUDED_NAMES = {
     "pending_gmail_messages.json", ".DS_Store",
 }
 
+def _snapshot_files():
+    """Enumerate safe files when the worker has a source snapshot but no .git metadata."""
+    return sorted(
+        path.relative_to(ROOT).as_posix()
+        for path in ROOT.rglob("*")
+        if not path.is_symlink() and path.is_file()
+        and safe_path(path.relative_to(ROOT).as_posix())
+    )
+
+
 def git_output(*args):
+    # The isolated coding worker receives a commit-pinned source archive, not
+    # a .git directory. Inventory that exact materialized snapshot instead of
+    # treating it as an empty repository. Normal developer checkouts continue
+    # to use Git's tracked/untracked state.
+    if not (ROOT / ".git").exists():
+        return _snapshot_files() if args == ("ls-files",) else []
     result = subprocess.run(
         ["git", *args], cwd=ROOT, text=True,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -41,6 +57,9 @@ def safe_path(value):
 def file_purpose(name):
     """Return a useful description for every file eligible for the inventory."""
     purposes = {
+        "gemini_hydrogen_free.py": "Provides the policy-gated Gemini Hydrogen Interactions adapter, completion-time project/evidence verification, immutable dispatch snapshots, and data screening for isolated developer Coding Mode.",
+        "coding_app.py": "Isolated local Developer Coding Mode FastAPI surface; excludes general chat and enables Hydrogen only after server-side Free Tier checks.",
+        "github_coding.py": "Implements the authenticated GitHub broker used by Coding Mode to read repository content and issues, publish approved changes, and manage pull requests.",
         "docs/EXTENSION_MANIFEST.md": "Extension package format and manifest contract.",
         "CONTRIBUTING.md": "Contribution workflow and bug reporting.",
         ".github/pull_request_template.md": "Pull request checklist.",
@@ -60,9 +79,10 @@ def file_purpose(name):
         "calendar_approval.py": "Pending Google Calendar actions and approval handling.",
         "chat.py": "Chat API, streaming, provider calls, and tool orchestration.",
         "coding_agent.py": "Isolated issue-to-patch coding worker and model interaction loop.",
-        "coding_chain.py": "Bounded multi-provider coding stages and workplace-memory handoff.",
+        "coding_chain.py": "Bounded multi-provider coding stages, verified checkpoint recovery, and workplace-memory handoff.",
+        "coding_cursor.py": "Authoritative shared validation for opaque provider Interaction cursor components.",
         "coding_routes.py": "Local coding-mode API routes, run lifecycle, and approvals.",
-        "coding_sandbox/Dockerfile": "Builds the isolated coding workspace image with pinned Node.js and Python runtimes, trusted worker helpers, and a non-root writable workspace.",
+        "coding_sandbox/Dockerfile": "Builds the isolated coding workspace image from immutable multi-platform Node.js and Python OCI digests and a hash-verified Python dependency lock.",
         "coding_sandbox/policy.py": "Defines the coding workspace source allowlist, path-safety checks, and per-file and aggregate source limits.",
         "coding_sandbox/worker.py": "Implements trusted in-container file listing, reading, searching, snapshotting, and bounded edits for the isolated coding workspace.",
         "scripts/start-coding.sh": "Starts the separate loopback-only Coding Mode listener on port 8001 and issues a per-session token without restarting the main application.",
@@ -81,10 +101,13 @@ def file_purpose(name):
         "provider_ranking.py": "Ranks free providers by model capabilities and daily usage limits.",
         "providers.py": "Provider configuration, model selection, and API clients.",
         "runtime.py": "Runtime resource and application data path resolution.",
-        "scripts/build_coding_image.py": "Builds the isolated coding sandbox image.",
+        "scripts/build_coding_image.py": "Builds the isolated coding sandbox image for an explicitly selected Buildx platform.",
+        "scripts/compile_coding_worker_lock.py": "Compiles the complete hash-locked Python dependency graph for the production Coding worker image.",
+        "scripts/verify_coding_worker_lock.py": "Verifies pinned SHA-256 lock entries, direct dependency coverage, and installed worker package parity.",
+        "scripts/verify_coding_image_inputs.py": "Verifies immutable multi-platform OCI base-image digests and supported target architectures.",
         "scripts/smoke_coding_sandbox.py": "Smoke tests the coding sandbox.",
         "school_timetable.py": "School timetable parsing and scheduling logic.",
-        "storage.py": "SQLite persistence for conversations, messages, and usage.",
+        "storage.py": "SQLite persistence for conversations, project memory, provider usage, and the transactional Hydrogen Free Tier quota ledger.",
         "task_approval.py": "Google Tasks proposal and approval handling.",
         "workflows.py": "Validated saved-workflow definitions and chat prompts.",
         "test_mcp.py": "MCP client/server smoke-test script.",
@@ -130,7 +153,8 @@ def file_purpose(name):
         "package-lock.json": "Locked Node dependency tree.",
         "package.json": "Node package metadata and Tauri CLI dependency.",
         "requirements.txt": "Python runtime dependencies.",
-        "requirements-test.txt": "Pinned test dependencies and independent parser oracles.",
+        "requirements-test.txt": "Runtime dependency inputs plus test-only dependencies and independent parser oracles.",
+        "requirements-coding-worker.lock": "Complete hash-verified runtime and test dependency lock for the production Coding worker image.",
     }
     if name in purposes:
         return purposes[name]
@@ -207,7 +231,7 @@ def inventory():
 def python_symbols(path):
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError):
         return []
 
     result = []
@@ -306,7 +330,7 @@ def rust_symbols(path):
 def imports(path):
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError):
         return set()
 
     found = set()
@@ -509,6 +533,58 @@ def generate_feature_code_map():
         "- **Persistence and retrieval:** `storage.py` maintains an incrementally readable `messages.content_bytes` BLOB mirror, strictly validates storage class and UTF-8 through `Connection.blobopen()` reads of at most 8,192 bytes before full-body materialization, and applies the same validation boundary to ordinary conversation, retry and project transcript readers. Startup title migrations consume only a 512-byte mirror prefix. Project-memory retrieval enforces exact project-key and permitted-role filters in SQL, the exact four-column body projection, and the 500-row/250,000-character budgets. `chat.py` revalidates and reserves retry snapshots under `BEGIN IMMEDIATE`; database triggers block concurrent message/attachment/project mutations through provider dispatch. Retry completion atomically inserts the assistant response and deletes the reservation in one `BEGIN IMMEDIATE` transaction, preventing a new user turn from interleaving between release and response persistence; insert failure rolls back and retains the reservation. Empty or whitespace-only final provider output is a failed retry unless the application produced approval/digest content; its visible error response uses the same atomic completion. Tool-call-only intermediate responses continue through the tool loop. Successful retry state is recorded before chunks are yielded, so a client disconnect cannot leave a committed retry running. Pre-stream setup failures and streaming termination release the reservation through idempotent cleanup. The reservation is process-scoped and requires a single application process per shared SQLite database. `workplace_memory.py` omits conversation-level title/activity metadata and redacts complete message content before excerpt clipping with a case-insensitive line-oriented PGP armor state machine. Strict standalone private/secret key and subkey delimiters are separated from broader malformed-header candidates; recognizable missing, truncated, embedded, punctuated, suffixed, or split-line private openers fail closed from the affected physical line. Nested/ambiguous armor and malformed, mismatched, premature, repeated, orphan, or missing footer structures fail closed. Post-footer prose, quotations, and Markdown examples containing BEGIN PGP are not structural boundaries; only independently validated complete public/private armor establishes one. Valid standalone public armor and unambiguous safe context are preserved. This is bounded delimiter sanitization, not arbitrary-secret detection.",
         "- **Coding-mode opt-in:** `static/coding.html` and `static/coding.js` send an independent default-off run option; `coding_routes.py`, `coding_chain.py`, and `coding_agent.py` carry bounded, explicitly untrusted historical context to the model.",
         "- **Regression coverage:** `tests/test_storage_project_memory.py`, `tests/test_workplace_memory.py`, `tests/test_workplace_memory_security.py`, `tests/test_chat_intent_assessment.py`, and `tests/test_project_memory_ui.py` cover storage projection, mixed-scope body/title/timestamp isolation, retry attachment snapshot reuse, retrieval, redaction, and opt-in boundaries.",
+        "",
+    ])
+
+    section("Dedicated local application", "coding_app.py", [
+        (r"hydrogen_free_surface", "Server-only Free Tier developer-surface flag"),
+        (r"include_router", "Coding-only router registration"),
+    ])
+    section("Hydrogen Free Tier project and Interactions adapter", "gemini_hydrogen_free.py", [
+        (r"^class HydrogenEvidenceSnapshot", "Immutable project/operator/quota evidence snapshot"),
+        (r"^def _validate_hydrogen_evidence\b", "Pure local attestation and quota timestamp validation"),
+        (r"^def verify_project\b", "Google project verification and completion-time freshness check"),
+        (r"^def validate_dispatch_evidence_snapshot\b", "Post-lock local dispatch-boundary freshness authorization"),
+        (r"^def assert_safe_text\b", "Issue/context secret and personal-data screening"),
+        (r"^def assert_safe_snapshot\b", "Public source/checkpoint snapshot screening"),
+        (r"^def safe_tool_result\b", "Function argument and tool-output screening"),
+        (r"^class GeminiHydrogenFreeAdapter", "Official Google GenAI Interactions adapter"),
+        (r"^    def create\(", "Streaming, function calling, usage and per-hop continuation"),
+    ])
+    section("Hydrogen quota ledger and dispatch boundary", "storage.py", [
+        (r"^HYDROGEN_QUOTA_SCHEMA_VERSION", "Snapshot-bound quota ledger schema"),
+        (r"^def _ensure_hydrogen_free_quota_schema\b", "Atomic schema migration for evidence-bound reservations"),
+        (r"^def reserve_hydrogen_free_request\b", "Reservation fingerprint and earliest-expiry persistence"),
+        (r"^def dispatch_hydrogen_free_request\b", "Post-BEGIN IMMEDIATE evidence gate and durable dispatch marker"),
+        (r"^def settle_hydrogen_free_request\b", "Provider-reported/unknown usage settlement"),
+        (r"^def release_hydrogen_free_request\b", "Undispatched-reservation-only release"),
+    ])
+    section("Coding route authorization and data boundary", "coding_routes.py", [
+        (r"^def hydrogen_free_surface\b", "Dedicated application authorization"),
+        (r"^def _validate_start\b", "Canonical model/surface/fallback/memory restrictions"),
+        (r"^def _start_snapshot\b", "Public source and checkpoint sanitization"),
+        (r"^def authorize_start\b", "One-time server-side start authorization"),
+    ])
+    section("Coding orchestration and recovery", "coding_chain.py", [
+        (r"^def hydrogen_free_candidate\b", "Verified Free Tier developer candidate"),
+        (r"^def hydrogen_quota_info\b", "Project/model-specific quota values and unknown state"),
+        (r"^def authorize\b", "Dispatch-time project and model revalidation"),
+        (r"^def run_chain\b", "Single-model Hydrogen routing and checkpoint continuation"),
+    ])
+    section("Normal Chat exclusion", "chat.py", [
+        (r"^def decide_extensions\b", "Extension-assessment server-side Hydrogen denial"),
+        (r"^def chat\b", "Normal Chat server-side Hydrogen denial"),
+    ])
+
+    output.extend([
+        "## Gemini 4 Hydrogen Standard Free Tier",
+        "",
+        "- **Surface:** coding_app.py is the isolated local developer application. The standard Frisbee application keeps hydrogen_free_surface=False; the dedicated server alone sets it true. Hydrogen is not included in the general model catalog or /api/free-models.",
+        "- **Identity:** providers.py classifies gemini-4-hydrogen as developer-only by canonical model identity, independent of provider-qualified aliases or :free suffixes.",
+        "- **Eligibility:** gemini_hydrogen_free.py verifies API-key ownership, Resource Manager v3 identity, disabled Cloud Billing and model availability, then checks a fresh clock after all Google requests and binds the four operator attestations plus configured quota observations into an immutable evidence snapshot. AI Studio tier, Prepay, operator eligibility and API Client audience remain operator-attested, not Google API verified.",
+        "- **Data boundary:** Hydrogen uses a verified public GitHub source snapshot only. Issue text, source, checkpoints, model function arguments and host tool results are screened before Interactions serialization; workplace memory is rejected.",
+        "- **Execution:** the official GenAI Interactions adapter declares host-side functions only; coding_agent.py validates and executes them in the existing Docker workspace. Provider interaction/continuation IDs are cursors, not task authority.",
+        "- **Quota and recovery:** RPM, input TPM and RPD each require independent project-bound timestamped operator evidence. storage.py binds each reservation to the evidence fingerprint and expiry, then revalidates all evidence locally after BEGIN IMMEDIATE and again before transaction commit; no Google network request occurs under the writer lock. Unknown metrics stay unknown; the ledger tracks local reservations and provider-reported input usage, not Google's entitlement or quota. 429/503/network failures checkpoint without retry or fallback.",
         "",
     ])
 

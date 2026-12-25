@@ -1,9 +1,10 @@
-"""First issue-to-patch coding loop: Gemini Flash-Lite, no ordinary chat tools."""
+"""Host-controlled, isolated issue-to-patch coding worker."""
 import hashlib
 import json
 import re
 import time
 
+from coding_checkpoints import verification_from_checks
 from terminal_runner import (
     CodingError, CodingCancelled, DockerWorkspace, committed_source, make_patch,
 )
@@ -143,7 +144,10 @@ PLAN_TOOL = {"type": "function", "function": {
 
 
 def fetch_issue(number):
-    """Fixed public endpoint, no GitHub credentials, no redirects."""
+    """Use authenticated GitHub access when connected; retain public read fallback."""
+    from github_coding import github_connected, fetch_issue as authenticated_fetch
+    if github_connected():
+        return authenticated_fetch(number)
     import httpx
 
     if type(number) is not int or not 1 <= number <= 1_000_000:
@@ -327,6 +331,8 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
 
     start = time.monotonic()
     totals = {"input": 0, "output": 0, "requests": 0, "attempts": 0, "rate_retries": 0}
+    hydrogen_free = provider == "gemini" and model == "gemini-4-hydrogen"
+    quota_status = None
     deadline = start + MAX_SECONDS
     next_attempt = start
     if stop.is_set():
@@ -338,7 +344,7 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
     previous = handoff[-1] if handoff else {}
     if plan and handoff:
         if (previous.get("issue_digest") == digest and previous.get("evidence_version") == 2
-                and (previous.get("checks") or {}).get("exit_code") == 0):
+                and verification_from_checks(previous.get("checks"))["status"] == "passed"):
             for step_id, report in previous.get("plan_reports", {}).items():
                 if isinstance(report, dict):
                     report_plan_progress(plan, reports, {"step_id": step_id, **report})
@@ -385,7 +391,15 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
                 "usage": dict(totals), "checks": compact_result(checks) if checks else None,
                 "recent_actions": action_log[-6:], "issue_digest": digest,
                 "plan_reports": dict(reports), "remaining_plan_items": pending_plan(plan, reports),
-                "evidence_version": 2}
+                "provider_interaction_id": (getattr(client, "interaction_id", None)
+                    if hydrogen_free and isinstance(getattr(client, "interaction_id", None), str) else None),
+                "provider_interaction_created_at": (getattr(client, "interaction_created_at", None)
+                    if hydrogen_free and isinstance(getattr(client, "interaction_created_at", None), str) else None),
+                "provider_continuation_token": (getattr(client, "continuation_token", None)
+                    if hydrogen_free and isinstance(getattr(client, "continuation_token", None), str) else None),
+                "provider_continuation_pending": (getattr(client, "_continuation_pending", False) is True
+                    if hydrogen_free else False),
+                "quota_status": quota_status, "evidence_version": 2}
 
     try:
         with workspace_factory(starting, stop) as workspace:
@@ -414,13 +428,33 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
                 totals["attempts"] += 1
                 next_attempt = time.monotonic() + interval
                 try:
-                    response = client.chat.completions.create(
-                        model=model, messages=messages, tools=TOOLS + ([PLAN_TOOL] if plan else []), tool_choice="auto",
-                        **({"max_completion_tokens": 4096} if provider == "groq" else {"max_tokens": 4096}),
-                        temperature=0,
-                    )
+                    request_tools = TOOLS + ([PLAN_TOOL] if plan else [])
+                    if hydrogen_free:
+                        response = client.create(
+                            model=model, messages=messages, tools=request_tools,
+                            tool_choice="auto", max_tokens=4096, temperature=0,
+                        )
+                    else:
+                        response = client.chat.completions.create(
+                            model=model, messages=messages, tools=request_tools, tool_choice="auto",
+                            **({"max_completion_tokens": 4096} if provider == "groq" else {"max_tokens": 4096}),
+                            temperature=0,
+                        )
                 except Exception as error:
                     status = getattr(error, "status_code", None)
+                    if hydrogen_free:
+                        if status == 429:
+                            quota_status = "blocked"
+                            totals["quota_blocked"] = True
+                            reason = "Gemini 4 Hydrogen Free Tier quota-blocked; the verified workspace is checkpointed. No retry or provider fallback was attempted."
+                        elif status == 503 or type(error).__name__ in {"APIConnectionError", "APITimeoutError"}:
+                            quota_status = "temporarily_unavailable"
+                            reason = "Gemini 4 Hydrogen Free Tier is temporarily unavailable; the verified workspace is checkpointed. No retry or provider fallback was attempted."
+                        else:
+                            quota_status = "eligibility_or_request_failed"
+                            reason = f"Gemini 4 Hydrogen Free Tier request failed ({type(error).__name__}); no retry or provider fallback was attempted."
+                        emit("status", {"message": reason, "quota_status": quota_status})
+                        break
                     if status != 429:
                         if status in {400, 401, 403, 404, 408, 500, 502, 503, 504} or type(error).__name__ in {"APIConnectionError", "APITimeoutError"}:
                             reason = f"Provider stage unavailable ({type(error).__name__}, {provider_error_category(error)}); partial work preserved"
@@ -438,15 +472,35 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
                     if not pause(stop, retry_delay, deadline, emit, f"{provider} rate limited; retaining workspace"):
                         reason = f"{provider} rate limit exceeds remaining time budget"
                         break
-                    # Retry the inference only. No tool call was returned or executed.
+                    # Other providers retain their bounded retry behavior.
                     continue
                 totals["requests"] += 1
-                reported = response.usage
-                incoming = int(getattr(reported, "prompt_tokens", 0) or 0)
-                outgoing = int(getattr(reported, "completion_tokens", 0) or 0)
-                totals["input"] += incoming
-                totals["output"] += outgoing
-                usage(incoming, outgoing)
+                try:
+                    reported = response.usage
+                    raw_incoming = getattr(reported, "prompt_tokens", None)
+                    raw_outgoing = getattr(reported, "completion_tokens", None)
+                except Exception:
+                    reported = None
+                    raw_incoming = raw_outgoing = None
+                if hydrogen_free:
+                    incoming = raw_incoming if type(raw_incoming) is int and raw_incoming >= 0 else None
+                    outgoing = raw_outgoing if type(raw_outgoing) is int and raw_outgoing >= 0 else None
+                    if incoming is None or outgoing is None:
+                        totals["usage_unknown"] = True
+                        totals["usage_source"] = "unknown"
+                        emit("status", {"message": "Gemini returned no trustworthy token usage; provider usage remains unknown and is not recorded as zero."})
+                    else:
+                        totals["usage_source"] = "provider_reported"
+                        totals["input"] += incoming
+                        totals["output"] += outgoing
+                        usage(incoming, outgoing)
+                else:
+                    incoming = int(raw_incoming or 0)
+                    outgoing = int(raw_outgoing or 0)
+                    totals["input"] += incoming
+                    totals["output"] += outgoing
+                    usage(incoming, outgoing)
+                quota_status = None
                 emit("usage", dict(totals))
                 if stop.is_set():
                     raise CodingCancelled("Coding run cancelled.")
@@ -503,7 +557,8 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
                             evidence = args.get("evidence")
                             if not paths or not isinstance(evidence, str) or not any(p in evidence for p in paths):
                                 result = {"error": "Cite an actual changed path in the evidence. Do not claim unmade changes."}
-                            elif isinstance(args.get("step_id"), str) and args["step_id"].startswith("A") and (latest_checks or {}).get("exit_code") != 0:
+                            elif (isinstance(args.get("step_id"), str) and args["step_id"].startswith("A")
+                                  and verification_from_checks(latest_checks)["status"] != "passed"):
                                 result = {"error": "Run a focused passing check on the current snapshot before reporting acceptance."}
                             else:
                                 result = report_plan_progress(plan, reports, args)
@@ -519,12 +574,37 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
                         if isinstance(args, dict):
                             if call.function.name in DEDICATED_TOOLS:
                                 args = {**args, "operation": DEDICATED_TOOLS[call.function.name]}
+                            if hydrogen_free:
+                                from gemini_hydrogen_free import HydrogenFreeTierError, safe_tool_result
+                                try:
+                                    safe_tool_result(args)
+                                except HydrogenFreeTierError as exc:
+                                    raise CodingError("Gemini Hydrogen Free Tier rejected sensitive model tool arguments before host execution or activity logging.") from exc
                             emit("tool", {"operation": str(args.get("operation", ""))[:80],
                                           "path": str(args.get("path", ""))[:240],
                                           "argv": str(args.get("argv", ""))[:500],
                                           "query": str(args.get("query", ""))[:160],
                                           "start_line": args.get("start_line")})
                             result = execute_action(workspace, args)
+                            if hydrogen_free:
+                                from gemini_hydrogen_free import HydrogenFreeTierError, safe_tool_result
+                                try:
+                                    safe_tool_result(result)
+                                except HydrogenFreeTierError as exc:
+                                    # Preserve any workspace mutation before stopping on unsafe output.
+                                    if args.get("operation") in ("run_command", "run_tests"):
+                                        observed = workspace.snapshot()
+                                        if observed != last_snapshot:
+                                            reports.clear()
+                                            last_snapshot = observed
+                                            latest_checks = None
+                                            if observed.get("scripts/check.py") != before.get("scripts/check.py"):
+                                                raise CodingError("The protected standard check runner was changed.")
+                                            if checkpoint is not None:
+                                                checkpoint(revision, observed, progress_record(
+                                                    observed, "tool output rejected by Free Tier data policy"
+                                                ))
+                                    raise CodingError("Gemini Hydrogen Free Tier rejected sensitive host tool output before model continuation.") from exc
                             if args.get("operation") in ("replace", "create_file", "run_command", "run_tests"):
                                 action_log.append({
                                     "operation": args.get("operation"),
@@ -558,7 +638,7 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
                                     if args.get("operation") == "run_tests" or (isinstance(argv, list) and
                                             ("unittest" in argv or "scripts/check.py" in argv)):
                                         latest_checks = compact_result(result)
-                                        if latest_checks.get("exit_code") != 0:
+                                        if verification_from_checks(latest_checks)["status"] != "passed":
                                             reports.clear()
                             elif args.get("operation") in ("list_files", "read_file", "search"):
                                 inspected_since_edit += 1
@@ -586,44 +666,61 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
             if after.get("scripts/check.py") != before.get("scripts/check.py"):
                 raise CodingError("The protected standard check runner was changed.")
             patch = make_patch(before, after)
-            progress = {
-                "provider": provider, "model": model, "reason": reason, "summary": summary,
-                "changed_paths": sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p)),
-                "usage": dict(totals), "checks": None, "recent_actions": action_log,
-                "issue_digest": digest, "plan_reports": reports,
-                "remaining_plan_items": pending_plan(plan, reports),
-            }
+            progress = progress_record(after, reason)
             if checkpoint is not None:
                 checkpoint(revision, after, progress)
             if not patch:
-                return {"status": "no_changes", "source_commit": revision, "patch": "",
-                        "summary": summary, "reason": reason, "usage": totals, "checks": None}
+                status = ("quota_blocked" if quota_status == "blocked" else
+                          "temporarily_unavailable" if quota_status == "temporarily_unavailable" else
+                          "eligibility_blocked" if quota_status == "eligibility_or_request_failed" else "no_changes")
+                return {"status": status, "source_commit": revision, "patch": "",
+                        "summary": summary, "reason": reason, "usage": totals, "checks": None,
+                        "verification": verification_from_checks(None)}
             saved_checks = previous.get("checks")
             if (initial is not None and after == starting and previous.get("evidence_version") == 2
-                    and isinstance(saved_checks, dict) and saved_checks.get("exit_code") == 1):
+                    and verification_from_checks(saved_checks)["status"] == "failed"):
                 checks = saved_checks
                 emit("status", {"message": "Unchanged snapshot; reusing previous failed standard checks."})
             else:
                 emit("status", {"message": "Running the standard repository checks independently."})
                 checks = workspace.command(["python", "scripts/check.py"], timeout=120)
+                if hydrogen_free:
+                    from gemini_hydrogen_free import HydrogenFreeTierError, safe_tool_result
+                    try:
+                        safe_tool_result(checks)
+                    except HydrogenFreeTierError as exc:
+                        raise CodingError(
+                            "Gemini Hydrogen Free Tier rejected sensitive final-check output; "
+                            "the current source checkpoint is retained and the output was not exposed."
+                        ) from exc
             emit("checks", checks)
             if workspace.snapshot() != after:
                 raise CodingError("Source changed during final checks; no verified patch is available.")
-            passed = checks.get("exit_code") == 0
+            verification = verification_from_checks(checks)
+            passed = verification["status"] == "passed"
             if not passed:
                 reports.clear()
             progress = progress_record(after, reason, checks)
             if checkpoint is not None:
-                checkpoint(revision, after, {**progress, "checks": {
+                saved_result = ({
                     "exit_code": checks.get("exit_code"), "stdout": str(checks.get("stdout", ""))[-3000:],
                     "stderr": str(checks.get("stderr", ""))[-5000:],
-                }})
-            return {"status": ("review" if reason == "model finished" and not pending_plan(plan, reports) else "partial_review")
-                    if passed else "checks_failed", "source_commit": revision,
+                } if isinstance(checks, dict) else None)
+                checkpoint(revision, after, {**progress, "checks": saved_result})
+            result_status = (
+                "quota_blocked" if quota_status == "blocked" else
+                "temporarily_unavailable" if quota_status == "temporarily_unavailable" else
+                "eligibility_blocked" if quota_status == "eligibility_or_request_failed" else
+                (("review" if reason == "model finished" and not pending_plan(plan, reports) else "partial_review")
+                 if verification["status"] == "passed" else
+                 "checks_failed" if verification["status"] == "failed" else "untested")
+            )
+            return {"status": result_status, "source_commit": revision,
                     "plan_reports": reports, "remaining_plan_items": pending_plan(plan, reports),
                     "patch": patch, "summary": summary, "reason": reason, "usage": totals, "checks": checks,
+                    "verification": verification_from_checks(checks),
                     "changed_paths": sorted(p for p in before.keys() | after.keys()
                                             if before.get(p) != after.get(p))}
     finally:
-        if totals["requests"]:
+        if totals["requests"] and not (hydrogen_free and totals.get("usage_unknown")):
             usage(totals["input"], totals["output"], final=True)

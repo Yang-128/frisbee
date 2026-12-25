@@ -64,14 +64,26 @@
 
 ### `coding_agent.py`
 
+- `coding_checkpoints`
+- `gemini_hydrogen_free`
+- `github_coding`
 - `providers`
 - `storage`
 - `terminal_runner`
+
+### `coding_app.py`
+
+- `coding_routes`
+- `runtime`
 
 ### `coding_chain.py`
 
 - `coding_agent`
 - `coding_checkpoints`
+- `coding_cursor`
+- `external_development`
+- `gemini_hydrogen_free`
+- `github_coding`
 - `providers`
 - `storage`
 - `terminal_runner`
@@ -81,14 +93,22 @@
 
 - `terminal_runner`
 
+### `coding_cursor.py`
+
+- No imports of other local Python modules detected.
+
 ### `coding_routes.py`
 
 - `coding_agent`
 - `coding_chain`
 - `coding_checkpoints`
 - `external_development`
+- `gemini_hydrogen_free`
+- `github_coding`
+- `providers`
 - `runtime`
 - `terminal_runner`
+- `workplace_memory`
 
 ### `coding_sandbox/policy.py`
 
@@ -102,6 +122,18 @@
 
 - `coding_agent`
 - `coding_checkpoints`
+- `terminal_runner`
+
+### `gemini_hydrogen_free.py`
+
+- `coding_cursor`
+- `storage`
+- `workplace_memory`
+
+### `github_coding.py`
+
+- `coding_checkpoints`
+- `provider_keychain`
 - `terminal_runner`
 
 ### `gmail_approval.py`
@@ -177,6 +209,10 @@
 
 - No imports of other local Python modules detected.
 
+### `scripts/compile_coding_worker_lock.py`
+
+- No imports of other local Python modules detected.
+
 ### `scripts/generate_code_map.py`
 
 - No imports of other local Python modules detected.
@@ -185,8 +221,17 @@
 
 - `terminal_runner`
 
+### `scripts/verify_coding_image_inputs.py`
+
+- No imports of other local Python modules detected.
+
+### `scripts/verify_coding_worker_lock.py`
+
+- No imports of other local Python modules detected.
+
 ### `storage.py`
 
+- `gemini_hydrogen_free`
 - `runtime`
 
 ### `task_approval.py`
@@ -235,6 +280,10 @@
 - `storage`
 - `workplace_memory`
 
+### `tests/test_chat_paid_model_boundary.py`
+
+- `chat`
+
 ### `tests/test_coding_agent.py`
 
 - `coding_agent`
@@ -254,10 +303,26 @@
 - `external_development`
 - `terminal_runner`
 
+### `tests/test_coding_hydrogen_selection.py`
+
+- `coding_chain`
+- `coding_routes`
+- `external_development`
+- `gemini_hydrogen_free`
+- `github_coding`
+- `providers`
+- `terminal_runner`
+
 ### `tests/test_coding_routes.py`
 
+- `coding_checkpoints`
 - `coding_routes`
+- `external_development`
 - `terminal_runner`
+
+### `tests/test_coding_worker_dependencies.py`
+
+- No imports of other local Python modules detected.
 
 ### `tests/test_document_generation.py`
 
@@ -268,6 +333,24 @@
 ### `tests/test_execution_status.py`
 
 - `storage`
+
+### `tests/test_gemini_hydrogen.py`
+
+- `gemini_hydrogen_free`
+- `storage`
+
+### `tests/test_gemini_hydrogen_provider.py`
+
+- `providers`
+
+### `tests/test_github_coding.py`
+
+- `github_coding`
+- `terminal_runner`
+
+### `tests/test_github_credential_validation.py`
+
+- `coding_routes`
 
 ### `tests/test_gmail_digest.py`
 
@@ -442,6 +525,7 @@
 - `google-auth-oauthlib==1.5.0`
 - `google-api-python-client==2.202.0`
 - `openai==3.51.0`
+- `google-genai==3.9.0`
 - `mcp==1.30.0`
 - `anyio==4.16.0`
 - `pydantic==2.14.3`

@@ -381,6 +381,35 @@ class ExternalDevelopmentTests(unittest.TestCase):
         self.assertEqual(self.store.read(first["session_id"]), before)
         self.assertEqual(before["history"][-1]["package_id"], next_package["package_id"])
 
+    def test_saved_patch_and_checkpoint_listing_use_latest_three_state_verification(self):
+        identifier = "e" * 32
+        self.store.save(identifier, 30, "a" * 40, self.base, [
+            {"reason": "older passing snapshot", "checks": {"exit_code": 0}},
+            {"reason": "new snapshot without checks", "checks": None},
+        ])
+        restored = saved_patch(identifier, store=self.store, source=self.source)
+        listed = next(item for item in self.store.list() if item["id"] == identifier)
+        self.assertEqual(restored["checks"], None)
+        self.assertEqual(restored["verification"], {"status": "unavailable", "exit_code": None})
+        self.assertEqual(listed["verification_status"], "unavailable")
+        self.assertFalse(listed["checks_passed"])
+
+        self.store.save(identifier, 30, "a" * 40, self.base, [
+            {"reason": "latest failed snapshot", "checks": {"exit_code": 4}},
+        ])
+        restored = saved_patch(identifier, store=self.store, source=self.source)
+        listed = next(item for item in self.store.list() if item["id"] == identifier)
+        self.assertEqual(restored["verification"], {"status": "failed", "exit_code": 4})
+        self.assertEqual(listed["verification_status"], "failed")
+        self.assertFalse(listed["checks_passed"])
+
+        self.store.save(identifier, 30, "a" * 40, self.base, [
+            {"reason": "malformed latest snapshot", "checks": {"exit_code": True}},
+        ])
+        listed = next(item for item in self.store.list() if item["id"] == identifier)
+        self.assertEqual(listed["verification_status"], "unavailable")
+        self.assertFalse(listed["checks_passed"])
+
     def test_blocked_task_does_not_prevent_independent_edits(self):
         self.base["calendar_approval.py"] = "approved = False\n"
         first = self.export()

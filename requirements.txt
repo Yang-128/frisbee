@@ -4,6 +4,7 @@ python-dotenv==1.2.4
 google-auth-oauthlib==1.5.0
 google-api-python-client==2.202.0
 openai==3.51.0
+google-genai==3.9.0
 mcp==1.30.0
 anyio==4.16.0
 pydantic==2.14.3
