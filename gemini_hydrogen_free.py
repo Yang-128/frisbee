@@ -419,23 +419,6 @@ class GeminiHydrogenFreeAdapter:
             })
         return result
 
-    @staticmethod
-    def _estimate_input_tokens(messages, declarations, request_kwargs):
-        """Conservative local preflight estimate; never represented as Google-reported usage."""
-        try:
-            serialized = json.dumps(
-                {"messages": messages, "tools": declarations, "request": request_kwargs},
-                ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-            ).encode("utf-8")
-        except (TypeError, ValueError, UnicodeError):
-            raise HydrogenFreeTierError(
-                "The Hydrogen request could not be safely estimated for input-TPM reservation."
-            ) from None
-        # Count each UTF-8 byte as at least one local token and add protocol
-        # headroom per message, tool and request field. This intentionally
-        # errs high; it is not a provider token count or billing record.
-        return len(serialized) + 128 * (len(messages) + len(declarations) + len(request_kwargs) + 1) + 64
-
     def _verify_public_source(self):
         if not callable(self._public_source_verifier):
             raise HydrogenFreeTierError(
@@ -598,12 +581,8 @@ class GeminiHydrogenFreeAdapter:
                 first_hop = False
                 hop_kwargs = dict(kwargs)
                 hop_kwargs["automatic_continuation"] = False
-                estimated_input_tokens = self._estimate_input_tokens(
-                    messages, declarations, hop_kwargs,
-                )
-                # Finish local SDK setup and authenticated source revalidation before
-                # taking the final quota reservation. No slow preflight work may
-                # age the rolling-window timestamp.
+                # Finish SDK setup and public-source revalidation before reserving
+                # the local one-request-per-minute dispatch slot.
                 sdk = self._sdk()
                 self._verify_public_source()
                 try:
@@ -611,21 +590,19 @@ class GeminiHydrogenFreeAdapter:
                         project_id, model_id=MODEL_ID,
                         rpm_limit=None, input_tpm_limit=None, rpd_limit=None,
                     )
-                    # The ledger checks this immutable snapshot after BEGIN
-                    # IMMEDIATE, with local parsing only and no Google network calls.
-                    hop_interval = max(1.0, 60.0 / rpm_limit) if rpm_limit is not None else 60.0
+                    # Unknown account quotas use a conservative one-request-per-minute guard.
+                    hop_interval = 60.0
                     dispatch_hydrogen_free_request(
                         quota_event, rpm_limit=None,
                         input_tpm_limit=None, rpd_limit=None,
                     )
                     dispatch_started = True
                 except HydrogenFreeTierError:
-                    # Preserve sanitized evidence-gate diagnostics. The outer
-                    # handler releases this reservation before any HTTP dispatch.
+                    # The outer handler releases a reservation if dispatch did not begin.
                     raise
                 except Exception:
                     error = HydrogenFreeTierError(
-                        "The configured Free Tier quota is exhausted or cannot be verified."
+                        "The local Free Tier pacing guard is unavailable."
                     )
                     error.status_code = 429
                     raise error from None

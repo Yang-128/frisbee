@@ -2489,8 +2489,7 @@ def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         _ensure_hydrogen_free_quota_schema(db)
-        # Clock capture deliberately occurs after BEGIN IMMEDIATE has acquired
-        # the writer lock; lock wait time is part of evidence freshness.
+        # Take the usage-window snapshot only after acquiring the writer lock.
         current = _utc_datetime()
         row = db.execute("""
             SELECT project_id, model_id, estimated_input_tokens,
@@ -2519,10 +2518,6 @@ def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,
             rpm_limit=rpm_limit, input_tpm_limit=input_tpm_limit,
             rpd_limit=rpd_limit,
         )
-        # Re-check at the point of state transition, still after the writer
-        # lock, so no intervening local mutation can authorize a stale marker.
-        if row["evidence_fingerprint"] is not None:
-            validate_dispatch_evidence_snapshot(evidence_snapshot, row["project_id"], current)
         result = db.execute("""
             UPDATE hydrogen_free_quota_events
                SET reservation_status = 'dispatched',
