@@ -1685,5 +1685,33 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
 
 
 
+    def test_text_chat_reaches_execution_when_catalog_metadata_times_out(self):
+        import providers
+        config = {
+            "name": "Groq",
+            "default_model": "selected-model",
+            "recommended": ["selected-model"],
+        }
+        patches = self._common_patches()
+        with (
+            patches[0], patches[1], patches[2], patches[3],
+            patches[4] as start, patches[5],
+            patch.object(
+                chat, "get_provider_model_capabilities",
+                providers.get_provider_model_capabilities,
+            ),
+            patch.object(providers, "provider_config", return_value=config),
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "provider_key", return_value="inference-key"),
+            patch.object(
+                providers, "get_available_models",
+                side_effect=TimeoutError("catalog endpoint timed out"),
+            ),
+        ):
+            response = chat.chat(self.request)
+        self.assertEqual(response.media_type, "text/plain")
+        start.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

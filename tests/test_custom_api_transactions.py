@@ -255,5 +255,170 @@ class CustomAPITransactionTests(unittest.TestCase):
         )
 
 
+    def test_originless_get_and_custom_credential_races(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        connection_id = self.record["id"]
+        app._CUSTOM_API_CREDENTIAL_GENERATIONS.clear()
+
+        # A profile remains readable from durable registry state after
+        # in-memory session credentials are cleared (application restart).
+        providers.SESSION_PROVIDER_KEYS.clear()
+        providers.SESSION_PROVIDER_VALIDATION.clear()
+        originless_get = SimpleNamespace(
+            method="GET",
+            client=SimpleNamespace(host="127.0.0.1"),
+            url=URL("http://127.0.0.1:8000"),
+            headers={"sec-fetch-site": "same-origin"},
+        )
+        listed = app.list_custom_api_connections_endpoint(originless_get)
+        self.assertIn(connection_id, {item["id"] for item in listed["connections"]})
+
+        # Same-origin writes are accepted only when they carry the Origin.
+        for method in ("POST", "PUT", "DELETE"):
+            with self.subTest(method=method):
+                app.require_local_provider_request(SimpleNamespace(
+                    method=method,
+                    client=SimpleNamespace(host="127.0.0.1"),
+                    url=URL("http://127.0.0.1:8000"),
+                    headers={"origin": "http://127.0.0.1:8000"},
+                ))
+        with self.assertRaises(HTTPException):
+            app.require_local_provider_request(SimpleNamespace(
+                method="GET",
+                client=SimpleNamespace(host="127.0.0.1"),
+                url=URL("http://127.0.0.1:8000"),
+                headers={"sec-fetch-site": "cross-site"},
+            ))
+        with self.assertRaises(HTTPException):
+            app.require_local_provider_request(SimpleNamespace(
+                method="POST",
+                client=SimpleNamespace(host="127.0.0.1"),
+                url=URL("http://127.0.0.1:8000"),
+                headers={"sec-fetch-site": "same-origin"},
+            ))
+        with self.assertRaises(HTTPException):
+            app.require_local_provider_request(SimpleNamespace(
+                method="PUT",
+                client=SimpleNamespace(host="192.0.2.44"),
+                url=URL("http://127.0.0.1:8000"),
+                headers={"origin": "http://127.0.0.1:8000"},
+            ))
+        with self.assertRaises(HTTPException):
+            app.update_custom_api_connection_endpoint(
+                connection_id,
+                SimpleNamespace(
+                    method="PUT",
+                    client=SimpleNamespace(host="127.0.0.1"),
+                    url=URL("http://127.0.0.1:8000"),
+                    headers={"origin": "https://attacker.example"},
+                ),
+                self.payload(base_url="https://attacker.example/v1"),
+            )
+        self.assertEqual(
+            custom.get_custom_api_connection(connection_id)["base_url"],
+            "https://api.example.com/v1",
+        )
+
+        # Endpoint replacement during paused remote authentication invalidates
+        # the stale key before it can be saved.
+        entered = threading.Event()
+        release = threading.Event()
+        def paused_validation(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("validation barrier was not released")
+            return "verified"
+        save = Mock()
+        with (
+            patch.object(app, "validate_provider_key", side_effect=paused_validation),
+            patch.object(app, "read_saved_credential", return_value=None),
+            patch.object(app, "delete_saved_credential"),
+            patch.object(app, "save_saved_credential", save),
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            future = executor.submit(
+                app.connect_provider, connection_id, self.request,
+                {"key": "new-key", "persist_key": True},
+            )
+            self.assertTrue(entered.wait(5), "credential validation did not start")
+            app.update_custom_api_connection_endpoint(
+                connection_id, self.request,
+                self.payload(base_url="https://replacement.example.net/v2"),
+            )
+            release.set()
+            with self.assertRaises(HTTPException) as raised:
+                future.result(timeout=5)
+        self.assertEqual(raised.exception.status_code, 409)
+        save.assert_not_called()
+        self.assertNotIn(connection_id, providers.SESSION_PROVIDER_KEYS)
+
+        # Deletion while validation is paused must leave no orphan credential.
+        entered = threading.Event()
+        release = threading.Event()
+        def paused_delete_validation(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("validation barrier was not released")
+            return "verified"
+        save = Mock()
+        with (
+            patch.object(app, "validate_provider_key", side_effect=paused_delete_validation),
+            patch.object(app, "read_saved_credential", return_value=None),
+            patch.object(app, "delete_saved_credential"),
+            patch.object(app, "save_saved_credential", save),
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            future = executor.submit(
+                app.connect_provider, connection_id, self.request,
+                {"key": "orphan-key", "persist_key": True},
+            )
+            self.assertTrue(entered.wait(5), "credential validation did not start")
+            app.delete_custom_api_connection_endpoint(connection_id, self.request)
+            release.set()
+            with self.assertRaises(HTTPException) as raised:
+                future.result(timeout=5)
+        self.assertEqual(raised.exception.status_code, 409)
+        save.assert_not_called()
+        self.assertNotIn(connection_id, providers.SESSION_PROVIDER_KEYS)
+        self.assertIsNone(custom.get_custom_api_connection(connection_id))
+
+        # Disconnect invalidates an earlier connect and removes both stores.
+        record = custom.create_custom_api_connection(self.payload(name="Disconnect race"))
+        connection_id = record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "old-session-key"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+        entered = threading.Event()
+        release = threading.Event()
+        def paused_disconnect_validation(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("validation barrier was not released")
+            return "verified"
+        with (
+            patch.object(app, "validate_provider_key", side_effect=paused_disconnect_validation),
+            patch.object(
+                app, "read_saved_credential",
+                return_value={"key": "old-keychain-key", "state": "verified"},
+            ),
+            patch.object(app, "delete_saved_credential") as delete_saved,
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            future = executor.submit(
+                app.connect_provider, connection_id, self.request,
+                {"key": "late-key"},
+            )
+            self.assertTrue(entered.wait(5), "credential validation did not start")
+            app.disconnect_provider(connection_id, self.request)
+            release.set()
+            with self.assertRaises(HTTPException) as raised:
+                future.result(timeout=5)
+        self.assertEqual(raised.exception.status_code, 409)
+        delete_saved.assert_called_once_with(connection_id)
+        self.assertNotIn(connection_id, providers.SESSION_PROVIDER_KEYS)
+        self.assertNotIn(connection_id, providers.SESSION_PROVIDER_VALIDATION)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -346,5 +346,35 @@ class CustomAPICredentialValidationTests(unittest.TestCase):
         self.assertFalse(kwargs["trust_env"])
 
 
+    def test_frontend_model_id_parser_executes_exact_identifier_parsing(self):
+        import subprocess
+        root = Path(__file__).resolve().parents[1]
+        script = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const source = fs.readFileSync("static/app.js", "utf8");
+const match = source.match(/^function parseCustomAPIModelIDs\(value\) \{[\s\S]*?^\}/m);
+assert.ok(match, "the form uses the independently tested parser");
+const sandbox = {};
+vm.runInNewContext(match[0], sandbox);
+const parse = sandbox.parseCustomAPIModelIDs;
+const ids = Array.from(parse(
+  "  org/lower-modeln-1.2:alpha  \r\norg/UPPER-MODELN-2.0:beta,\nvendor/model-v3.4:stable "
+));
+assert.deepEqual(ids, [
+  "org/lower-modeln-1.2:alpha",
+  "org/UPPER-MODELN-2.0:beta",
+  "vendor/model-v3.4:stable",
+]);
+assert.ok(ids.includes("org/lower-modeln-1.2:alpha"));
+assert.deepEqual(Array.from(parse(" \r\n,  , ")), []);
+"""
+        subprocess.run(
+            ["node", "-e", script], cwd=root, check=True,
+            capture_output=True, text=True,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

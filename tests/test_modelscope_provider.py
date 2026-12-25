@@ -243,5 +243,137 @@ class ModelScopeDiscoveryTests(unittest.TestCase):
         self.assertEqual(discover.call_args.kwargs["strict"], True)
 
 
+    def test_catalog_cache_outage_fallback_and_parallel_provider_status(self):
+        providers._model_catalog_cache.clear()
+        config = {
+            "name": "Groq",
+            "default_model": "known-chat-model",
+            "recommended": ["known-chat-model"],
+        }
+        page = SimpleNamespace(data=[
+            SimpleNamespace(id="known-chat-model", context_window=8192, active=True)
+        ])
+        listing = Mock(return_value=page)
+        client = SimpleNamespace(models=SimpleNamespace(list=listing))
+        with (
+            patch.object(providers, "provider_config", return_value=config),
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "provider_key", return_value="catalog-key"),
+            patch.object(providers, "get_provider_client", return_value=client),
+            patch.object(providers.time, "monotonic", return_value=100.0),
+        ):
+            first = providers.get_available_models("groq")
+            second = providers.get_available_models("groq")
+        self.assertEqual(first, second)
+        self.assertEqual(listing.call_count, 1)
+
+        with (
+            patch.object(providers, "provider_config", return_value=config),
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "provider_key", return_value="catalog-key"),
+            patch.object(providers, "get_provider_client", return_value=client),
+            patch.object(
+                providers.time, "monotonic",
+                return_value=100.0 + providers._model_catalog_cache_ttl_seconds + 1,
+            ),
+        ):
+            providers.get_available_models("groq")
+        self.assertEqual(listing.call_count, 2)
+        providers._model_catalog_cache.clear()
+
+        failures = (
+            TimeoutError("catalog timeout"),
+            ConnectionError("catalog disconnected"),
+            FakeModelScopeHTTPError(429),
+            ValueError("malformed catalog"),
+        )
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                with (
+                    patch.object(providers, "provider_config", return_value=config),
+                    patch.object(providers, "provider_enabled", return_value=True),
+                    patch.object(providers, "provider_key", return_value="inference-key"),
+                    patch.object(providers, "get_available_models", side_effect=failure),
+                ):
+                    caps = providers.get_provider_model_capabilities(
+                        "groq", "known-chat-model"
+                    )
+                self.assertEqual(
+                    caps, {"available": True, "tools": False, "image": False}
+                )
+
+        # A valid authoritative response that excludes the model is different
+        # from a network failure and must remain a hard rejection.
+        with (
+            patch.object(providers, "provider_config", return_value=config),
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "provider_key", return_value="inference-key"),
+            patch.object(providers, "get_available_models", return_value=[]),
+        ):
+            excluded = providers.get_provider_model_capabilities(
+                "groq", "known-chat-model"
+            )
+        self.assertEqual(
+            excluded, {"available": False, "tools": False, "image": False}
+        )
+
+        # ModelScope account catalog/authentication errors remain explicit.
+        modelscope_error = providers.ModelScopeDiscoveryError(
+            429, "ModelScope rate-limited model discovery."
+        )
+        with (
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "get_available_models", side_effect=modelscope_error),
+        ):
+            with self.assertRaises(providers.ModelScopeDiscoveryError) as raised:
+                providers.get_provider_model_capabilities(
+                    "modelscope", "Qwen/Qwen4-35B-A3B"
+                )
+        self.assertEqual(raised.exception.status_code, 429)
+
+        # Custom profiles retain locally configured capabilities.
+        custom_config = {
+            "custom_api": True,
+            "custom_record": {
+                "model_ids": ["custom/model-v1"],
+                "supports_tools": True,
+                "supports_image": False,
+            },
+        }
+        with (
+            patch.object(providers, "provider_config", return_value=custom_config),
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "get_available_models") as discover,
+        ):
+            local_caps = providers.get_provider_model_capabilities(
+                "custom-test", "custom/model-v1"
+            )
+        self.assertEqual(
+            local_caps, {"available": True, "tools": True, "image": False}
+        )
+        discover.assert_not_called()
+
+        # A barrier proves independent catalogs are started concurrently.
+        import threading
+        barrier = threading.Barrier(2)
+        discover = Mock(side_effect=lambda *args, **kwargs: (
+            barrier.wait(timeout=5), [{"id": args[0]}]
+        )[1])
+        configs = {
+            "gateway-one": {"name": "Gateway One", "default_model": "one-model"},
+            "gateway-two": {"name": "Gateway Two", "default_model": "two-model"},
+        }
+        with (
+            patch.object(app, "all_provider_configs", return_value=configs),
+            patch.object(app, "provider_enabled", return_value=True),
+            patch.object(app, "get_available_models", discover),
+            patch.object(app, "provider_preference", return_value={"mode": "enabled"}),
+            patch.object(app, "credential_status", return_value={"configured": True}),
+        ):
+            statuses = app.provider_status()
+        self.assertEqual([item["id"] for item in statuses], list(configs))
+        self.assertEqual(discover.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
