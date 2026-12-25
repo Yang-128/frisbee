@@ -40,18 +40,18 @@
 
 ### Backend API and refresh — `app.py`
 
-- **L1272** Usage route: `@app.get("/api/usage")`
-- **L1273** Usage API handler: `def daily_usage():`
-- **L1275** Storage interaction: `"daily": get_daily_usage(),`
-- **L1276** Storage interaction: `"turns": get_turn_usage()`
-- **L1279** OpenRouter quota lookup: `def refresh_openrouter_usage():`
-- **L1292** Usage route: `@app.post("/api/usage/refresh")`
-- **L1293** Provider refresh handler: `def refresh_usage():`
-- **L1308** Storage interaction: `record_usage(`
-- **L1332** Storage interaction: `record_usage(`
-- **L1349** Storage interaction: `"usage": get_daily_usage(),`
-- **L1350** Storage interaction: `"turns": get_turn_usage()`
-- **L1354** Provider header parser: `def _int_header(headers, name):`
+- **L1278** Usage route: `@app.get("/api/usage")`
+- **L1279** Usage API handler: `def daily_usage():`
+- **L1281** Storage interaction: `"daily": get_daily_usage(),`
+- **L1282** Storage interaction: `"turns": get_turn_usage()`
+- **L1285** OpenRouter quota lookup: `def refresh_openrouter_usage():`
+- **L1298** Usage route: `@app.post("/api/usage/refresh")`
+- **L1299** Provider refresh handler: `def refresh_usage():`
+- **L1314** Storage interaction: `record_usage(`
+- **L1338** Storage interaction: `record_usage(`
+- **L1355** Storage interaction: `"usage": get_daily_usage(),`
+- **L1356** Storage interaction: `"turns": get_turn_usage()`
+- **L1360** Provider header parser: `def _int_header(headers, name):`
 
 ### Usage persistence and aggregation — `storage.py`
 
