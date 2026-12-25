@@ -83,6 +83,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1437 | function | `google_tasks_approve` |
 | 1495 | function | `google_gmail_approve_message` |
 | 1562 | function | `google_calendar_disconnect` |
+
 ### `apps.py`
 
 | Line | Kind | Symbol |
@@ -518,6 +519,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 35 | class | `CredentialValidationError` |
 | 36 | function | `CredentialValidationError.__init__` |
 | 41 | function | `validate_provider_key` |
+
 ### `provider_keychain.py`
 
 | Line | Kind | Symbol |
@@ -579,6 +581,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 487 | function | `is_supported_chat_model` |
 | 507 | function | `discover_free_models` |
 | 541 | function | `get_available_models` |
+
 ### `runtime.py`
 
 | Line | Kind | Symbol |
@@ -1812,6 +1815,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 3866 | function | `showFiles` |
 | 3889 | function | `refreshGoogleCalendarStatus` |
 | 3912 | function | `refreshGoogleGmailStatus` |
+
 ### `static/coding.js`
 
 | Line | Kind | Symbol |

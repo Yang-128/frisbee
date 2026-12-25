@@ -37,6 +37,7 @@
 - **L2738** Quota formatting: `function quotaText(used, limit) {`
 - **L2853** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
 - **L2877** Refresh event: `.addEventListener("click", refreshUsage);`
+
 ### Backend API and refresh — `app.py`
 
 - **L1033** Usage route: `@app.get("/api/usage")`
@@ -51,6 +52,7 @@
 - **L1110** Storage interaction: `"usage": get_daily_usage(),`
 - **L1111** Storage interaction: `"turns": get_turn_usage()`
 - **L1115** Provider header parser: `def _int_header(headers, name):`
+
 ### Usage persistence and aggregation — `storage.py`
 
 - **L125** Daily quota table/query: `CREATE TABLE IF NOT EXISTS usage_daily (`

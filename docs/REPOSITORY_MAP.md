@@ -27,6 +27,7 @@ Inventory entries: **138** (tracked and visible untracked files).
 | `coding_sandbox/Dockerfile` | Other | Builds the isolated coding workspace image with pinned Node.js and Python runtimes, trusted worker helpers, and a non-root writable workspace. | tracked |
 | `coding_sandbox/policy.py` | Python | Defines the coding workspace source allowlist, path-safety checks, and per-file and aggregate source limits. | tracked |
 | `coding_sandbox/worker.py` | Python | Implements trusted in-container file listing, reading, searching, snapshotting, and bounded edits for the isolated coding workspace. | tracked |
+| `custom_api_connections.py` | Python | Validates, stores, and resolves user-managed OpenAI-compatible API connection profiles without persisting credentials. | tracked |
 | `dist/backend` | Other | Packaged backend executable for desktop distribution. | tracked |
 | `docs/ARCHITECTURE.md` | Documentation | Implemented system components and architectural boundaries. | tracked |
 | `docs/CLEANUP_AUDIT.md` | Documentation | Cleanup findings, risks, and investigation candidates. | tracked |
@@ -43,7 +44,6 @@ Inventory entries: **138** (tracked and visible untracked files).
 | `docs/PROVIDER_CREDENTIALS.md` | Documentation | Provider credentials and secure storage documentation. | tracked |
 | `docs/README.md` | Documentation | Documentation index and maintenance instructions. | tracked |
 | `docs/REPOSITORY_MAP.md` | Documentation | Generated file inventory with purpose and Git state. | tracked |
-| `custom_api_connections.py` | Python | Validates, stores, and resolves user-managed OpenAI-compatible API connection profiles without persisting credentials. | tracked |
 | `tests/test_custom_api_connections.py` | Python | Automated regression tests for custom api connections. | tracked |
 | `external_development.py` | Python | Export and import helpers for external coding workflows. | tracked |
 | `gmail_approval.py` | Python | Pending Gmail messages and attachment approval handling. | tracked |

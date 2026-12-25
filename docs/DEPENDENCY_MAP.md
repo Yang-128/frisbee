@@ -420,6 +420,7 @@
 ## Frontend CDN assets
 
 - `https://aistudio.google.com/apikey`
+- `https://api.example.com/v1`
 - `https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js`
 - `https://cdn.jsdelivr.net/npm/marked/marked.min.js`
 - `https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js`
