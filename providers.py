@@ -1,5 +1,9 @@
+import copy
+import hashlib
 import os
 import re
+import threading
+import time
 from datetime import date, datetime, timezone
 
 
@@ -293,6 +297,11 @@ for provider_id, (name, key, endpoint, guide) in EXTERNAL_CONNECTIONS.items():
 SESSION_PROVIDER_KEYS = {}
 SESSION_PROVIDER_VALIDATION = {}
 
+_model_catalog_cache = {}
+_model_catalog_cache_lock = threading.RLock()
+_model_catalog_cache_ttl_seconds = 90.0
+_model_catalog_cache_max_entries = 64
+
 def provider_config(provider):
     """Return one normalized configuration for built-in or user-defined APIs."""
     if provider in PROVIDERS:
@@ -466,11 +475,27 @@ def get_provider_model_capabilities(provider_name, model_id):
             "image": bool(record["supports_image"]) if available else False,
         }
 
-    # All catalog-backed providers require the selected model to appear in
-    # the account's current available-model listing. In particular, API
-    # registration or a free-model discovery entry alone is not evidence of
-    # model tool support.
-    models = get_available_models(provider_name, strict=True)
+    # A successful catalog is authoritative: an explicit omission rejects the
+    # model. A transient metadata failure is not evidence that text inference
+    # is unavailable, but it is never evidence of tool/image support.
+    try:
+        models = get_available_models(provider_name, strict=True)
+    except ModelScopeDiscoveryError:
+        # ModelScope's account-visible catalog and authentication failures are
+        # semantically significant and must never be treated as generic outage.
+        raise
+    except Exception:
+        safe_model_id = (
+            isinstance(model_id, str)
+            and 0 < len(model_id) <= 200
+            and model_id == model_id.strip()
+            and not any(ord(character) < 32 for character in model_id)
+            and not is_non_chat_model(model_id, provider_name)
+        )
+        if safe_model_id and provider_key(provider_name):
+            return {"available": True, "tools": False, "image": False}
+        raise
+
     model = next(
         (item for item in models if item.get("id") == model_id),
         None,
@@ -713,12 +738,24 @@ def get_available_models(provider_name, *, strict=False):
     if not api_key:
         return []
 
+    cache_key = (
+        provider_name,
+        hashlib.sha256(api_key.encode("utf-8")).hexdigest(),
+    )
+    now = time.monotonic()
+    with _model_catalog_cache_lock:
+        cached = _model_catalog_cache.get(cache_key)
+        if cached and cached["expires_at"] > now:
+            return copy.deepcopy(cached["models"])
+        if cached:
+            _model_catalog_cache.pop(cache_key, None)
+
     models = []
 
     try:
         if provider_name in EXTERNAL_CONNECTIONS and provider_name != "modelscope":
-            return rank_models(external_free_models(provider_name), provider_name)
-        if provider_name in {"groq", "modelscope"}:
+            models.extend(rank_models(external_free_models(provider_name), provider_name))
+        elif provider_name in {"groq", "modelscope"}:
             client = get_provider_client(provider_name)
             available = client.models.list()
             page_data = getattr(available, "data", None)
@@ -865,4 +902,27 @@ def get_available_models(provider_name, *, strict=False):
         ),
     )
 
-    return ordered + remaining
+    result = ordered + remaining
+    cached_at = time.monotonic()
+    with _model_catalog_cache_lock:
+        expired = [
+            key for key, item in _model_catalog_cache.items()
+            if item["expires_at"] <= cached_at
+        ]
+        for key in expired:
+            _model_catalog_cache.pop(key, None)
+        if (
+            cache_key not in _model_catalog_cache
+            and len(_model_catalog_cache) >= _model_catalog_cache_max_entries
+        ):
+            oldest_key = min(
+                _model_catalog_cache,
+                key=lambda key: _model_catalog_cache[key]["stored_at"],
+            )
+            _model_catalog_cache.pop(oldest_key, None)
+        _model_catalog_cache[cache_key] = {
+            "stored_at": cached_at,
+            "expires_at": cached_at + _model_catalog_cache_ttl_seconds,
+            "models": copy.deepcopy(result),
+        }
+    return result

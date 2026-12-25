@@ -501,7 +501,7 @@ const customAPIStatus = document.getElementById("custom-api-status");
 const customAPIId = document.getElementById("custom-api-id");
 
 async function customAPIRequest(path = "", method = "GET", payload) {
-  const options = {method, cache: "no-store"};
+  const options = {method, cache: "no-store", mode: "same-origin"};
   if (payload !== undefined) {
     options.headers = {"Content-Type": "application/json"};
     options.body = JSON.stringify(payload);
@@ -654,8 +654,9 @@ customAPIForm.addEventListener("submit", async event => {
   const button = document.getElementById("save-custom-api");
   button.disabled = true;
   customAPIStatus.textContent = "Saving custom API connection…";
-  const modelIDs = document.getElementById("custom-api-model-ids").value
-    .split(/[\\n,]/).map(value => value.trim()).filter(Boolean);
+  const modelIDs = parseCustomAPIModelIDs(
+    document.getElementById("custom-api-model-ids").value
+  );
   const payload = {
     name: document.getElementById("custom-api-name").value.trim(),
     base_url: document.getElementById("custom-api-base-url").value.trim(),
@@ -3980,3 +3981,11 @@ document.getElementById("google-gmail-connect")?.addEventListener("click", () =>
 
 refreshGoogleCalendarStatus();
 refreshGoogleGmailStatus();
+
+
+function parseCustomAPIModelIDs(value) {
+  return String(value ?? "")
+    .split(/[\r\n,]/)
+    .map(entry => entry.trim())
+    .filter(Boolean);
+}
