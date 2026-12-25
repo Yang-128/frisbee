@@ -2199,20 +2199,20 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                         triggered = {"value": False}
 
                         class SnapshotCursor:
-                            def __init__(self, cursor, after_metadata):
+                            def __init__(self, cursor, after_fetchone):
                                 self.cursor = cursor
-                                self.after_metadata = after_metadata
+                                self.after_fetchone = after_fetchone
 
                             def fetchone(self):
-                                return self.cursor.fetchone()
+                                row = self.cursor.fetchone()
+                                if self.after_fetchone is not None:
+                                    callback = self.after_fetchone
+                                    self.after_fetchone = None
+                                    callback()
+                                return row
 
                             def fetchall(self):
-                                rows = self.cursor.fetchall()
-                                if self.after_metadata is not None:
-                                    callback = self.after_metadata
-                                    self.after_metadata = None
-                                    callback()
-                                return rows
+                                return self.cursor.fetchall()
 
                         class SnapshotConnection:
                             def __init__(self, connection):
@@ -2233,15 +2233,23 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                             def execute(self, sql, parameters=()):
                                 cursor = self.connection.execute(sql, parameters)
                                 normalized = " ".join(sql.lower().split())
-                                after_metadata = None
-                                if (
-                                    not triggered["value"]
-                                    and "select id, typeof(content)" in normalized
-                                    and "from messages" in normalized
-                                ):
-                                    triggered["value"] = True
-                                    after_metadata = commit_project_association
-                                return SnapshotCursor(cursor, after_metadata)
+                                after_fetchone = None
+                                if not triggered["value"]:
+                                    if (
+                                        project_key is None
+                                        and "select 1 from messages" in normalized
+                                        and "project_key is not null" in normalized
+                                    ):
+                                        triggered["value"] = True
+                                        after_fetchone = commit_project_association
+                                    elif (
+                                        project_key == "frisbee"
+                                        and "select id from conversations" in normalized
+                                        and "where id = ?" in normalized
+                                    ):
+                                        triggered["value"] = True
+                                        after_fetchone = commit_project_association
+                                return SnapshotCursor(cursor, after_fetchone)
 
                         request = chat.ExtensionDecisionRequest(
                             message=(
@@ -2315,7 +2323,8 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                         self.assertEqual(str(journal_mode).lower(), "wal")
 
                         # Deliberately broken reference implementation:
-                        # determine scope and validate metadata in transaction A.
+                        # establish scope in transaction A, then close it before
+                        # the history/metadata transaction begins.
                         with real_connect() as scope_db:
                             scope_db.execute("BEGIN")
                             if project_key is None:
@@ -2332,19 +2341,14 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                             else:
                                 scope_clause = "conversation_id = ? AND project_key = ?"
                                 scope_parameters = (conversation_id, project_key)
+                                conversation = scope_db.execute(
+                                    "SELECT id FROM conversations WHERE id = ?",
+                                    (conversation_id,),
+                                ).fetchone()
+                                self.assertIsNotNone(conversation)
 
-                            metadata = scope_db.execute(
-                                f"""SELECT id, typeof(content) AS content_storage_class,
-                                           typeof(content_bytes) AS mirror_storage_class
-                                    FROM messages WHERE {scope_clause} ORDER BY id""",
-                                scope_parameters,
-                            ).fetchall()
-                            storage._validate_message_metadata_rows(scope_db, metadata)
-                            self.assertEqual(len(metadata), 2 if project_key is None else 0)
-
-                        # The transaction above is now closed. A concurrent
-                        # writer commits before the broken reader opens its
-                        # second transaction for message bodies.
+                        # A writer commits after the scope decision but before
+                        # the broken implementation opens its history transaction.
                         with real_connect() as writer:
                             writer.execute("BEGIN IMMEDIATE")
                             writer.execute(
@@ -2356,13 +2360,25 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                             )
                             writer.commit()
 
-                        with real_connect() as body_db:
-                            broken_rows = body_db.execute(
+                        with real_connect() as history_db:
+                            metadata = history_db.execute(
+                                f"""SELECT id, typeof(content) AS content_storage_class,
+                                           typeof(content_bytes) AS mirror_storage_class
+                                    FROM messages WHERE {scope_clause} ORDER BY id""",
+                                scope_parameters,
+                            ).fetchall()
+                            storage._validate_message_metadata_rows(
+                                history_db, metadata
+                            )
+                            self.assertEqual(
+                                len(metadata), 3 if project_key is None else 1
+                            )
+                            rows = history_db.execute(
                                 f"""SELECT role, content FROM messages
                                     WHERE {scope_clause} ORDER BY id""",
                                 scope_parameters,
                             ).fetchall()
-                        broken_history = [dict(row) for row in broken_rows]
+                        broken_history = [dict(row) for row in rows]
                         rendered = str(broken_history)
 
                 # The split reader combines the earlier scope/metadata result
