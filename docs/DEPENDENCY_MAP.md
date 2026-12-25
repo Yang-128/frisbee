@@ -103,6 +103,10 @@
 
 - `runtime`
 
+### `custom_api_transport.py`
+
+- No imports of other local Python modules detected.
+
 ### `external_development.py`
 
 - `coding_agent`
@@ -149,7 +153,8 @@
 
 ### `provider_credentials.py`
 
-- No imports of other local Python modules detected.
+- `custom_api_connections`
+- `custom_api_transport`
 
 ### `provider_keychain.py`
 
@@ -163,6 +168,7 @@
 ### `providers.py`
 
 - `custom_api_connections`
+- `custom_api_transport`
 - `provider_configuration`
 - `provider_keychain`
 - `runtime`
@@ -271,6 +277,20 @@
 - `provider_credentials`
 - `providers`
 
+### `tests/test_custom_api_transactions.py`
+
+- `app`
+- `custom_api_connections`
+- `provider_keychain`
+- `providers`
+
+### `tests/test_custom_api_transport.py`
+
+- `custom_api_connections`
+- `custom_api_transport`
+- `provider_credentials`
+- `providers`
+
 ### `tests/test_document_generation.py`
 
 - `app`
@@ -299,6 +319,11 @@
 
 - `chat`
 - `intent_assessment`
+
+### `tests/test_modelscope_provider.py`
+
+- `app`
+- `providers`
 
 ### `tests/test_preferences.py`
 
@@ -461,6 +486,7 @@
 - `python-multipart==0.0.33`
 - `ddgs==9.16.1`
 - `httpx==0.28.1`
+- `httpcore==1.0.9`
 - `lxml==6.1.3`
 - `markdown-it-py==4.2.0`
 - `pypdf==7.1.0`
