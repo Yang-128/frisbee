@@ -662,71 +662,77 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             },
         }
 
-        for supports_tools in (False, True):
-            with self.subTest(supports_tools=supports_tools):
-                captured = {}
-                fake_client = self._fake_streaming_client(captured)
-                request = chat.ChatRequest(
-                    conversation_id="conversation-1",
-                    message="Look this up.",
-                    provider="custom-test",
-                    model="model-a",
-                )
-                with ExitStack() as stack:
-                    for context in self._streaming_chat_patches(
-                        fake_client, [tool]
-                    ):
-                        stack.enter_context(context)
-                    stack.enter_context(patch.object(
-                        chat,
-                        "get_provider_model_capabilities",
-                        return_value={
-                            "available": True,
-                            "tools": supports_tools,
-                            "image": False,
-                        },
-                    ))
-                    stack.enter_context(patch.object(
-                        chat, "get_conversation", return_value=self.conversation
-                    ))
-                    stack.enter_context(patch.object(
-                        chat, "validate_images", return_value=[]
-                    ))
-                    stack.enter_context(patch.object(chat, "save_message"))
-                    stack.enter_context(patch.object(
-                        chat, "assess_intent",
-                        return_value={
-                            "needs_clarification": False,
-                            "intent_type": "direct",
-                            "clarification_context": None,
-                        },
-                    ))
-                    stack.enter_context(patch.object(
-                        chat, "assess_intent_with_model",
-                        return_value={
-                            "needs_clarification": False,
-                            "intent_type": "direct",
-                        },
-                    ))
-                    response = chat.chat(request)
-                    self._consume_stream(response)
+        for provider, model in (
+            ("custom-test", "model-a"),
+            ("modelscope", "Qwen/Qwen4-35B-A3B"),
+        ):
+            for supports_tools in (False, True):
+                with self.subTest(
+                    provider=provider, supports_tools=supports_tools
+                ):
+                    captured = {}
+                    fake_client = self._fake_streaming_client(captured)
+                    request = chat.ChatRequest(
+                        conversation_id="conversation-1",
+                        message="Look this up.",
+                        provider=provider,
+                        model=model,
+                    )
+                    with ExitStack() as stack:
+                        for context in self._streaming_chat_patches(
+                            fake_client, [tool]
+                        ):
+                            stack.enter_context(context)
+                        stack.enter_context(patch.object(
+                            chat,
+                            "get_provider_model_capabilities",
+                            return_value={
+                                "available": True,
+                                "tools": supports_tools,
+                                "image": False,
+                            },
+                        ))
+                        stack.enter_context(patch.object(
+                            chat, "get_conversation", return_value=self.conversation
+                        ))
+                        stack.enter_context(patch.object(
+                            chat, "validate_images", return_value=[]
+                        ))
+                        stack.enter_context(patch.object(chat, "save_message"))
+                        stack.enter_context(patch.object(
+                            chat, "assess_intent",
+                            return_value={
+                                "needs_clarification": False,
+                                "intent_type": "direct",
+                                "clarification_context": None,
+                            },
+                        ))
+                        stack.enter_context(patch.object(
+                            chat, "assess_intent_with_model",
+                            return_value={
+                                "needs_clarification": False,
+                                "intent_type": "direct",
+                            },
+                        ))
+                        response = chat.chat(request)
+                        self._consume_stream(response)
 
-                arguments = captured["arguments"]
-                self.assertEqual(arguments["model"], "model-a")
-                self.assertEqual(
-                    "tools" in arguments,
-                    supports_tools,
-                )
-                self.assertEqual(
-                    "tool_choice" in arguments,
-                    supports_tools,
-                )
-                if supports_tools:
-                    self.assertEqual(arguments["tools"], [tool])
-                    self.assertEqual(arguments["tool_choice"], "auto")
-                else:
-                    self.assertNotIn("tools", arguments)
-                    self.assertNotIn("tool_choice", arguments)
+                    arguments = captured["arguments"]
+                    self.assertEqual(arguments["model"], model)
+                    self.assertEqual(
+                        "tools" in arguments,
+                        supports_tools,
+                    )
+                    self.assertEqual(
+                        "tool_choice" in arguments,
+                        supports_tools,
+                    )
+                    if supports_tools:
+                        self.assertEqual(arguments["tools"], [tool])
+                        self.assertEqual(arguments["tool_choice"], "auto")
+                    else:
+                        self.assertNotIn("tools", arguments)
+                        self.assertNotIn("tool_choice", arguments)
 
     def test_unsupported_model_cannot_execute_unsolicited_tool_calls(self):
         captured = {}

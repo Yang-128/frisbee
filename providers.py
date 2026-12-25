@@ -119,7 +119,6 @@ def _modelscope_capabilities(model_id, model):
         "image-text-to-text",
         "visual-question-answering",
         "image-to-text",
-        "video-text-to-text",
     }
     supports_image = (
         model_id in MODELSCOPE_IMAGE_MODELS
@@ -695,6 +694,9 @@ def discover_free_models(provider="openrouter"):
 
 
 def get_available_models(provider_name, *, strict=False):
+    # ModelScope's account catalog is security- and capability-sensitive:
+    # never convert an upstream failure into a successful empty list.
+    strict = strict or provider_name == "modelscope"
     config = provider_config(provider_name)
     if config is None:
         raise ValueError("Unsupported provider")

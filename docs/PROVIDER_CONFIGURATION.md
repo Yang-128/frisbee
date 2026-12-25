@@ -164,7 +164,10 @@ credential source. Environment credentials remain unchanged.
   default to unsupported.
 - ModelScope catalogs represent models available to the authenticated account,
   not a universally free catalog. Discovery failures are surfaced separately
-  from a valid empty catalog. ModelScope image registry references:
+  from a valid empty catalog. Pagination is followed only when the
+  OpenAI-compatible response advertises more pages and exposes a page iterator;
+  without paging metadata, the returned `/v1/models` list is treated as the
+  complete account catalog. ModelScope image registry references:
   https://modelscope.cn/models/Qwen/Qwen4-35B-A3B,
   https://modelscope.cn/models/Qwen/Qwen3.8-27B, and the text-only
   https://www.modelscope.cn/models/Qwen/Qwen3.8-2.4T-A95B.

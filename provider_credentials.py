@@ -2,6 +2,9 @@
 
 import httpx
 
+from custom_api_connections import CustomAPIConnectionError, validate_base_url
+from custom_api_transport import ValidatedHTTPTransport
+
 
 VALIDATION_ENDPOINTS = {
     "groq": (
@@ -82,16 +85,27 @@ def validate_provider_key(provider, key, *, allow_unverified=False, custom_endpo
     value = key if header == "x-goog-api-key" else "Bearer " + key
 
     try:
-        response = httpx.get(
-            url,
-            headers={
-                header: value,
-                "Accept": "application/json",
-            },
-            timeout=12,
-            follow_redirects=False,
-            trust_env=False,
-        )
+        headers = {
+            header: value,
+            "Accept": "application/json",
+        }
+        if custom_endpoint is not None:
+            # Use the exact same DNS-pinned connection transport as inference.
+            with httpx.Client(
+                transport=ValidatedHTTPTransport(),
+                timeout=12,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+                response = client.get(url, headers=headers)
+        else:
+            response = httpx.get(
+                url,
+                headers=headers,
+                timeout=12,
+                follow_redirects=False,
+                trust_env=False,
+            )
     except httpx.RequestError:
         raise CredentialValidationError(
             503,

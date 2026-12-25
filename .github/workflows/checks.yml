@@ -25,7 +25,7 @@ jobs:
       - name: Install project dependencies
         run: python -m pip install -r requirements-test.txt
       - name: Check patch whitespace
-        run: git diff --check c502e1ef9055018518a49d4af5dfd88002194f90...HEAD
+        run: git diff --check c13203dc3df1eed08972d2bcb9f6efa5d08ba839...HEAD
       - name: Run workplace-memory security regressions
         run: python -m unittest discover -s tests -p 'test_workplace_memory_security.py' -v
       - name: Run retry and storage regressions
@@ -40,6 +40,12 @@ jobs:
           git diff --exit-code -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
           python scripts/generate_code_map.py
           git diff --exit-code -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
+      - name: Run provider and custom-connection focused regressions
+        run: |
+          python -m unittest discover -s tests -p 'test_custom_api_connections.py' -v
+          python -m unittest discover -s tests -p 'test_provider_compatibility.py' -v
+          python -m unittest discover -s tests -p 'test_provider_credentials.py' -v
+          python -m unittest discover -s tests -p 'test_provider_configuration.py' -v
       - name: Check source and run unit tests
         run: python scripts/check.py
       - name: Upload generated repository indexes for audit

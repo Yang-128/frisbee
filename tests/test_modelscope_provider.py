@@ -164,6 +164,11 @@ class ModelScopeDiscoveryTests(unittest.TestCase):
         self.assertFalse(unknown["available"])
         self.assertFalse(unknown["tools"])
 
+    def test_modelscope_discovery_is_strict_even_without_strict_argument(self):
+        with self.assertRaises(providers.ModelScopeDiscoveryError) as raised:
+            self._discover(FakeModelScopeHTTPError(401), strict=False)
+        self.assertEqual(raised.exception.status_code, 401)
+
     def test_discover_free_models_uses_strict_modelscope_behavior(self):
         expected = providers.ModelScopeDiscoveryError(
             429, "ModelScope rate-limited model discovery. Try again later."
