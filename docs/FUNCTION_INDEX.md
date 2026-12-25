@@ -1084,7 +1084,9 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 2107 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_keeps_global_history_for_unassociated_conversations` |
 | 2143 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_without_conversation_keeps_empty_history` |
 | 2164 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_provider_history_uses_one_wal_snapshot_during_concurrent_association` |
-| 2305 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_snapshot_assertions_detect_split_transaction_reader` |
+| 2307 | function | `ChatIntentAssessmentIntegrationTests._assert_provider_prompt_excludes_concurrent_project_history` |
+| 2316 | function | `ChatIntentAssessmentIntegrationTests._broken_get_extension_assessment_conversation` |
+| 2390 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_snapshot_assertions_detect_split_transaction_reader` |
 
 ### `tests/test_chat_paid_model_boundary.py`
 

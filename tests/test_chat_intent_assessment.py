@@ -2283,7 +2283,9 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                         self.assertEqual(persisted[-1]["content"], concurrent_project)
 
                 self.assertIn("WAL_SNAPSHOT_CURRENT_REQUEST_SENTINEL", provider_prompt)
-                self.assertNotIn(concurrent_project, provider_prompt)
+                self._assert_provider_prompt_excludes_concurrent_project_history(
+                    provider_prompt, concurrent_project
+                )
                 self.assertTrue(result["needs_extensions"])
                 self.assertEqual(
                     set(result["required_extensions"]),
@@ -2302,6 +2304,89 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                     self.assertNotIn(personal_user, provider_prompt)
                     self.assertNotIn(personal_assistant, provider_prompt)
 
+    def _assert_provider_prompt_excludes_concurrent_project_history(
+        self, provider_prompt, concurrent_project
+    ):
+        self.assertNotIn(
+            concurrent_project,
+            provider_prompt,
+            "A concurrent project message reached provider-bound extension history.",
+        )
+
+    def _broken_get_extension_assessment_conversation(
+        self,
+        conversation_id,
+        *,
+        project_key,
+        concurrent_project,
+        events,
+    ):
+        """Deliberately split scope detection and history reads across WAL snapshots."""
+        with storage.connect() as scope_db:
+            scope_db.execute("BEGIN")
+            conversation = scope_db.execute(
+                "SELECT id FROM conversations WHERE id = ?", (conversation_id,)
+            ).fetchone()
+            self.assertIsNotNone(conversation)
+            events.append("conversation-read")
+
+            if project_key is None:
+                associated = scope_db.execute(
+                    """SELECT 1 FROM messages
+                       WHERE conversation_id = ? AND project_key IS NOT NULL
+                       LIMIT 1""",
+                    (conversation_id,),
+                ).fetchone()
+                self.assertIsNone(associated)
+                scope_clause = "conversation_id = ?"
+                scope_parameters = (conversation_id,)
+                events.append("unassociated-scope-detected")
+            else:
+                self.assertEqual(project_key, "frisbee")
+                scope_clause = "conversation_id = ? AND project_key = ?"
+                scope_parameters = (conversation_id, project_key)
+
+            # This is the deliberate defect: transaction A ends before the
+            # writer commits and before the loader starts reading message history.
+            scope_db.commit()
+        events.append("scope-transaction-closed")
+
+        with storage.connect() as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute(
+                """INSERT INTO messages
+                   (conversation_id, role, content, created_at, document, project_key)
+                   VALUES (?, 'user', ?, ?, 'null', ?)""",
+                (conversation_id, concurrent_project, storage.now(), "frisbee"),
+            )
+            writer.commit()
+        events.append("writer-committed")
+
+        # The second transaction observes a newer WAL snapshot than the scope
+        # decision above, so the concurrent row is now included in the result.
+        with storage.connect() as history_db:
+            history_db.execute("BEGIN")
+            metadata = history_db.execute(
+                f"""SELECT id, typeof(content) AS content_storage_class,
+                           typeof(content_bytes) AS mirror_storage_class
+                    FROM messages WHERE {scope_clause} ORDER BY id""",
+                scope_parameters,
+            ).fetchall()
+            storage._validate_message_metadata_rows(history_db, metadata)
+            self.assertEqual(
+                len(metadata), 3 if project_key is None else 1
+            )
+            rows = history_db.execute(
+                f"""SELECT role, content FROM messages
+                    WHERE {scope_clause} ORDER BY id""",
+                scope_parameters,
+            ).fetchall()
+
+        history = [dict(row) for row in rows]
+        self.assertIn(concurrent_project, [message["content"] for message in history])
+        events.append("history-snapshot-read")
+        return {"id": conversation["id"], "messages": history}
+
     def test_extension_assessment_snapshot_assertions_detect_split_transaction_reader(self):
         concurrent_project = "WAL_SPLIT_TRANSACTION_PROJECT_SENTINEL"
         personal_user = "WAL_SPLIT_TRANSACTION_PERSONAL_USER_SENTINEL"
@@ -2317,83 +2402,99 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                         storage.save_message(conversation_id, "user", personal_user)
                         storage.save_message(conversation_id, "assistant", personal_assistant)
 
-                        real_connect = storage.connect
-                        with real_connect() as db:
-                            journal_mode = db.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+                        with storage.connect() as db:
+                            journal_mode = db.execute(
+                                "PRAGMA journal_mode = WAL"
+                            ).fetchone()[0]
                         self.assertEqual(str(journal_mode).lower(), "wal")
 
-                        # Deliberately broken reference implementation:
-                        # establish scope in transaction A, then close it before
-                        # the history/metadata transaction begins.
-                        with real_connect() as scope_db:
-                            scope_db.execute("BEGIN")
-                            if project_key is None:
-                                associated = scope_db.execute(
-                                    """SELECT 1 FROM messages
-                                       WHERE conversation_id = ?
-                                         AND project_key IS NOT NULL
-                                       LIMIT 1""",
-                                    (conversation_id,),
-                                ).fetchone()
-                                self.assertIsNone(associated)
-                                scope_clause = "conversation_id = ?"
-                                scope_parameters = (conversation_id,)
-                            else:
-                                scope_clause = "conversation_id = ? AND project_key = ?"
-                                scope_parameters = (conversation_id, project_key)
-                                conversation = scope_db.execute(
-                                    "SELECT id FROM conversations WHERE id = ?",
-                                    (conversation_id,),
-                                ).fetchone()
-                                self.assertIsNotNone(conversation)
-
-                        # A writer commits after the scope decision but before
-                        # the broken implementation opens its history transaction.
-                        with real_connect() as writer:
-                            writer.execute("BEGIN IMMEDIATE")
-                            writer.execute(
-                                """INSERT INTO messages
-                                   (conversation_id, role, content, created_at,
-                                    document, project_key)
-                                   VALUES (?, 'user', ?, ?, 'null', ?)""",
-                                (conversation_id, concurrent_project, storage.now(), "frisbee"),
+                        events = []
+                        request = chat.ExtensionDecisionRequest(
+                            message=(
+                                "Search the web for project documentation. "
+                                "WAL_SPLIT_TRANSACTION_CURRENT_REQUEST_SENTINEL"
+                            ),
+                            conversation_id=conversation_id,
+                            provider="groq",
+                            model="selected-model",
+                            project_key=project_key,
+                        )
+                        broken_loader = lambda requested_id, *, project_key=None: (
+                            self._broken_get_extension_assessment_conversation(
+                                requested_id,
+                                project_key=project_key,
+                                concurrent_project=concurrent_project,
+                                events=events,
                             )
-                            writer.commit()
+                        )
+                        with patch.object(
+                            chat,
+                            "get_extension_assessment_conversation",
+                            side_effect=broken_loader,
+                        ) as load_history:
+                            result, provider_prompt, create = (
+                                self._run_captured_extension_assessment(request)
+                            )
 
-                        with real_connect() as history_db:
-                            metadata = history_db.execute(
-                                f"""SELECT id, typeof(content) AS content_storage_class,
-                                           typeof(content_bytes) AS mirror_storage_class
-                                    FROM messages WHERE {scope_clause} ORDER BY id""",
-                                scope_parameters,
+                        # Prove that the actual chat integration called the
+                        # substituted loader for the requested scope.
+                        load_history.assert_called_once_with(
+                            conversation_id, project_key=project_key
+                        )
+                        expected_events = ["conversation-read"]
+                        if project_key is None:
+                            expected_events.append("unassociated-scope-detected")
+                        expected_events.extend([
+                            "scope-transaction-closed",
+                            "writer-committed",
+                            "history-snapshot-read",
+                        ])
+                        self.assertEqual(events, expected_events)
+
+                        # Tie the assertion input to the exact prompt sent to
+                        # the mocked provider, not to a separately built list.
+                        self.assertEqual(create.call_count, 1)
+                        provider_messages = create.call_args.kwargs["messages"]
+                        self.assertEqual(provider_prompt, provider_messages[1]["content"])
+                        self.assertIn(
+                            "WAL_SPLIT_TRANSACTION_CURRENT_REQUEST_SENTINEL",
+                            provider_prompt,
+                        )
+                        self.assertIn(concurrent_project, provider_prompt)
+                        with self.assertRaises(AssertionError):
+                            self._assert_provider_prompt_excludes_concurrent_project_history(
+                                provider_prompt, concurrent_project
+                            )
+
+                        # Verify independently that the writer's commit reached
+                        # the original database and created the associated row.
+                        with storage.connect() as db:
+                            persisted = db.execute(
+                                """SELECT role, content, project_key FROM messages
+                                   WHERE conversation_id = ? ORDER BY id""",
+                                (conversation_id,),
                             ).fetchall()
-                            storage._validate_message_metadata_rows(
-                                history_db, metadata
-                            )
-                            self.assertEqual(
-                                len(metadata), 3 if project_key is None else 1
-                            )
-                            rows = history_db.execute(
-                                f"""SELECT role, content FROM messages
-                                    WHERE {scope_clause} ORDER BY id""",
-                                scope_parameters,
-                            ).fetchall()
-                        broken_history = [dict(row) for row in rows]
-                        rendered = str(broken_history)
+                        self.assertEqual(len(persisted), 3)
+                        self.assertEqual(persisted[-1]["role"], "user")
+                        self.assertEqual(persisted[-1]["project_key"], "frisbee")
+                        self.assertEqual(persisted[-1]["content"], concurrent_project)
 
-                # The split reader combines the earlier scope/metadata result
-                # with a later body snapshot. The exact regression assertion
-                # used by the production-path test therefore fails.
-                self.assertIn(concurrent_project, rendered)
-                with self.assertRaises(AssertionError):
-                    self.assertNotIn(concurrent_project, rendered)
-
+                self.assertTrue(result["needs_extensions"])
+                self.assertEqual(
+                    set(result["required_extensions"]),
+                    {"mcp_web_search", "mcp_web_fetch"},
+                )
                 if project_key is None:
-                    self.assertIn(personal_user, rendered)
-                    self.assertIn(personal_assistant, rendered)
+                    # The scope detector observed an unassociated conversation,
+                    # so the broken global reader retains personal history too.
+                    self.assertIn(personal_user, provider_prompt)
+                    self.assertIn(personal_assistant, provider_prompt)
                 else:
-                    self.assertNotIn(personal_user, rendered)
-                    self.assertNotIn(personal_assistant, rendered)
+                    # The project filter is applied only after the writer commit;
+                    # the post-read message therefore contaminates provider history.
+                    self.assertNotIn(personal_user, provider_prompt)
+                    self.assertNotIn(personal_assistant, provider_prompt)
+
 
 
 
