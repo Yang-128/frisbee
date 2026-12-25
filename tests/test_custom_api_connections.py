@@ -346,7 +346,7 @@ class CustomAPICredentialValidationTests(unittest.TestCase):
         self.assertFalse(kwargs["trust_env"])
 
 
-    def test_frontend_model_id_parser_executes_exact_identifier_parsing(self):
+    def test_frontend_model_id_parser_executes_actual_form_submission(self):
         import subprocess
         root = Path(__file__).resolve().parents[1]
         script = r"""
@@ -354,25 +354,96 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("static/app.js", "utf8");
-const match = source.match(/^function parseCustomAPIModelIDs\(value\) \{[\s\S]*?^\}/m);
-assert.ok(match, "the form uses the independently tested parser");
-const sandbox = {};
-vm.runInNewContext(match[0], sandbox);
-const parse = sandbox.parseCustomAPIModelIDs;
-const ids = Array.from(parse(
-  "  org/lower-modeln-1.2:alpha  \r\norg/UPPER-MODELN-2.0:beta,\nvendor/model-v3.4:stable "
-));
-assert.deepEqual(ids, [
-  "org/lower-modeln-1.2:alpha",
-  "org/UPPER-MODELN-2.0:beta",
-  "vendor/model-v3.4:stable",
-]);
-assert.ok(ids.includes("org/lower-modeln-1.2:alpha"));
-assert.deepEqual(Array.from(parse(" \r\n,  , ")), []);
+
+const parserMatch = source.match(
+  /^function parseCustomAPIModelIDs\(value\) \{[\s\S]*?^\}/m
+);
+assert.ok(parserMatch, "the actual form parser must exist");
+
+const submitMatch = source.match(
+  /^customAPIForm\.addEventListener\("submit", async event => \{\n[\s\S]*?^\}\);/m
+);
+assert.ok(submitMatch, "the actual custom API submit handler must exist");
+
+const inputs = {
+  "save-custom-api": {disabled: false},
+  "custom-api-model-ids": {
+    value: "  org/lower-modeln-1.2:alpha  \r\norg/UPPER-MODELN-2.0:beta,\nvendor/model-v3.4:stable "
+  },
+  "custom-api-name": {value: "Test Gateway"},
+  "custom-api-base-url": {value: "https://api.example.com/v1"},
+  "custom-api-default-model": {value: "org/lower-modeln-1.2:alpha"},
+  "custom-api-tools": {checked: true},
+  "custom-api-image": {checked: false},
+  "custom-api-enabled": {checked: true},
+  "custom-api-key": {value: "test-key"},
+  "custom-api-unverified": {checked: false}
+};
+const calls = [];
+let submitHandler;
+let prevented = false;
+const sandbox = {
+  document: {getElementById: id => inputs[id]},
+  customAPIForm: {
+    addEventListener: (type, handler) => {
+      assert.equal(type, "submit");
+      submitHandler = handler;
+    }
+  },
+  customAPIId: {value: ""},
+  customAPIStatus: {textContent: ""},
+  customAPIRequest: async (path, method, payload) => {
+    calls.push({path, method, payload});
+    return {id: "custom-test-id", configured: false};
+  },
+  refreshProviderStatus: async () => {},
+  loadCustomAPIConnections: async () => {},
+  customAPIFormReset: () => {},
+  catalogRequest: 0
+};
+
+vm.runInNewContext(parserMatch[0], sandbox);
+vm.runInNewContext(submitMatch[0], sandbox);
+assert.equal(typeof submitHandler, "function");
+
+(async () => {
+  await submitHandler({preventDefault: () => { prevented = true; }});
+  assert.equal(prevented, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "");
+  assert.equal(calls[0].method, "POST");
+  assert.deepEqual(Array.from(calls[0].payload.model_ids), [
+    "org/lower-modeln-1.2:alpha",
+    "org/UPPER-MODELN-2.0:beta",
+    "vendor/model-v3.4:stable"
+  ]);
+  assert.equal(
+    calls[0].payload.default_model,
+    "org/lower-modeln-1.2:alpha"
+  );
+  assert.ok(
+    calls[0].payload.model_ids.includes(calls[0].payload.default_model),
+    "the selected default model must remain a member of the parsed IDs"
+  );
+  assert.equal(calls[0].payload.supports_tools, true);
+  assert.equal(calls[0].payload.supports_image, false);
+  assert.equal(calls[0].payload.enabled, true);
+
+  // Empty lines and delimiters are discarded by the parser; the backend's
+  // existing model-list validator continues to reject an empty model set.
+  const parse = sandbox.parseCustomAPIModelIDs;
+  assert.deepEqual(Array.from(parse(" \r\n,  , ")), []);
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
 """
         subprocess.run(
-            ["node", "-e", script], cwd=root, check=True,
-            capture_output=True, text=True,
+            ["node", "-e", script],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
         )
 
 
