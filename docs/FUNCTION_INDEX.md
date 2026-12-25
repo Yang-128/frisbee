@@ -595,19 +595,19 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 413 | function | `provider_enabled` |
 | 422 | function | `get_provider_client` |
 | 463 | function | `get_provider_model_capabilities` |
-| 513 | function | `get_provider_model` |
-| 527 | function | `is_listed_free_chat` |
-| 539 | function | `external_free_models` |
-| 551 | function | `openrouter_chat_models` |
-| 609 | function | `free_chat_models` |
-| 614 | constant | `FREE_TIER_PAGES` |
-| 621 | function | `public_catalog` |
-| 627 | function | `free_plan_ids` |
-| 652 | function | `rank_models` |
-| 656 | function | `rank_models.order` |
-| 665 | function | `is_supported_chat_model` |
-| 685 | function | `discover_free_models` |
-| 721 | function | `get_available_models` |
+| 525 | function | `get_provider_model` |
+| 539 | function | `is_listed_free_chat` |
+| 551 | function | `external_free_models` |
+| 563 | function | `openrouter_chat_models` |
+| 621 | function | `free_chat_models` |
+| 626 | constant | `FREE_TIER_PAGES` |
+| 633 | function | `public_catalog` |
+| 639 | function | `free_plan_ids` |
+| 664 | function | `rank_models` |
+| 668 | function | `rank_models.order` |
+| 677 | function | `is_supported_chat_model` |
+| 697 | function | `discover_free_models` |
+| 733 | function | `get_available_models` |
 
 ### `runtime.py`
 
@@ -1229,21 +1229,21 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 12 | function | `FakeModelScopeHTTPError.__init__` |
 | 17 | class | `ModelScopeDiscoveryTests` |
 | 18 | function | `ModelScopeDiscoveryTests._discover` |
-| 33 | function | `ModelScopeDiscoveryTests.test_exact_verified_image_registry_and_conservative_unknown_default` |
-| 51 | function | `ModelScopeDiscoveryTests.test_authoritative_model_metadata_supports_alternative_names_and_tools` |
-| 67 | function | `ModelScopeDiscoveryTests.test_malformed_or_incidental_capability_metadata_defaults_false` |
-| 81 | function | `ModelScopeDiscoveryTests.test_metadata_only_image_flag_is_explicitly_supported` |
-| 90 | function | `ModelScopeDiscoveryTests.test_valid_empty_catalog_is_not_an_error` |
-| 93 | function | `ModelScopeDiscoveryTests.test_malformed_page_and_missing_model_identifiers_are_errors` |
-| 107 | function | `ModelScopeDiscoveryTests.test_upstream_http_statuses_are_preserved_without_exception_text` |
-| 116 | function | `ModelScopeDiscoveryTests.test_timeout_and_connection_errors_have_distinct_statuses` |
-| 129 | function | `ModelScopeDiscoveryTests.test_only_explicitly_advertised_pagination_is_followed` |
-| 144 | function | `ModelScopeDiscoveryTests.test_modelscope_tool_capability_is_selected_model_specific` |
-| 167 | function | `ModelScopeDiscoveryTests.test_modelscope_discovery_is_strict_even_without_strict_argument` |
-| 172 | function | `ModelScopeDiscoveryTests.test_discover_free_models_uses_strict_modelscope_behavior` |
-| 183 | function | `ModelScopeDiscoveryTests.test_free_model_route_returns_upstream_status_and_available_classification` |
-| 215 | function | `ModelScopeDiscoveryTests.test_provider_status_preserves_modelscope_error_without_blocking_other_providers` |
-| 246 | function | `ModelScopeDiscoveryTests.test_catalog_cache_outage_fallback_and_parallel_provider_status` |
+| 37 | function | `ModelScopeDiscoveryTests.test_exact_verified_image_registry_and_conservative_unknown_default` |
+| 55 | function | `ModelScopeDiscoveryTests.test_authoritative_model_metadata_supports_alternative_names_and_tools` |
+| 71 | function | `ModelScopeDiscoveryTests.test_malformed_or_incidental_capability_metadata_defaults_false` |
+| 85 | function | `ModelScopeDiscoveryTests.test_metadata_only_image_flag_is_explicitly_supported` |
+| 94 | function | `ModelScopeDiscoveryTests.test_valid_empty_catalog_is_not_an_error` |
+| 97 | function | `ModelScopeDiscoveryTests.test_malformed_page_and_missing_model_identifiers_are_errors` |
+| 111 | function | `ModelScopeDiscoveryTests.test_upstream_http_statuses_are_preserved_without_exception_text` |
+| 120 | function | `ModelScopeDiscoveryTests.test_timeout_and_connection_errors_have_distinct_statuses` |
+| 133 | function | `ModelScopeDiscoveryTests.test_only_explicitly_advertised_pagination_is_followed` |
+| 148 | function | `ModelScopeDiscoveryTests.test_modelscope_tool_capability_is_selected_model_specific` |
+| 171 | function | `ModelScopeDiscoveryTests.test_modelscope_discovery_is_strict_even_without_strict_argument` |
+| 176 | function | `ModelScopeDiscoveryTests.test_discover_free_models_uses_strict_modelscope_behavior` |
+| 187 | function | `ModelScopeDiscoveryTests.test_free_model_route_returns_upstream_status_and_available_classification` |
+| 219 | function | `ModelScopeDiscoveryTests.test_provider_status_preserves_modelscope_error_without_blocking_other_providers` |
+| 250 | function | `ModelScopeDiscoveryTests.test_catalog_cache_outage_fallback_and_parallel_provider_status` |
 
 ### `tests/test_preferences.py`
 
