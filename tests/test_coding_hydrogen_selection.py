@@ -646,7 +646,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertIn("Cloud Billing disabled", html)
         self.assertIn("Default uses the first currently listed general Free Tier model. Hydrogen requires explicit selection.", html)
         self.assertIn("professional or business work", html)
-        self.assertIn("professional or business development", coding_js)
+        self.assertIn("professional or business purposes", coding_js)
         self.assertIn("never retries blindly or switches to a paid model", html)
 
 
