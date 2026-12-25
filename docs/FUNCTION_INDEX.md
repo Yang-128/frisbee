@@ -1068,12 +1068,13 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 221 | function | `CustomAPITransactionTests.test_registry_temporary_creation_write_fsync_and_replace_failures_preserve_previous_file.failing_temporary_file.FailWrite.write` |
 | 223 | function | `CustomAPITransactionTests.test_registry_temporary_creation_write_fsync_and_replace_failures_preserve_previous_file.failing_temporary_file.FailWrite.flush` |
 | 225 | function | `CustomAPITransactionTests.test_registry_temporary_creation_write_fsync_and_replace_failures_preserve_previous_file.failing_temporary_file.FailWrite.fileno` |
-| 258 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races` |
-| 328 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races.paused_validation` |
-| 360 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races.paused_delete_validation` |
-| 394 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races.paused_disconnect_validation` |
-| 423 | function | `CustomAPITransactionTests.test_same_origin_custom_connection_crud_routes_and_reject_cross_origin_mutations` |
-| 424 | function | `CustomAPITransactionTests.test_same_origin_custom_connection_crud_routes_and_reject_cross_origin_mutations.request` |
+| 258 | function | `CustomAPITransactionTests.test_disconnect_keychain_failure_restores_session_and_saved_credentials` |
+| 284 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races` |
+| 354 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races.paused_validation` |
+| 386 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races.paused_delete_validation` |
+| 420 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races.paused_disconnect_validation` |
+| 449 | function | `CustomAPITransactionTests.test_same_origin_custom_connection_crud_routes_and_reject_cross_origin_mutations` |
+| 450 | function | `CustomAPITransactionTests.test_same_origin_custom_connection_crud_routes_and_reject_cross_origin_mutations.request` |
 
 ### `tests/test_custom_api_transport.py`
 
