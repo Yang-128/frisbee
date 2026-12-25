@@ -997,7 +997,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 202 | function | `ExternalDevelopmentTests.test_compact_failed_checks_prioritize_traceback_files` |
 | 219 | function | `ExternalDevelopmentTests.test_blocked_handoff_prioritizes_missing_files_automatically` |
 | 229 | function | `ExternalDevelopmentTests.test_compact_js_handoff_exports_named_functions_not_deferred_work` |
-| 268 | function | `ExternalDevelopmentTests.test_feature_scope_prioritizes_unfinished_frontend_after_passing_checks` || 297 | function | `ExternalDevelopmentTests.test_feature_scope_still_prioritizes_failed_checks` |
+| 268 | function | `ExternalDevelopmentTests.test_feature_scope_prioritizes_unfinished_frontend_after_passing_checks` |
+| 297 | function | `ExternalDevelopmentTests.test_feature_scope_still_prioritizes_failed_checks` |
 | 305 | function | `ExternalDevelopmentTests.test_response_validation_reports_specific_schema_errors` |
 | 324 | function | `ExternalDevelopmentTests.test_long_summary_preserved_across_external_rounds` |
 | 335 | function | `ExternalDevelopmentTests.test_external_roadmap_persists_reported_coverage_and_legacy_import` |
