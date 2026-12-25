@@ -312,8 +312,8 @@ class ModelScopeDiscoveryTests(unittest.TestCase):
         gateway_model = "vendor/gateway-chat-model"
         gateway_config = {
             "name": "Vercel AI Gateway",
-            "default_model": gateway_model,
-            "recommended": [gateway_model],
+            "default_model": "",
+            "recommended": [],
         }
         with (
             patch.object(providers, "provider_config", return_value=gateway_config),
@@ -330,6 +330,20 @@ class ModelScopeDiscoveryTests(unittest.TestCase):
         self.assertEqual(
             gateway_caps, {"available": True, "tools": False, "image": False}
         )
+
+        # Built-in providers do not get the external-gateway allowance:
+        # discovery failure cannot authorize a model absent from their
+        # configured default/recommended set.
+        with (
+            patch.object(providers, "provider_config", return_value=config),
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "provider_key", return_value="inference-key"),
+            patch.object(providers, "get_available_models", side_effect=TimeoutError("offline")),
+        ):
+            with self.assertRaises(TimeoutError):
+                providers.get_provider_model_capabilities(
+                    "groq", "unconfigured-chat-model"
+                )
 
         # A valid authoritative response that excludes the model is different
         # from a network failure and must remain a hard rejection.

@@ -500,9 +500,13 @@ def get_provider_model_capabilities(provider_name, model_id):
             )
             if isinstance(candidate, str) and candidate
         }
+        external_gateway = (
+            provider_name in EXTERNAL_CONNECTIONS
+            and provider_name != "modelscope"
+        )
         if (
             safe_model_id
-            and model_id in configured_models
+            and (model_id in configured_models or external_gateway)
             and provider_key(provider_name)
         ):
             return {"available": True, "tools": False, "image": False}
