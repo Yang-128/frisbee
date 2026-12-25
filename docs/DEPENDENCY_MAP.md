@@ -14,6 +14,7 @@
 - `calendar_approval`
 - `chat`
 - `coding_routes`
+- `custom_api_connections`
 - `gmail_approval`
 - `google_integrations`
 - `preferences`
@@ -61,6 +62,10 @@
 - `tool_loading`
 - `tools`
 - `workflows`
+
+### `custom_api_connections.py`
+
+- `runtime`
 
 ### `coding_agent.py`
 
@@ -157,6 +162,7 @@
 
 ### `providers.py`
 
+- `custom_api_connections`
 - `provider_configuration`
 - `provider_keychain`
 - `runtime`
@@ -258,6 +264,12 @@
 
 - `coding_routes`
 - `terminal_runner`
+
+### `tests/test_custom_api_connections.py`
+
+- `custom_api_connections`
+- `provider_credentials`
+- `providers`
 
 ### `tests/test_document_generation.py`
 
