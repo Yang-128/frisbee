@@ -45,7 +45,7 @@ def hydrogen_free_candidate():
     if not provider_enabled("gemini") or not api_key:
         return None
     try:
-        available = verify_free_tier_model(api_key)
+        verify_free_tier_model(api_key)
     except Exception:
         return None
     return {
