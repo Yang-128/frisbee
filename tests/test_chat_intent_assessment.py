@@ -1541,7 +1541,6 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         # This test intentionally uses the real latest-message lookup,
         # get_conversation_for_retry(), retry reservation, and SQLite snapshot
         # revalidation. Only the provider and external tool boundary are faked.
-        self.retry_reservation_patcher.stop()
         captured = {}
         fake_client = self._fake_streaming_client(captured)
         history_tool_names = {
@@ -1782,7 +1781,6 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         # Project scoping is derived from the persisted retry target. A truly
         # unassociated target must retain ordinary whole-conversation context
         # and global previous-conversation retrieval.
-        self.retry_reservation_patcher.stop()
         captured = {}
         fake_client = self._fake_streaming_client(captured)
         history_tool_names = {
