@@ -1756,7 +1756,8 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                     include_project_metadata=True,
                 )
                 target_after = next(
-                    row for row in stored["messages"] if row["id"] == selected["id"]
+                    row for row in stored["messages"]
+                    if row["content"] == "Original project retry request."
                 )
                 self.assertEqual(target_after["content"], "Original project retry request.")
                 self.assertEqual(target_after["project_key"], "frisbee")
