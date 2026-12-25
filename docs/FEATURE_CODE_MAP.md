@@ -40,18 +40,18 @@
 
 ### Backend API and refresh — `app.py`
 
-- **L902** Usage route: `@app.get("/api/usage")`
-- **L903** Usage API handler: `def daily_usage():`
-- **L905** Storage interaction: `"daily": get_daily_usage(),`
-- **L906** Storage interaction: `"turns": get_turn_usage()`
-- **L909** OpenRouter quota lookup: `def refresh_openrouter_usage():`
-- **L922** Usage route: `@app.post("/api/usage/refresh")`
-- **L923** Provider refresh handler: `def refresh_usage():`
-- **L938** Storage interaction: `record_usage(`
-- **L962** Storage interaction: `record_usage(`
-- **L979** Storage interaction: `"usage": get_daily_usage(),`
-- **L980** Storage interaction: `"turns": get_turn_usage()`
-- **L984** Provider header parser: `def _int_header(headers, name):`
+- **L911** Usage route: `@app.get("/api/usage")`
+- **L912** Usage API handler: `def daily_usage():`
+- **L914** Storage interaction: `"daily": get_daily_usage(),`
+- **L915** Storage interaction: `"turns": get_turn_usage()`
+- **L918** OpenRouter quota lookup: `def refresh_openrouter_usage():`
+- **L931** Usage route: `@app.post("/api/usage/refresh")`
+- **L932** Provider refresh handler: `def refresh_usage():`
+- **L947** Storage interaction: `record_usage(`
+- **L971** Storage interaction: `record_usage(`
+- **L988** Storage interaction: `"usage": get_daily_usage(),`
+- **L989** Storage interaction: `"turns": get_turn_usage()`
+- **L993** Provider header parser: `def _int_header(headers, name):`
 
 ### Usage persistence and aggregation — `storage.py`
 
@@ -62,28 +62,28 @@
 - **L159** Rolling usage event table/query: `ON usage_events(created_at);`
 - **L161** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
 - **L162** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
-- **L1270** Daily quota persistence: `def record_usage(`
-- **L1292** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L1304** Daily quota table/query: `usage_daily.requests_limit`
-- **L1308** Daily quota table/query: `usage_daily.requests_remaining`
-- **L1312** Daily quota table/query: `usage_daily.requests_reset`
-- **L1316** Daily quota table/query: `usage_daily.tokens_limit`
-- **L1318** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
-- **L1322** Daily quota table/query: `usage_daily.next_replenishment_at`
-- **L1333** Rolling request event persistence: `def record_provider_request(`
-- **L1347** Rolling usage event table/query: `INSERT INTO usage_events (`
-- **L1367** Daily quota table/query: `FROM usage_daily`
-- **L1377** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L1396** Daily and rolling usage aggregation: `def get_daily_usage():`
-- **L1421** Daily quota table/query: `FROM usage_daily AS u`
-- **L1439** Rolling usage event table/query: `FROM usage_events`
-- **L1446** Rolling usage event table/query: `FROM usage_events`
-- **L1458** Rolling usage event table/query: `FROM usage_events`
-- **L1636** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
-- **L1642** Turn statistics table/query: `INSERT INTO usage_turns (`
-- **L1653** Turn statistics aggregation: `def get_turn_usage():`
-- **L1674** Rolling usage event table/query: `FROM usage_events`
-- **L1689** Turn statistics table/query: `FROM usage_turns AS t`
+- **L1266** Daily quota persistence: `def record_usage(`
+- **L1288** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1300** Daily quota table/query: `usage_daily.requests_limit`
+- **L1304** Daily quota table/query: `usage_daily.requests_remaining`
+- **L1308** Daily quota table/query: `usage_daily.requests_reset`
+- **L1312** Daily quota table/query: `usage_daily.tokens_limit`
+- **L1314** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
+- **L1318** Daily quota table/query: `usage_daily.next_replenishment_at`
+- **L1329** Rolling request event persistence: `def record_provider_request(`
+- **L1343** Rolling usage event table/query: `INSERT INTO usage_events (`
+- **L1363** Daily quota table/query: `FROM usage_daily`
+- **L1373** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1392** Daily and rolling usage aggregation: `def get_daily_usage():`
+- **L1417** Daily quota table/query: `FROM usage_daily AS u`
+- **L1435** Rolling usage event table/query: `FROM usage_events`
+- **L1442** Rolling usage event table/query: `FROM usage_events`
+- **L1454** Rolling usage event table/query: `FROM usage_events`
+- **L1632** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
+- **L1638** Turn statistics table/query: `INSERT INTO usage_turns (`
+- **L1649** Turn statistics aggregation: `def get_turn_usage():`
+- **L1670** Rolling usage event table/query: `FROM usage_events`
+- **L1685** Turn statistics table/query: `FROM usage_turns AS t`
 
 ### Usage styling — `static/style.css`
 
@@ -152,26 +152,14 @@
 - **L14** Server-only Free Tier developer-surface flag: `app.state.hydrogen_free_surface = True`
 - **L16** Coding-only router registration: `app.include_router(coding_router)`
 
-### Hydrogen Free Tier project and Interactions adapter — `gemini_hydrogen_free.py`
+### Hydrogen Free Tier Interactions adapter — `gemini_hydrogen_free.py`
 
-- **L98** Immutable project/operator/quota evidence snapshot: `class HydrogenEvidenceSnapshot:`
-- **L118** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
-- **L136** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
-- **L154** Function argument and tool-output screening: `def safe_tool_result(value):`
-- **L295** Pure local attestation and quota timestamp validation: `def _validate_hydrogen_evidence(project_id, environment, current):`
-- **L404** Post-lock local dispatch-boundary freshness authorization: `def validate_dispatch_evidence_snapshot(snapshot, project_id, current):`
-- **L435** Google project verification and completion-time freshness check: `def verify_project(api_key, *, access_token=None, http_get=None, now=None,`
-- **L675** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
-- **L774** Streaming, function calling, usage and per-hop continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
-
-### Hydrogen quota ledger and dispatch boundary — `storage.py`
-
-- **L2238** Snapshot-bound quota ledger schema: `HYDROGEN_QUOTA_SCHEMA_VERSION = 2`
-- **L2247** Atomic schema migration for evidence-bound reservations: `def _ensure_hydrogen_free_quota_schema(db):`
-- **L2415** Reservation fingerprint and earliest-expiry persistence: `def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",`
-- **L2494** Post-BEGIN IMMEDIATE evidence gate and durable dispatch marker: `def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,`
-- **L2589** Provider-reported/unknown usage settlement: `def settle_hydrogen_free_request(event_id, input_tokens):`
-- **L2626** Undispatched-reservation-only release: `def release_hydrogen_free_request(event_id):`
+- **L88** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
+- **L106** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
+- **L124** Function argument and tool-output screening: `def safe_tool_result(value):`
+- **L189** Read-only API-key model-list availability check: `def verify_free_tier_model(api_key, *, http_get=None):`
+- **L348** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L427** Streaming, function calling, and host-managed continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
 
 ### Coding route authorization and data boundary — `coding_routes.py`
 
@@ -182,21 +170,20 @@
 
 ### Coding orchestration and recovery — `coding_chain.py`
 
-- **L40** Verified Free Tier developer candidate: `def hydrogen_free_candidate():`
-- **L59** Project/model-specific quota values and unknown state: `def hydrogen_quota_info(verification=None):`
-- **L107** Dispatch-time project and model revalidation: `def authorize(selection):`
-- **L193** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
+- **L40** Hydrogen candidate when the configured API key lists the model: `def hydrogen_free_candidate():`
+- **L74** Dispatch-time model-list and Free Tier model revalidation: `def authorize(selection):`
+- **L159** Single-model Hydrogen routing and checkpoint continuation: `def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,`
 
 ### Normal Chat exclusion — `chat.py`
 
 - **L564** Extension-assessment server-side Hydrogen denial: `def decide_extensions(request: ExtensionDecisionRequest):`
-- **L604** Normal Chat server-side Hydrogen denial: `def chat(request: ChatRequest):`
+- **L609** Normal Chat server-side Hydrogen denial: `def chat(request: ChatRequest):`
 
 ## Gemini 4 Hydrogen Standard Free Tier
 
 - **Surface:** coding_app.py is the isolated local developer application. The standard Frisbee application keeps hydrogen_free_surface=False; the dedicated server alone sets it true. Hydrogen is not included in the general model catalog or /api/free-models.
 - **Identity:** providers.py classifies gemini-4-hydrogen as developer-only by canonical model identity, independent of provider-qualified aliases or :free suffixes.
-- **Eligibility:** gemini_hydrogen_free.py verifies API-key ownership, Resource Manager v3 identity, disabled Cloud Billing and model availability, then checks a fresh clock after all Google requests and binds the four operator attestations plus configured quota observations into an immutable evidence snapshot. AI Studio tier, Prepay, operator eligibility and API Client audience remain operator-attested, not Google API verified.
+- **Eligibility:** gemini_hydrogen_free.py makes one read-only Gemini model-list request and confirms the canonical Hydrogen model supports generateContent for the configured API key. This proves model visibility only; it does not verify Cloud Billing, AI Studio tier or remaining account quota. The start approval asks the operator to confirm Free Tier/billing-disabled use and applicable adult professional/business API terms.
 - **Data boundary:** Hydrogen uses a verified public GitHub source snapshot only. Issue text, source, checkpoints, model function arguments and host tool results are screened before Interactions serialization; workplace memory is rejected.
 - **Execution:** the official GenAI Interactions adapter declares host-side functions only; coding_agent.py validates and executes them in the existing Docker workspace. Provider interaction/continuation IDs are cursors, not task authority.
-- **Quota and recovery:** RPM, input TPM and RPD each require independent project-bound timestamped operator evidence. storage.py binds each reservation to the evidence fingerprint and expiry, then revalidates all evidence locally after BEGIN IMMEDIATE and again before transaction commit; no Google network request occurs under the writer lock. Unknown metrics stay unknown; the ledger tracks local reservations and provider-reported input usage, not Google's entitlement or quota. 429/503/network failures checkpoint without retry or fallback.
+- **Quota and recovery:** Google enforces actual account RPM/TPM/RPD. Frisbee does not invent limits or maintain a second quota ledger; it spaces explicit continuation hops by one minute, records provider-reported usage when available, and stops on 429/503/network failure without retry or paid fallback. Stored Interactions expire after seven days; local cursor reuse stops after six days and recovery starts from the durable workspace checkpoint.

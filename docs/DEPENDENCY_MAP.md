@@ -127,7 +127,6 @@
 ### `gemini_hydrogen_free.py`
 
 - `coding_cursor`
-- `storage`
 - `workplace_memory`
 
 ### `github_coding.py`
@@ -231,7 +230,6 @@
 
 ### `storage.py`
 
-- `gemini_hydrogen_free`
 - `runtime`
 
 ### `task_approval.py`
@@ -308,7 +306,6 @@
 - `coding_chain`
 - `coding_routes`
 - `external_development`
-- `gemini_hydrogen_free`
 - `github_coding`
 - `providers`
 - `terminal_runner`
@@ -337,7 +334,6 @@
 ### `tests/test_gemini_hydrogen.py`
 
 - `gemini_hydrogen_free`
-- `storage`
 
 ### `tests/test_gemini_hydrogen_provider.py`
 

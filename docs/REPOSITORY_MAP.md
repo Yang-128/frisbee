@@ -21,7 +21,7 @@ Inventory entries: **151** (tracked and visible untracked files).
 | `calendar_approval.py` | Python | Pending Google Calendar actions and approval handling. | tracked |
 | `chat.py` | Python | Chat API, streaming, provider calls, and tool orchestration. | tracked |
 | `coding_agent.py` | Python | Isolated issue-to-patch coding worker and model interaction loop. | tracked |
-| `coding_app.py` | Python | Isolated local Developer Coding Mode FastAPI surface; excludes general chat and enables Hydrogen only after server-side Free Tier checks. | tracked |
+| `coding_app.py` | Python | Isolated local Developer Coding Mode FastAPI surface; excludes general chat and enables Hydrogen only after a server-side model-list availability check. | tracked |
 | `coding_chain.py` | Python | Bounded multi-provider coding stages, verified checkpoint recovery, and workplace-memory handoff. | tracked |
 | `coding_checkpoints.py` | Python | Persistent checkpoints for resumable isolated coding sessions. | tracked |
 | `coding_cursor.py` | Python | Authoritative shared validation for opaque provider Interaction cursor components. | tracked |
@@ -46,7 +46,7 @@ Inventory entries: **151** (tracked and visible untracked files).
 | `docs/README.md` | Documentation | Documentation index and maintenance instructions. | tracked |
 | `docs/REPOSITORY_MAP.md` | Documentation | Generated file inventory with purpose and Git state. | tracked |
 | `external_development.py` | Python | Export and import helpers for external coding workflows. | tracked |
-| `gemini_hydrogen_free.py` | Python | Provides the policy-gated Gemini Hydrogen Interactions adapter, completion-time project/evidence verification, immutable dispatch snapshots, and data screening for isolated developer Coding Mode. | tracked |
+| `gemini_hydrogen_free.py` | Python | Provides the Gemini Hydrogen Interactions adapter, API-key model-list availability check, continuation handling, and data screening for isolated developer Coding Mode. | tracked |
 | `github_coding.py` | Python | Implements the authenticated GitHub broker used by Coding Mode to read repository content and issues, publish approved changes, and manage pull requests. | tracked |
 | `gmail_approval.py` | Python | Pending Gmail messages and attachment approval handling. | tracked |
 | `gmail_digest.py` | Python | Gmail message digest retrieval and summarization. | tracked |
