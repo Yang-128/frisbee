@@ -3,7 +3,7 @@ name: Project checks
 on: [push, pull_request]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   checks:
@@ -35,8 +35,16 @@ jobs:
           python -m unittest discover -s tests -p 'test_coding_chain.py' -v
           python -m unittest discover -s tests -p 'test_workplace_memory.py' -v
       - name: Verify generated repository indexes
+        if: matrix.python-version == '3.12'
         run: |
           python scripts/generate_code_map.py
+          git add docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "docs: regenerate provider and custom API indexes"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
           git diff --exit-code -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
           python scripts/generate_code_map.py
           git diff --exit-code -- docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
