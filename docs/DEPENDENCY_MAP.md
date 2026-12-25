@@ -14,6 +14,7 @@
 - `calendar_approval`
 - `chat`
 - `coding_routes`
+- `gemini_policy`
 - `gmail_approval`
 - `google_integrations`
 - `preferences`
@@ -50,6 +51,7 @@
 - `app`
 - `apps`
 - `calendar_approval`
+- `gemini_policy`
 - `gmail_approval`
 - `gmail_digest`
 - `intent_assessment`
@@ -66,7 +68,9 @@
 
 - `coding_checkpoints`
 - `gemini_hydrogen_free`
+- `gemini_policy`
 - `github_coding`
+- `hydrogen_dispatch`
 - `providers`
 - `storage`
 - `terminal_runner`
@@ -127,7 +131,12 @@
 ### `gemini_hydrogen_free.py`
 
 - `coding_cursor`
+- `hydrogen_dispatch`
 - `workplace_memory`
+
+### `gemini_policy.py`
+
+- `storage`
 
 ### `github_coding.py`
 
@@ -146,6 +155,10 @@
 ### `google_integrations.py`
 
 - `runtime`
+
+### `hydrogen_dispatch.py`
+
+- `storage`
 
 ### `intent_assessment.py`
 
@@ -339,6 +352,14 @@
 
 - `providers`
 
+### `tests/test_gemini_policy.py`
+
+- `app`
+- `chat`
+- `coding_agent`
+- `gemini_policy`
+- `storage`
+
 ### `tests/test_github_coding.py`
 
 - `github_coding`
@@ -357,6 +378,12 @@
 - `app`
 - `calendar_approval`
 - `task_approval`
+
+### `tests/test_hydrogen_dispatch.py`
+
+- `gemini_hydrogen_free`
+- `hydrogen_dispatch`
+- `storage`
 
 ### `tests/test_intent_assessment.py`
 
@@ -453,6 +480,7 @@
 ### `tools.py`
 
 - `apps`
+- `gemini_policy`
 - `mcp_client`
 - `providers`
 - `storage`
@@ -486,6 +514,8 @@
 
 ## Frontend CDN assets
 
+- `https://ai.google.dev/gemini-api/docs/available-regions`
+- `https://ai.google.dev/gemini-api/terms`
 - `https://aistudio.google.com/apikey`
 - `https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js`
 - `https://cdn.jsdelivr.net/npm/marked/marked.min.js`

@@ -26,32 +26,32 @@
 
 ### Frontend behavior — `static/app.js`
 
-- **L2249** Page navigation: `async function showUsage() {`
-- **L2264** Return navigation: `function showChat() {`
-- **L2279** Reset countdown renderer: `function updateResetCountdowns() {`
-- **L2323** Usage data loading and rendering: `async function refreshUsage() {`
-- **L2332** Usage API request: `const refreshResponse = await fetch("/api/usage/refresh", {`
-- **L2341** Usage API request: `const response = await fetch("/api/usage");`
-- **L2393** Daily quota status: `function isDailyLimitReached(item) {`
-- **L2406** Quota availability check: `function hasKnownDailyLimit(item) {`
-- **L2513** Quota formatting: `function quotaText(used, limit) {`
-- **L2628** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
-- **L2652** Refresh event: `.addEventListener("click", refreshUsage);`
+- **L2314** Page navigation: `async function showUsage() {`
+- **L2329** Return navigation: `function showChat() {`
+- **L2344** Reset countdown renderer: `function updateResetCountdowns() {`
+- **L2388** Usage data loading and rendering: `async function refreshUsage() {`
+- **L2397** Usage API request: `const refreshResponse = await fetch("/api/usage/refresh", {`
+- **L2406** Usage API request: `const response = await fetch("/api/usage");`
+- **L2458** Daily quota status: `function isDailyLimitReached(item) {`
+- **L2471** Quota availability check: `function hasKnownDailyLimit(item) {`
+- **L2578** Quota formatting: `function quotaText(used, limit) {`
+- **L2693** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
+- **L2717** Refresh event: `.addEventListener("click", refreshUsage);`
 
 ### Backend API and refresh — `app.py`
 
-- **L911** Usage route: `@app.get("/api/usage")`
-- **L912** Usage API handler: `def daily_usage():`
-- **L914** Storage interaction: `"daily": get_daily_usage(),`
-- **L915** Storage interaction: `"turns": get_turn_usage()`
-- **L918** OpenRouter quota lookup: `def refresh_openrouter_usage():`
-- **L931** Usage route: `@app.post("/api/usage/refresh")`
-- **L932** Provider refresh handler: `def refresh_usage():`
-- **L947** Storage interaction: `record_usage(`
-- **L971** Storage interaction: `record_usage(`
-- **L988** Storage interaction: `"usage": get_daily_usage(),`
-- **L989** Storage interaction: `"turns": get_turn_usage()`
-- **L993** Provider header parser: `def _int_header(headers, name):`
+- **L930** Usage route: `@app.get("/api/usage")`
+- **L931** Usage API handler: `def daily_usage():`
+- **L933** Storage interaction: `"daily": get_daily_usage(),`
+- **L934** Storage interaction: `"turns": get_turn_usage()`
+- **L937** OpenRouter quota lookup: `def refresh_openrouter_usage():`
+- **L950** Usage route: `@app.post("/api/usage/refresh")`
+- **L951** Provider refresh handler: `def refresh_usage():`
+- **L966** Storage interaction: `record_usage(`
+- **L990** Storage interaction: `record_usage(`
+- **L1007** Storage interaction: `"usage": get_daily_usage(),`
+- **L1008** Storage interaction: `"turns": get_turn_usage()`
+- **L1012** Provider header parser: `def _int_header(headers, name):`
 
 ### Usage persistence and aggregation — `storage.py`
 
@@ -62,28 +62,28 @@
 - **L159** Rolling usage event table/query: `ON usage_events(created_at);`
 - **L161** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
 - **L162** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
-- **L1266** Daily quota persistence: `def record_usage(`
-- **L1288** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L1300** Daily quota table/query: `usage_daily.requests_limit`
-- **L1304** Daily quota table/query: `usage_daily.requests_remaining`
-- **L1308** Daily quota table/query: `usage_daily.requests_reset`
-- **L1312** Daily quota table/query: `usage_daily.tokens_limit`
-- **L1314** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
-- **L1318** Daily quota table/query: `usage_daily.next_replenishment_at`
-- **L1329** Rolling request event persistence: `def record_provider_request(`
-- **L1343** Rolling usage event table/query: `INSERT INTO usage_events (`
-- **L1363** Daily quota table/query: `FROM usage_daily`
-- **L1373** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L1392** Daily and rolling usage aggregation: `def get_daily_usage():`
-- **L1417** Daily quota table/query: `FROM usage_daily AS u`
-- **L1435** Rolling usage event table/query: `FROM usage_events`
-- **L1442** Rolling usage event table/query: `FROM usage_events`
-- **L1454** Rolling usage event table/query: `FROM usage_events`
-- **L1632** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
-- **L1638** Turn statistics table/query: `INSERT INTO usage_turns (`
-- **L1649** Turn statistics aggregation: `def get_turn_usage():`
-- **L1670** Rolling usage event table/query: `FROM usage_events`
-- **L1685** Turn statistics table/query: `FROM usage_turns AS t`
+- **L1277** Daily quota persistence: `def record_usage(`
+- **L1299** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1311** Daily quota table/query: `usage_daily.requests_limit`
+- **L1315** Daily quota table/query: `usage_daily.requests_remaining`
+- **L1319** Daily quota table/query: `usage_daily.requests_reset`
+- **L1323** Daily quota table/query: `usage_daily.tokens_limit`
+- **L1325** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
+- **L1329** Daily quota table/query: `usage_daily.next_replenishment_at`
+- **L1340** Rolling request event persistence: `def record_provider_request(`
+- **L1354** Rolling usage event table/query: `INSERT INTO usage_events (`
+- **L1374** Daily quota table/query: `FROM usage_daily`
+- **L1384** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1403** Daily and rolling usage aggregation: `def get_daily_usage():`
+- **L1428** Daily quota table/query: `FROM usage_daily AS u`
+- **L1446** Rolling usage event table/query: `FROM usage_events`
+- **L1453** Rolling usage event table/query: `FROM usage_events`
+- **L1465** Rolling usage event table/query: `FROM usage_events`
+- **L1643** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
+- **L1649** Turn statistics table/query: `INSERT INTO usage_turns (`
+- **L1660** Turn statistics aggregation: `def get_turn_usage():`
+- **L1681** Rolling usage event table/query: `FROM usage_events`
+- **L1696** Turn statistics table/query: `FROM usage_turns AS t`
 
 ### Usage styling — `static/style.css`
 
@@ -154,12 +154,12 @@
 
 ### Hydrogen Free Tier Interactions adapter — `gemini_hydrogen_free.py`
 
-- **L88** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
-- **L106** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
-- **L124** Function argument and tool-output screening: `def safe_tool_result(value):`
-- **L189** Read-only API-key model-list availability check: `def verify_free_tier_model(api_key, *, http_get=None):`
-- **L349** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
-- **L428** Streaming, function calling, and host-managed continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+- **L89** Issue/context secret and personal-data screening: `def assert_safe_text(value: str, *, label="input") -> str:`
+- **L107** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
+- **L125** Function argument and tool-output screening: `def safe_tool_result(value):`
+- **L190** Read-only API-key model-list availability check: `def verify_free_tier_model(api_key, *, http_get=None):`
+- **L350** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L432** Streaming, function calling, and host-managed continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
 
 ### Coding route authorization and data boundary — `coding_routes.py`
 
@@ -176,8 +176,8 @@
 
 ### Normal Chat exclusion — `chat.py`
 
-- **L564** Extension-assessment server-side Hydrogen denial: `def decide_extensions(request: ExtensionDecisionRequest):`
-- **L609** Normal Chat server-side Hydrogen denial: `def chat(request: ChatRequest):`
+- **L576** Extension-assessment server-side Hydrogen denial: `def decide_extensions(request: ExtensionDecisionRequest):`
+- **L622** Normal Chat server-side Hydrogen denial: `def chat(request: ChatRequest):`
 
 ## Gemini 4 Hydrogen Standard Free Tier
 

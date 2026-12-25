@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import time
+from hydrogen_dispatch import HydrogenDispatchCancelled
 
 from coding_checkpoints import verification_from_checks
 from terminal_runner import (
@@ -310,6 +311,12 @@ def rate_limit_delay(error):
     return delay if delay <= MAX_RETRY_DELAY else None
 
 
+def require_coding_model_policy(provider, model, hydrogen_free):
+    if provider == "gemini" and not hydrogen_free:
+        from gemini_policy import require_general_gemini_policy
+        require_general_gemini_policy(provider, model)
+
+
 def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
               workspace_factory=DockerWorkspace, client_factory=None, usage=None,
               pause=wait_for_delay, provider=PROVIDER, model=MODEL, interval=MIN_REQUEST_INTERVAL,
@@ -435,12 +442,15 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
                             tool_choice="auto", max_tokens=4096, temperature=0,
                         )
                     else:
+                        require_coding_model_policy(provider, model, hydrogen_free)
                         response = client.chat.completions.create(
                             model=model, messages=messages, tools=request_tools, tool_choice="auto",
                             **({"max_completion_tokens": 4096} if provider == "groq" else {"max_tokens": 4096}),
                             temperature=0,
                         )
                 except Exception as error:
+                    if isinstance(error, HydrogenDispatchCancelled):
+                        raise CodingCancelled("Coding run cancelled.") from None
                     status = getattr(error, "status_code", None)
                     if hydrogen_free:
                         if status == 429:

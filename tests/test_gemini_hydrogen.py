@@ -119,7 +119,7 @@ def text_delta(value):
 
 def adapter_for(client, *, previous_interaction_id=None, continuation_token=None,
                 previous_interaction_created_at=None, public_source_verifier=None,
-                pace=None):
+                pace=None, dispatch_gate=None):
     return GeminiHydrogenFreeAdapter(
         API_KEY,
         client=client,
@@ -129,6 +129,7 @@ def adapter_for(client, *, previous_interaction_id=None, continuation_token=None
         continuation_token=continuation_token,
         previous_interaction_created_at=previous_interaction_created_at,
         pace=pace or (lambda _seconds: None),
+        dispatch_gate=dispatch_gate or (lambda _key, **_kwargs: None),
         public_source_verifier=public_source_verifier or (lambda: True),
     )
 

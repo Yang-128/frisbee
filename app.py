@@ -520,6 +520,23 @@ def require_local_provider_request(request):
         )
 
 
+@app.get("/api/gemini-policy")
+def gemini_policy_status(request: Request):
+    require_local_provider_request(request)
+    from gemini_policy import get_gemini_policy_status
+    return get_gemini_policy_status()
+
+
+@app.post("/api/gemini-policy")
+def save_gemini_policy_acknowledgement(request: Request, body: dict):
+    require_local_provider_request(request)
+    from gemini_policy import acknowledge_gemini_policy
+    try:
+        return acknowledge_gemini_policy(
+            body.get("version"), body.get("acknowledged")
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
 @app.post("/api/provider-connection/{provider}")
 def connect_provider(provider: str, request: Request, body: dict):
     require_local_provider_request(request)
@@ -894,6 +911,7 @@ def tools_server_status():
 
 @app.post("/api/tools/{tool_name}/run")
 def run_tool(tool_name: str, arguments: dict):
+    from gemini_policy import GeminiPolicyAcknowledgementRequired
     if tool_name == "mcp_create_calendar_events":
         raise HTTPException(status_code=403, detail="Calendar events must be approved from the chat proposal.")
     available = {
@@ -904,9 +922,10 @@ def run_tool(tool_name: str, arguments: dict):
         raise HTTPException(status_code=404, detail="Tool not found")
     try:
         return {"success": True, "result": str(execute_tool(tool_name, arguments))}
+    except GeminiPolicyAcknowledgementRequired as error:
+        raise HTTPException(status_code=403, detail=str(error)) from None
     except Exception as error:
         raise HTTPException(status_code=400, detail=str(error))
-
 
 @app.get("/api/usage")
 def daily_usage():

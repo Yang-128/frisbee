@@ -68,6 +68,9 @@ def _execute_app_tool(name, arguments, provider=None, model=None):
             instructions += f"\nTone: {arguments['tone']}"
         user_content = text
 
+    from gemini_policy import require_general_gemini_policy
+    require_general_gemini_policy(provider, model)
+
     response = get_provider_client(provider).chat.completions.create(
         model=model,
         messages=[

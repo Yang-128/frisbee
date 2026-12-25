@@ -101,9 +101,24 @@ function selectedModels() {
 function updateApprovalDisclosure() {
   const hydrogenSelected = selectedModels().some(model => model?.model === "gemini-4-hydrogen");
   const general = "I reviewed the issue and public source; they contain no personal, sensitive, confidential, or secret-bearing data. I confirmed that the selected model is listed as free and that my provider account is eligible for its Free Tier.";
-  const hydrogen = " For Gemini Hydrogen, I am at least 18 and use this developer service for professional or business purposes, not consumer use. This API Client is not directed to or likely accessed by individuals under 18. I confirm that my Gemini API key belongs to an AI Studio Free Tier project with Cloud Billing disabled. I understand Google may use unpaid prompts and responses to improve its products and may have human reviewers inspect them.";
-  byId("approved-copy").textContent = general + (hydrogenSelected ? hydrogen : "") +
+  const hydrogen = " For Gemini Hydrogen, I am at least 18. I acknowledge that my intended use of this service is personal and non-business, Google's terms state that Gemini API use is for professional or business purposes, not consumer use. I choose to proceed with that understanding, knowing this acknowledgement does not change Google's terms or establish permission. This API Client is not directed towards or likely to be accessed by individuals under 18. I confirm that my Gemini API key belongs to an AI Studio Free Tier project with Cloud Billing disabled. For Unpaid Services, Google uses submitted content and generated responses to improve its products and machine-learning technologies; human reviewers may read, annotate, and process API inputs and outputs. Do not submit personal, confidential, or sensitive information. If I, as the developer/API user, am in the European Economic Area, Switzerland, or the United Kingdom, Paid Services data-use terms apply to all Services, including unpaid Gemini API quota. Prompts and responses are not used to improve Google's products and are processed in accordance with the Data Processing Addendum. Google may still log prompts and responses for a limited period solely for service safety, security, and required legal or regulatory disclosures. This data-use provision does not itself activate paid API access or create an active Cloud Billing account. Separately, API Clients made available to users in the European Economic Area, Switzerland, or the United Kingdom must use Paid Services. Frisbee has no paid inference path, so this Free-Tier-only API Client must not be made available to users in those regions. Frisbee does not verify regional eligibility.";
+  const approvalCopy = byId("approved-copy");
+  approvalCopy.textContent = general + (hydrogenSelected ? hydrogen : "") +
     " I approve sending this task and source to the selected provider. Nothing is applied or published without separate approval.";
+
+  let termsLink = byId("hydrogen-terms-link");
+  if (!termsLink) {
+    termsLink = document.createElement("p");
+    termsLink.id = "hydrogen-terms-link";
+    const anchor = document.createElement("a");
+    anchor.href = "https://ai.google.dev/gemini-api/terms";
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.textContent = "Google Gemini API Additional Terms of Service";
+    termsLink.append(anchor);
+    approvalCopy.insertAdjacentElement("afterend", termsLink);
+  }
+  termsLink.hidden = !hydrogenSelected;
 }
 function verificationStatus(result) {
   const verification = result?.verification;

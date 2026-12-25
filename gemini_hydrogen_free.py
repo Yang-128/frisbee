@@ -20,6 +20,7 @@ from coding_cursor import (
 )
 
 import httpx
+from hydrogen_dispatch import wait_for_hydrogen_dispatch
 
 MODEL_ID = "gemini-4-hydrogen"
 GEMINI_MODELS = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -350,10 +351,13 @@ class GeminiHydrogenFreeAdapter:
     """Host-controlled Interactions API with declared client-side function tools only."""
     def __init__(self, api_key, *, previous_interaction_id=None, continuation_token=None,
                  previous_interaction_created_at=None, client=None, verifier=verify_free_tier_model,
-                 initial_verification=None, pace=None, public_source_verifier=None):
+                 initial_verification=None, pace=None, public_source_verifier=None,
+                 cancelled=None, dispatch_gate=None):
         self.api_key = api_key
         self._client, self._verifier = client, verifier
         self._pace = pace or time.sleep
+        self._cancelled = cancelled or (lambda: False)
+        self._dispatch_gate = dispatch_gate or wait_for_hydrogen_dispatch
         self._public_source_verifier = public_source_verifier
         if initial_verification is None:
             initial_verification = self._verifier(api_key)
@@ -559,6 +563,9 @@ class GeminiHydrogenFreeAdapter:
                 hop_kwargs["automatic_continuation"] = False
                 sdk = self._sdk()
                 self._verify_public_source()
+                self._dispatch_gate(
+                    self.api_key, cancelled=self._cancelled,
+                )
                 stream = sdk.interactions.create(**hop_kwargs)
                 if hasattr(stream, "steps"):
                     candidate = stream

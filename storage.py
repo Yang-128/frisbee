@@ -167,6 +167,17 @@ def init_db():
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS hydrogen_dispatch_pacing (
+                key_fingerprint TEXT PRIMARY KEY,
+                last_reserved_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS gemini_policy_acknowledgement (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                version INTEGER NOT NULL,
+                acknowledged_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS user_preferences (
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                 preferences TEXT NOT NULL,

@@ -30,6 +30,9 @@ SECOND = {"provider": "groq", "model": "openai/gpt-oss-120b"}
 
 class CodingChainTests(unittest.TestCase):
     def setUp(self):
+        policy_patch = patch("gemini_policy.require_general_gemini_policy")
+        policy_patch.start()
+        self.addCleanup(policy_patch.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.store = CheckpointStore(Path(self.temp.name) / "checkpoints")

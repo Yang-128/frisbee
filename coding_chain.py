@@ -317,6 +317,7 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
                         source_authorization, revision, source_snapshot_for_authorization,
                         verify_host=True,
                     ),
+                    cancelled=stop.is_set,
                 )
             return client(provider)
 

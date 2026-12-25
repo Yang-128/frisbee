@@ -50,6 +50,11 @@ def completion(args=None, text=None, tool="coding_action"):
 
 
 class CodingTests(unittest.TestCase):
+    def setUp(self):
+        policy_patch = patch("gemini_policy.require_general_gemini_policy")
+        policy_patch.start()
+        self.addCleanup(policy_patch.stop)
+
     def test_retrieved_workplace_memory_is_untrusted_in_system_prompt(self):
         from coding_agent import SYSTEM
 

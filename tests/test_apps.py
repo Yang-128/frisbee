@@ -8,6 +8,10 @@ from tools import TOOL_DEFINITIONS, execute_tool
 
 
 class AppRegistryTests(unittest.TestCase):
+    def setUp(self):
+        policy_patch = patch("gemini_policy.require_general_gemini_policy")
+        policy_patch.start()
+        self.addCleanup(policy_patch.stop)
 
     def test_existing_mcp_capabilities_belong_to_app_owned_apps(self):
         definitions = [
