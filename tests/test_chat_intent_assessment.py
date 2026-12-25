@@ -818,8 +818,8 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         transcript = {
             "id": "conversation-1",
             "messages": [
-                {"id": 1, "role": "user", "content": "Earlier context", "images": [], "document": None},
-                {"id": 2, "role": "assistant", "content": "Earlier answer", "images": [], "document": None},
+                {"id": 1, "role": "user", "content": "Earlier context", "images": [], "document": None, "project_key": "frisbee"},
+                {"id": 2, "role": "assistant", "content": "Earlier answer", "images": [], "document": None, "project_key": "frisbee"},
                 dict(latest_user),
                 {"id": 4, "role": "assistant", "content": "OLD_ASSISTANT_RESPONSE_SENTINEL",
                  "images": [], "document": None},
@@ -864,7 +864,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertNotIn("OLD_IMAGE_PRIVATE_SENTINEL", rendered)
         self.assertNotIn("OLD_ASSISTANT_RESPONSE_SENTINEL", rendered)
         get_latest.assert_called_once_with("conversation-1")
-        get_conversation.assert_called_once_with("conversation-1", 3, project_key=None)
+        get_conversation.assert_called_once_with("conversation-1", 3, project_key="frisbee")
         get_project.assert_not_called()
         save.assert_not_called()
         self.retry_reservation.complete_assistant_message.assert_called_once_with(
@@ -1534,6 +1534,361 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                             self.assertIsNone(newer["project_key"])
 
 
+
+
+
+    def test_edited_project_retry_uses_persisted_scope_and_blocks_global_history(self):
+        # This test intentionally uses the real latest-message lookup,
+        # get_conversation_for_retry(), retry reservation, and SQLite snapshot
+        # revalidation. Only the provider and external tool boundary are faked.
+        self.retry_reservation_patcher.stop()
+        captured = {}
+        fake_client = self._fake_streaming_client(captured)
+        history_tool_names = {
+            "mcp_search_conversations",
+            "mcp_get_conversation_history",
+        }
+        history_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": "Global conversation history",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+            for name in sorted(history_tool_names)
+        ]
+        personal_image = "data:image/png;base64,PERSONAL_IMAGE_PRIVATE_SENTINEL"
+        target_image = "data:image/png;base64,OLD_TARGET_IMAGE_PRIVATE_SENTINEL"
+        edited_image = "data:image/png;base64,NEW_EDITED_IMAGE_SENTINEL"
+        personal_document = {
+            "path": "personal.txt",
+            "content": "PERSONAL_DOCUMENT_PRIVATE_SENTINEL",
+        }
+        target_document = {
+            "path": "old-project.txt",
+            "content": "OLD_TARGET_DOCUMENT_PRIVATE_SENTINEL",
+        }
+        edited_document = {
+            "path": "new-project.txt",
+            "content": "NEW_EDITED_DOCUMENT_SENTINEL",
+        }
+        edited_message = (
+            "Edited retry: revise the Frisbee plan using what we discussed "
+            "in our previous conversation about deployment."
+        )
+        executed_tools = []
+        body_scopes = []
+        metadata_scopes = []
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "edited-project-retry.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id,
+                    "user",
+                    "PERSONAL_USER_PRIVATE_SENTINEL",
+                    images=[personal_image],
+                    document=personal_document,
+                )
+                storage.save_message(
+                    conversation_id,
+                    "assistant",
+                    "PERSONAL_ASSISTANT_PRIVATE_SENTINEL",
+                )
+                storage.save_message(
+                    conversation_id,
+                    "user",
+                    "FRISBEE_PROJECT_USER_CONTEXT_SENTINEL",
+                    project_key="frisbee",
+                )
+                storage.save_message(
+                    conversation_id,
+                    "assistant",
+                    "FRISBEE_PROJECT_ASSISTANT_CONTEXT_SENTINEL",
+                    project_key="frisbee",
+                )
+                storage.save_message(
+                    conversation_id,
+                    "user",
+                    "Original project retry request.",
+                    images=[target_image],
+                    document=target_document,
+                    project_key="frisbee",
+                )
+                storage.save_message(
+                    conversation_id,
+                    "assistant",
+                    "OLD_PROJECT_ASSISTANT_AFTER_TARGET_SENTINEL",
+                    project_key="frisbee",
+                )
+                selected = storage.get_latest_user_message(conversation_id)
+                self.assertEqual(selected["project_key"], "frisbee")
+
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message=edited_message,
+                    provider="groq",
+                    model="selected-model",
+                    retry_without_saving=True,
+                    images=[edited_image],
+                    document_path="new-project.txt",
+                )
+
+                original_body_rows = storage._retry_body_rows
+                original_metadata_rows = storage._retry_message_rows
+
+                def track_body_scope(db, current_conversation_id, project_key):
+                    body_scopes.append(project_key)
+                    return original_body_rows(db, current_conversation_id, project_key)
+
+                def track_metadata_scope(db, current_conversation_id, project_key):
+                    metadata_scopes.append(project_key)
+                    return original_metadata_rows(db, current_conversation_id, project_key)
+
+                def execute(name, arguments):
+                    executed_tools.append((name, arguments))
+                    if name in history_tool_names:
+                        return "UNAUTHORIZED_GLOBAL_HISTORY_LEAK_SENTINEL"
+                    return "LOCAL_TIME"
+
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(
+                        storage, "_retry_body_rows", side_effect=track_body_scope,
+                    ))
+                    stack.enter_context(patch.object(
+                        storage, "_retry_message_rows", side_effect=track_metadata_scope,
+                    ))
+                    reservation = stack.enter_context(patch.object(
+                        chat, "reserve_retry_snapshot",
+                        wraps=storage.reserve_retry_snapshot,
+                    ))
+                    deterministic_assessment = stack.enter_context(patch.object(
+                        chat, "assess_intent",
+                    ))
+                    model_assessment = stack.enter_context(patch.object(
+                        chat, "assess_intent_with_model",
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_provider_client", return_value=fake_client,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_all_tool_definitions", return_value=history_tools,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "select_initial_tools",
+                        side_effect=lambda message, definitions, **kwargs: (
+                            list(definitions), "full",
+                        ),
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "execute_tool", side_effect=execute,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "validate_images", return_value=[edited_image],
+                    ))
+                    stack.enter_context(patch(
+                        "app.read_document_content", return_value=edited_document,
+                    ))
+                    stack.enter_context(patch(
+                        "providers.get_available_models",
+                        return_value=[{
+                            "id": "selected-model",
+                            "capabilities": {"image": True},
+                        }],
+                    ))
+                    for context in (
+                        patch.object(chat, "save_provider_headers"),
+                        patch.object(chat, "append_execution_event", return_value=1),
+                        patch.object(chat, "start_execution"),
+                        patch.object(chat, "record_provider_request"),
+                        patch.object(chat, "record_usage"),
+                        patch.object(chat, "record_turn_usage"),
+                    ):
+                        stack.enter_context(context)
+
+                    response = chat.chat(request)
+                    chunks = self._consume_stream(response)
+                    self.assertFalse(any("[Error:" in chunk for chunk in chunks), "".join(chunks))
+
+                provider_messages = captured["arguments"]["messages"]
+                rendered = str(provider_messages)
+                self.assertIn(edited_message, rendered)
+                self.assertIn("FRISBEE_PROJECT_USER_CONTEXT_SENTINEL", rendered)
+                self.assertIn("FRISBEE_PROJECT_ASSISTANT_CONTEXT_SENTINEL", rendered)
+                self.assertIn("NEW_EDITED_DOCUMENT_SENTINEL", rendered)
+                self.assertIn("NEW_EDITED_IMAGE_SENTINEL", rendered)
+                for private_sentinel in (
+                    "PERSONAL_USER_PRIVATE_SENTINEL",
+                    "PERSONAL_ASSISTANT_PRIVATE_SENTINEL",
+                    "PERSONAL_IMAGE_PRIVATE_SENTINEL",
+                    "PERSONAL_DOCUMENT_PRIVATE_SENTINEL",
+                    "OLD_TARGET_DOCUMENT_PRIVATE_SENTINEL",
+                    "OLD_TARGET_IMAGE_PRIVATE_SENTINEL",
+                    "OLD_PROJECT_ASSISTANT_AFTER_TARGET_SENTINEL",
+                    "Original project retry request.",
+                    "UNAUTHORIZED_GLOBAL_HISTORY_LEAK_SENTINEL",
+                ):
+                    self.assertNotIn(private_sentinel, rendered)
+
+                supplied_tool_names = {
+                    item["function"]["name"]
+                    for item in captured["arguments"].get("tools", [])
+                }
+                self.assertTrue(history_tool_names.isdisjoint(supplied_tool_names))
+                invoked_tool_names = {name for name, _ in executed_tools}
+                self.assertTrue(history_tool_names.isdisjoint(invoked_tool_names))
+                self.assertEqual(invoked_tool_names, {"mcp_get_current_time"})
+                self.assertIn("This is a project-scoped turn.", rendered)
+                deterministic_assessment.assert_not_called()
+                model_assessment.assert_not_called()
+
+                reservation.assert_called_once()
+                self.assertEqual(reservation.call_args.kwargs["project_key"], "frisbee")
+                self.assertEqual(body_scopes, ["frisbee", "frisbee"])
+                self.assertEqual(metadata_scopes, ["frisbee", "frisbee"])
+
+                stored = storage.get_conversation(
+                    conversation_id,
+                    include_documents=True,
+                    include_project_metadata=True,
+                )
+                target_after = next(
+                    row for row in stored["messages"] if row["id"] == selected["id"]
+                )
+                self.assertEqual(target_after["content"], "Original project retry request.")
+                self.assertEqual(target_after["project_key"], "frisbee")
+                self.assertEqual(target_after["images"], [target_image])
+                self.assertEqual(target_after["document"], target_document)
+                self.assertEqual(stored["messages"][-1]["content"], "safe generated response")
+                # Preserve the pre-existing unsaved-edit persistence policy:
+                # the assistant response does not acquire project association.
+                self.assertIsNone(stored["messages"][-1]["project_key"])
+                self.assertFalse(any(
+                    row["role"] == "user" and row["content"] == edited_message
+                    for row in stored["messages"]
+                ))
+                with storage.connect() as db:
+                    reservations_left = db.execute(
+                        "SELECT COUNT(*) FROM retry_reservations WHERE conversation_id = ?",
+                        (conversation_id,),
+                    ).fetchone()[0]
+                self.assertEqual(reservations_left, 0)
+
+    def test_edited_unassociated_retry_keeps_ordinary_global_history_behavior(self):
+        # Project scoping is derived from the persisted retry target. A truly
+        # unassociated target must retain ordinary whole-conversation context
+        # and global previous-conversation retrieval.
+        self.retry_reservation_patcher.stop()
+        captured = {}
+        fake_client = self._fake_streaming_client(captured)
+        history_tool_names = {
+            "mcp_search_conversations",
+            "mcp_get_conversation_history",
+        }
+        history_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": "Global conversation history",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+            for name in sorted(history_tool_names)
+        ]
+        executed_tools = []
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "edited-unassociated-retry.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", "UNSCOPED_PRIOR_USER_SENTINEL")
+                storage.save_message(conversation_id, "assistant", "UNSCOPED_PRIOR_ASSISTANT_SENTINEL")
+                storage.save_message(conversation_id, "user", "Original unassociated retry target.")
+                storage.save_message(conversation_id, "assistant", "OLD_UNSCOPED_ASSISTANT_AFTER_TARGET")
+                selected = storage.get_latest_user_message(conversation_id)
+                self.assertIsNone(selected["project_key"])
+                edited_message = (
+                    "Edited retry: what did we discuss in our previous conversation "
+                    "about the design review?"
+                )
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message=edited_message,
+                    provider="groq",
+                    model="selected-model",
+                    retry_without_saving=True,
+                )
+
+                def execute(name, arguments):
+                    executed_tools.append((name, arguments))
+                    if name == "mcp_search_conversations":
+                        return (
+                            "Title: Prior design review\n"
+                            "Conversation ID: external-history-conversation\n"
+                            "Excerpts: previous design review"
+                        )
+                    if name == "mcp_get_conversation_history":
+                        return "UNSCOPED_EXTERNAL_HISTORY_SENTINEL"
+                    return "LOCAL_TIME"
+
+                with ExitStack() as stack:
+                    reservation = stack.enter_context(patch.object(
+                        chat, "reserve_retry_snapshot",
+                        wraps=storage.reserve_retry_snapshot,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_provider_client", return_value=fake_client,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "get_all_tool_definitions", return_value=history_tools,
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "select_initial_tools",
+                        side_effect=lambda message, definitions, **kwargs: (
+                            list(definitions), "full",
+                        ),
+                    ))
+                    stack.enter_context(patch.object(
+                        chat, "execute_tool", side_effect=execute,
+                    ))
+                    for context in (
+                        patch.object(chat, "save_provider_headers"),
+                        patch.object(chat, "append_execution_event", return_value=1),
+                        patch.object(chat, "start_execution"),
+                        patch.object(chat, "record_provider_request"),
+                        patch.object(chat, "record_usage"),
+                        patch.object(chat, "record_turn_usage"),
+                    ):
+                        stack.enter_context(context)
+
+                    response = chat.chat(request)
+                    chunks = self._consume_stream(response)
+                    self.assertFalse(any("[Error:" in chunk for chunk in chunks), "".join(chunks))
+
+                rendered = str(captured["arguments"]["messages"])
+                self.assertIn(edited_message, rendered)
+                self.assertIn("UNSCOPED_PRIOR_USER_SENTINEL", rendered)
+                self.assertIn("UNSCOPED_PRIOR_ASSISTANT_SENTINEL", rendered)
+                self.assertIn("UNSCOPED_EXTERNAL_HISTORY_SENTINEL", rendered)
+                supplied_tool_names = {
+                    item["function"]["name"]
+                    for item in captured["arguments"].get("tools", [])
+                }
+                self.assertTrue(history_tool_names.issubset(supplied_tool_names))
+                invoked_tool_names = {name for name, _ in executed_tools}
+                self.assertTrue(history_tool_names.issubset(invoked_tool_names))
+                self.assertIsNone(reservation.call_args.kwargs["project_key"])
+                stored = storage.get_conversation(
+                    conversation_id, include_project_metadata=True,
+                )
+                self.assertEqual(stored["messages"][-1]["content"], "safe generated response")
+                self.assertIsNone(stored["messages"][-1]["project_key"])
 
 
 if __name__ == "__main__":
