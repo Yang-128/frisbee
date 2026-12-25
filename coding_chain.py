@@ -258,8 +258,8 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
         try:
             # Recheck the current published free listing, even for the default.
             if is_developer_only_model(model):
-                # Hydrogen's project, billing and quota checks ran before source access;
-                # the adapter rechecks immediately before each inference dispatch.
+                # Hydrogen model visibility was checked before source access;
+                # Google enforces account quota at every inference dispatch.
                 if not hydrogen_selected:
                     authorize(selection)
             else:

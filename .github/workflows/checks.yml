@@ -92,6 +92,18 @@ jobs:
             exit 1
           fi
 
+      - name: Upload generated maps for the Free Tier refactor
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-repository-maps
+          path: |
+            docs/REPOSITORY_MAP.md
+            docs/DEPENDENCY_MAP.md
+            docs/FUNCTION_INDEX.md
+            docs/FEATURE_CODE_MAP.md
+          if-no-files-found: error
+
   coding-image:
     name: Coding worker image (production build + full suite; ${{ matrix.platform }})
     needs: coding-lock
