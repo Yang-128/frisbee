@@ -3,7 +3,7 @@ name: Project checks
 on: [push, pull_request]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   coding-lock:
@@ -77,19 +77,6 @@ jobs:
 
       - name: Regenerate repository indexes
         run: python scripts/generate_code_map.py
-      - name: Commit generated repository indexes on the refactor branch
-        if: github.event_name == 'push' && github.ref == 'refs/heads/refactor/free-tier-only-and-hydrogen'
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/REPOSITORY_MAP.md docs/DEPENDENCY_MAP.md docs/FUNCTION_INDEX.md docs/FEATURE_CODE_MAP.md
-          if ! git diff --cached --quiet; then
-            git commit -m "Regenerate repository indexes"
-            git push origin "HEAD:refactor/free-tier-only-and-hydrogen"
-          fi
-
       - name: Verify generated repository indexes
         shell: bash
         run: |
