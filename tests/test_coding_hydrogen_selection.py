@@ -177,7 +177,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         from github_coding import make_public_source_authorization
 
         now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
-        expired_created_at = (now - timedelta(hours=20, seconds=1)).isoformat()
+        expired_created_at = (now - timedelta(days=6, seconds=1)).isoformat()
 
         revision = "a" * 40
         source_files = {
@@ -274,7 +274,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
 
         now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
         fresh = (now - timedelta(hours=2)).isoformat()
-        expired = (now - timedelta(hours=20)).isoformat()
+        expired = (now - timedelta(days=6)).isoformat()
         future = (now + timedelta(seconds=1)).isoformat()
         revision = "a" * 40
         source_files = {
@@ -636,7 +636,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         approval = html.index('id="approved"')
         self.assertLess(disclosure, approval)
         self.assertIn("Cloud Billing disabled", html)
-        self.assertIn("the model list; it does not query your Cloud Billing account", html)
+        self.assertIn("Google's model list; it does not query your Cloud Billing account", html)
         self.assertIn("explicit Google terms acknowledgement required", html)
         self.assertIn("at least 18", html)
         self.assertIn("not consumer use", html)
