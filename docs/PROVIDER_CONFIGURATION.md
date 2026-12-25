@@ -69,7 +69,9 @@ validation cannot commit against a changed or removed profile or restore a
 credential after disconnection. The update first snapshots the exact credential
 state, then invalidates the credential and atomically replaces the registry.
 If registry persistence fails, the prior endpoint and credential state are
-restored. Deletion follows the
+restored. Inference client construction also snapshots the current endpoint and
+its session/Keychain credential under the same lifecycle lock, preventing an
+endpoint update and reconnect from pairing a new key with an old URL. Deletion follows the
 same compensating transaction: a failed registry commit restores the prior
 credential. If Keychain rollback itself cannot be confirmed, the API reports
 a storage failure and requires the connection to be revalidated before use.

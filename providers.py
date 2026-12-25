@@ -44,6 +44,7 @@ from provider_keychain import (
 from openai import OpenAI
 from custom_api_connections import (
     CustomAPIConnectionError,
+    LOCK as CUSTOM_API_CONNECTION_LOCK,
     custom_api_model_records,
     get_custom_api_connection,
     list_custom_api_connections,
@@ -382,7 +383,7 @@ def credential_status(provider):
     }
 
 
-def provider_key(provider):
+def _provider_key_unlocked(provider, config):
     if provider in SESSION_PROVIDER_KEYS:
         return SESSION_PROVIDER_KEYS[provider]
 
@@ -394,10 +395,23 @@ def provider_key(provider):
     if saved:
         return saved["key"]
 
-    config = provider_config(provider)
     if not config or not config.get("api_key"):
         return ""
     return os.getenv(config["api_key"], "").strip()
+
+
+def provider_key(provider):
+    config = provider_config(provider)
+    if config is not None and config.get("custom_api"):
+        # Pair custom credentials with the same lifecycle boundary used by
+        # endpoint changes, deletion, and disconnect. A credential read must
+        # never straddle a profile mutation.
+        with CUSTOM_API_CONNECTION_LOCK:
+            current = provider_config(provider)
+            if current is None or not current.get("custom_api"):
+                return ""
+            return _provider_key_unlocked(provider, current)
+    return _provider_key_unlocked(provider, config)
 
 
 def provider_preference(provider):
@@ -425,27 +439,40 @@ def get_provider_client(provider_name):
     if config is None:
         raise ValueError("Unsupported provider")
 
+    if config.get("custom_api"):
+        # Endpoint and credential must come from one profile lifecycle
+        # snapshot. Otherwise an endpoint update/reconnect between the first
+        # config read and the key read could pair a new key with an old URL.
+        with CUSTOM_API_CONNECTION_LOCK:
+            config = provider_config(provider_name)
+            if config is None or not config.get("custom_api"):
+                raise ValueError("This custom API connection was removed.")
+            if not config["custom_record"]["enabled"]:
+                raise ValueError("This provider is disabled or removed.")
+            api_key = provider_key(provider_name)
+            if not api_key:
+                raise ValueError(f"{config['name']} API key is not configured")
+
+            # DNS policy is enforced at each TCP connection. HTTPX/HTTPcore
+            # retain the original origin hostname for TLS verification/SNI.
+            return OpenAI(
+                api_key=api_key,
+                base_url=config["base_url"],
+                http_client=httpx.Client(
+                    transport=ValidatedHTTPTransport(),
+                    follow_redirects=False,
+                    trust_env=False,
+                ),
+                timeout=45.0,
+                max_retries=0,
+            )
+
     if not provider_enabled(provider_name):
         raise ValueError("This provider is disabled or removed.")
 
     api_key = provider_key(provider_name)
     if not api_key:
         raise ValueError(f"{config['name']} API key is not configured")
-
-    if config.get("custom_api"):
-        # DNS policy is enforced at each TCP connection. HTTPX/HTTPcore retain
-        # the original origin hostname for TLS certificate verification/SNI.
-        return OpenAI(
-            api_key=api_key,
-            base_url=config["base_url"],
-            http_client=httpx.Client(
-                transport=ValidatedHTTPTransport(),
-                follow_redirects=False,
-                trust_env=False,
-            ),
-            timeout=45.0,
-            max_retries=0,
-        )
 
     if provider_name == "gemini":
         return OpenAI(

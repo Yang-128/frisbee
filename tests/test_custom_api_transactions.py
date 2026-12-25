@@ -255,6 +255,66 @@ class CustomAPITransactionTests(unittest.TestCase):
         )
 
 
+    def test_custom_provider_client_captures_endpoint_and_credential_atomically(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        connection_id = self.record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "old-endpoint-key"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+
+        initial_config_captured = threading.Event()
+        release_config = threading.Event()
+        original_provider_config = providers.provider_config
+        call_count = 0
+
+        def pause_after_initial_config(provider):
+            nonlocal call_count
+            config = original_provider_config(provider)
+            call_count += 1
+            if call_count == 1:
+                initial_config_captured.set()
+                if not release_config.wait(5):
+                    raise AssertionError("profile snapshot barrier was not released")
+            return config
+
+        with (
+            patch.object(
+                providers, "provider_config", side_effect=pause_after_initial_config
+            ),
+            patch.object(app, "read_saved_credential", return_value=None),
+            patch.object(app, "delete_saved_credential"),
+            patch.object(providers, "OpenAI") as sdk,
+            patch.object(providers, "ValidatedHTTPTransport"),
+            patch.object(providers.httpx, "Client"),
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            future = executor.submit(
+                providers.get_provider_client, connection_id
+            )
+            self.assertTrue(
+                initial_config_captured.wait(5),
+                "inference did not capture the initial profile",
+            )
+
+            # Complete the endpoint mutation and simulate a successful
+            # reconnect before the in-flight client construction resumes.
+            app.update_custom_api_connection_endpoint(
+                connection_id,
+                self.request,
+                self.payload(base_url="https://new-endpoint.example.net/v2"),
+            )
+            providers.SESSION_PROVIDER_KEYS[connection_id] = "new-endpoint-key"
+            providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+            release_config.set()
+            future.result(timeout=5)
+
+        self.assertEqual(
+            sdk.call_args.kwargs["base_url"],
+            "https://new-endpoint.example.net/v2",
+        )
+        self.assertEqual(sdk.call_args.kwargs["api_key"], "new-endpoint-key")
+
     def test_disconnect_keychain_failure_restores_session_and_saved_credentials(self):
         connection_id = self.record["id"]
         providers.SESSION_PROVIDER_KEYS[connection_id] = "session-key"
