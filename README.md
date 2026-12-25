@@ -178,6 +178,8 @@ For a live MCP integration smoke test, use the project environment to discover t
 
 ## Developer documentation
 
+Start with [AGENTS.md](AGENTS.md) for universal contributor and coding-agent instructions, then read [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for durable project context. The [`scripts/export_ai_context.py`](scripts/export_ai_context.py) exporter, described in `PROJECT_CONTEXT.md`, can prepare a reviewed, committed-document context packet for a chat model.
+
 - [Documentation index](docs/README.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Repository map](docs/REPOSITORY_MAP.md)

@@ -10,11 +10,43 @@
 6. Before persisting the new turn, `intent_assessment.py` first checks for a reply to a pending single-question clarification in the existing transcript. Otherwise it makes one bounded, tool-free assessment request using the already-selected provider client and model. Assessment errors fail open.
 7. If a material detail is missing, `chat.py` persists the user message, any validated document content, and one assistant question, then returns plain text without creating an execution run. The document is stored with its original message but omitted from public conversation reads.
 8. If the user answers a pending clarification, the original request, accumulated answers, and any document attached to the original message are restored into the normal execution path.
-9. Conversation history is loaded from `storage.py` and converted into provider messages.
-10. Requested tools are filtered against available definitions and the current selection/permission rules.
-11. Provider output is streamed and tool calls are processed when returned.
-12. Tool execution passes through `tools.py`; MCP calls go through `mcp_client.py` to `mcp_server.py`.
-13. The backend streams text to the frontend, records assessment and generation usage, and persists the assistant response.
+9. Once the request is ready for normal execution, `chat.py` creates a durable execution record in `storage.py` before provider generation. Clarification-only turns return before this step.
+10. The executing response includes an `X-Run-ID` header and `X-Progress-Protocol: 1`; the original streamed response body remains compatible with legacy clients.
+11. Conversation history is loaded from `storage.py` and converted into provider messages.
+12. Requested tools are filtered against available definitions and the current selection/permission rules.
+13. Provider output is streamed and tool calls are processed when returned.
+14. Tool execution passes through `tools.py`; MCP calls go through `mcp_client.py` to `mcp_server.py`.
+15. Execution lifecycle and progress events are persisted with ordered per-run sequence numbers. The browser polls `GET /api/executions/{run_id}` and advances from its last seen sequence.
+16. The backend streams text to the frontend, records assessment and generation usage, and persists the assistant response.
+
+## Execution progress and recovery
+
+    Browser
+      | POST /api/chat
+      v
+    chat.py
+      | assess intent; clarification may return without a run
+      | create run only when the request is ready for execution
+      v
+    storage.py (execution run + ordered events)
+      ^ 
+      | append lifecycle/tool/approval events
+      |
+    chat.py ---- tools.py ---- MCP client/server
+      |
+      | X-Run-ID + X-Progress-Protocol
+      v
+    Browser polls GET /api/executions/{run_id}
+
+    Reopen conversation
+      |
+      v
+    GET /api/conversations/{conversation_id}/execution
+      |
+      v
+    Restore latest run status and progress
+
+The event stream stores safe status details and tool names, not tool arguments, prompts, tool outputs, credentials, or raw provider errors. On backend restart, runs that were still running are marked interrupted. Runs waiting for approval remain visible. The original chat text stream is retained for clients that do not consume progress events. Clarification-only turns do not create an execution run.
 
 ## Tool execution
 
@@ -80,7 +112,7 @@ Configured scopes include Calendar events, Google Tasks access (including approv
 
 ## Persistence
 
-- Conversations, messages and usage: `storage.py`.
+- Conversations, messages, usage, execution runs and execution events: `storage.py`.
 - Pending Calendar actions: `calendar_approval.py`.
 - Pending Gmail messages: `gmail_approval.py`.
 - Runtime paths and environment file location: `runtime.py`.

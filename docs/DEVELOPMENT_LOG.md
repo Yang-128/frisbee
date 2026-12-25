@@ -435,6 +435,15 @@ Prioritize reliable everyday workflows before native distribution, the extension
 - #19 remains a distinct open provider-adapter architecture objective; provider credentials/onboarding from #130 are only groundwork.
 - No branch was rebased or rewritten, no PR was merged, and no application source code or runtime tests were changed/run in this GitHub-only status refresh.
 
+## 2026-12-07 — Integrate portable context and execution documentation (#148/#153)
+
+- Created a fresh documentation integration branch from current `main` at `9c955224f9aaeb681f1125a41c779bef9fc6528b`; the stale source branches for #148 and #153 were left unchanged.
+- Carried forward the reviewed #153 canonical context, universal agent instructions, concise Copilot entry point, allowlisted context exporter and offline tests, and dedicated two-agent workflow.
+- Reconciled #148's execution lifecycle material into the current architecture/data-flow docs while preserving the #149 intent-clarification path: a clarification-only turn returns without creating an execution run; normal execution creates a run before provider generation.
+- Added the #30 execution progress/recovery history to this log and documented the issue-completion gate in the developer documentation index.
+- Root README additions are limited to links/instructions for the canonical context and exporter; current provider-key guidance and product description on `main` are preserved.
+- GitHub Actions PR run [47945784470](https://github.com/Yang-128/my-ai-agent/actions/runs/47945784470) completed successfully on integration head `3e6fe532b60099e3406826f6d44d32431d3a98cd` (`Project checks`). Local tests and `.venv/bin/python scripts/check.py` were not run in this GitHub-only session. Agent B's fresh review of the combined PR remains required. The #149 two-session pilot and maintainer acceptance remain separate #151 criteria; no PR is merged by this entry.
+
 ## 2026-12-07 — Issue #130 provider setup and credential audit
 
 - Audited merged PR #130, its changed files, the related issues #19, #71, #72, #75 and #128, Phase 3 parent #22, and the current provider implementation and documentation on `main`.
@@ -480,6 +489,16 @@ Prioritize reliable everyday workflows before native distribution, the extension
 - Gemini excludes only the exact account-reported failing IDs `gemini-3.8-flash` and `gemini-3.7-flash`; distinct models such as a live-listed Flash-Lite variant are not dropped by a broad prefix rule. Canonical `baseModelId` is matched against the app-compatible endpoint's paginated list.
 - Retain Groq models according to the authenticated active-model list and documented tool support; add image capability for Qwen 3.6/3.8 and Muse Spark Open when those IDs remain active for the account.
 - Added regression coverage for paid OpenRouter models, image-priced text chat, expired versus future retirement, Gemini compatibility-list pagination, and active Groq model capability variations. GitHub Actions Project checks #725 passed on implementation commit `1fbd28484c713fcdf128f15c3d6fee5f2be2946a` (231 tests).
+
+## 2026-11-29 — Issue #30: execution progress and recovery
+
+- Merged the execution-progress implementation from PR #147.
+- Chat requests that proceed to normal execution create durable execution records with run IDs and ordered lifecycle/progress events.
+- The frontend polls execution status and can restore the latest run status when a conversation is reopened.
+- Server restarts mark previously running executions as interrupted while approval-waiting executions remain visible.
+- Preserved the legacy plain-text chat response stream and added run/progress response headers.
+- The merged PR #147 CI run passed 126 tests, Python compilation, and JavaScript syntax checks; this is historical verification for that implementation commit, not a new test run for the documentation integration.
+- The current data-flow guide also documents that clarification-only turns return before execution-run creation.
 
 ## 2026-11-18 — Day 6 documentation system
 
@@ -590,3 +609,7 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Preserved the vanilla JavaScript frontend, all existing coding-page DOM IDs, backend routes, provider configuration, chat orchestration, persistence, and approval behavior. No new runtime dependencies or static assets were introduced.
 - Kept the main page at 340 lines and appended the visual layer to the existing stylesheet so existing generated feature-map line references remain stable; no generated repository indexes were changed.
 - Validation performed: verified all 49 existing coding-page DOM IDs remain present, and verified the main HTML line count is unchanged. A browser-based visual check and the repository test suite were not available in this remote editing environment; CI verification is pending.
+
+## Issue completion gate
+
+Before closing a GitHub issue, ensure the implementation has passed relevant checks, the development log records the issue and actual verification results, and necessary feature/architecture/data-flow documentation has been updated and merged with the implementation. Regenerate and review generated indexes after source changes. Do not close an issue based solely on a partial implementation or a documentation-only proposal.
