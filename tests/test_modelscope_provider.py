@@ -16,6 +16,10 @@ class FakeModelScopeHTTPError(Exception):
 
 class ModelScopeDiscoveryTests(unittest.TestCase):
     def _discover(self, page_or_error, strict=True):
+        # Each test supplies a different fake response while using the same
+        # sentinel token. Do not let a prior test's successful catalog mask it.
+        with providers._model_catalog_cache_lock:
+            providers._model_catalog_cache.clear()
         client = SimpleNamespace(
             models=SimpleNamespace(
                 list=Mock(side_effect=page_or_error)
