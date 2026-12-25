@@ -1072,6 +1072,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 328 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races.paused_validation` |
 | 360 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races.paused_delete_validation` |
 | 394 | function | `CustomAPITransactionTests.test_originless_get_and_custom_credential_races.paused_disconnect_validation` |
+| 423 | function | `CustomAPITransactionTests.test_same_origin_custom_connection_crud_routes_and_reject_cross_origin_mutations` |
+| 424 | function | `CustomAPITransactionTests.test_same_origin_custom_connection_crud_routes_and_reject_cross_origin_mutations.request` |
 
 ### `tests/test_custom_api_transport.py`
 
