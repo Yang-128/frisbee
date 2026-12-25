@@ -93,7 +93,7 @@ These bounded patterns are not comprehensive DLP and cannot prove arbitrary sour
 
 ### Interaction retention and recovery
 
-The [Gemini API Interactions documentation](https://ai.google.dev/gemini-api/docs/interactions#data-storage-retention) documents a seven-day retention period for stored Interactions. Frisbee uses `store=true` and stops reusing a provider cursor after six days, retaining a one-day safety margin. The timestamp comes from Google's Interaction creation metadata when available, otherwise from the request-start time as a conservative lower bound. Status updates cannot refresh it. On resume, every checkpoint-history record is checked; incomplete, malformed, future-dated or expired cursor fields are removed together. The local workspace checkpoint remains the recovery source, so completed host-side edits are not replayed.
+The [Gemini Developer API Interactions documentation](https://ai.google.dev/gemini-api/docs/interactions#data-storage-retention) documents a **one-day retention period for Free Tier stored Interactions** (the 55-day period applies to Paid Tier). Frisbee uses `store=true` and stops reusing a provider cursor after 20 hours, retaining a four-hour safety margin. The timestamp comes from Google's Interaction creation metadata when available, otherwise from the request-start time as a conservative lower bound. Status updates cannot refresh it. On resume, every checkpoint-history record is checked; incomplete, malformed, future-dated or expired cursor fields are removed together. The local workspace checkpoint remains the recovery source, so completed host-side edits are not replayed.
 
 ## Free-model continuation and saved sessions
 

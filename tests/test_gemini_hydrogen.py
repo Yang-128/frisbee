@@ -221,12 +221,13 @@ class GeminiHydrogenFreeTierTests(unittest.TestCase):
                 with self.assertRaises(HydrogenFreeTierError):
                     assert_safe_snapshot({path: text})
 
-    def test_cursor_freshness_uses_six_day_local_safety_window(self):
+    def test_cursor_freshness_uses_twenty_hour_local_safety_window(self):
         now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
         cases = (
-            (timedelta(days=5, hours=23), True),
-            (timedelta(days=6), False),
-            (timedelta(days=6, seconds=1), False),
+            (timedelta(hours=19, minutes=59, seconds=59), True),
+            (timedelta(hours=20), False),
+            (timedelta(hours=20, seconds=1), False),
+            (timedelta(days=1), False),
             (-timedelta(seconds=1), False),
         )
         for age, expected in cases:

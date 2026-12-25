@@ -255,9 +255,10 @@ _INTERACTION_STATUSES = frozenset({
     "in_progress", "requires_action", "completed", "failed", "cancelled",
     "incomplete", "budget_exceeded", "queued", "idle", "requires_continuation",
 })
-# Google documents a seven-day TTL for stored Interactions. Retain a one-day
-# safety margin, then restart from the durable local workspace checkpoint.
-INTERACTION_CURSOR_MAX_AGE = timedelta(days=6)
+# Google's Gemini Developer API Interactions documentation gives Free Tier
+# stored Interactions a one-day TTL. Keep a four-hour margin and resume from
+# the durable local workspace checkpoint after twenty hours.
+INTERACTION_CURSOR_MAX_AGE = timedelta(hours=20)
 
 
 def _utc_now():
