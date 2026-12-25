@@ -63,10 +63,6 @@
 - `tools`
 - `workflows`
 
-### `custom_api_connections.py`
-
-- `runtime`
-
 ### `coding_agent.py`
 
 - `providers`
@@ -102,6 +98,10 @@
 ### `coding_sandbox/worker.py`
 
 - `policy`
+
+### `custom_api_connections.py`
+
+- `runtime`
 
 ### `external_development.py`
 
