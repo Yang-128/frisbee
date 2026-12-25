@@ -950,7 +950,7 @@ def get_available_models(provider_name, *, strict=False):
     with _model_catalog_cache_lock:
         expired = [
             key for key, item in _model_catalog_cache.items()
-            if item["expires_at"] <= cached_at
+            if item["stale_expires_at"] <= cached_at
         ]
         for key in expired:
             _model_catalog_cache.pop(key, None)
