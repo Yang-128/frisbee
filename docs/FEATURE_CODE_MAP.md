@@ -26,32 +26,32 @@
 
 ### Frontend behavior — `static/app.js`
 
-- **L2493** Page navigation: `async function showUsage() {`
-- **L2508** Return navigation: `function showChat() {`
-- **L2523** Reset countdown renderer: `function updateResetCountdowns() {`
-- **L2567** Usage data loading and rendering: `async function refreshUsage() {`
-- **L2576** Usage API request: `const refreshResponse = await fetch("/api/usage/refresh", {`
-- **L2585** Usage API request: `const response = await fetch("/api/usage");`
-- **L2637** Daily quota status: `function isDailyLimitReached(item) {`
-- **L2650** Quota availability check: `function hasKnownDailyLimit(item) {`
-- **L2757** Quota formatting: `function quotaText(used, limit) {`
-- **L2872** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
-- **L2896** Refresh event: `.addEventListener("click", refreshUsage);`
+- **L2494** Page navigation: `async function showUsage() {`
+- **L2509** Return navigation: `function showChat() {`
+- **L2524** Reset countdown renderer: `function updateResetCountdowns() {`
+- **L2568** Usage data loading and rendering: `async function refreshUsage() {`
+- **L2577** Usage API request: `const refreshResponse = await fetch("/api/usage/refresh", {`
+- **L2586** Usage API request: `const response = await fetch("/api/usage");`
+- **L2638** Daily quota status: `function isDailyLimitReached(item) {`
+- **L2651** Quota availability check: `function hasKnownDailyLimit(item) {`
+- **L2758** Quota formatting: `function quotaText(used, limit) {`
+- **L2873** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
+- **L2897** Refresh event: `.addEventListener("click", refreshUsage);`
 
 ### Backend API and refresh — `app.py`
 
-- **L1154** Usage route: `@app.get("/api/usage")`
-- **L1155** Usage API handler: `def daily_usage():`
-- **L1157** Storage interaction: `"daily": get_daily_usage(),`
-- **L1158** Storage interaction: `"turns": get_turn_usage()`
-- **L1161** OpenRouter quota lookup: `def refresh_openrouter_usage():`
-- **L1174** Usage route: `@app.post("/api/usage/refresh")`
-- **L1175** Provider refresh handler: `def refresh_usage():`
-- **L1190** Storage interaction: `record_usage(`
-- **L1214** Storage interaction: `record_usage(`
-- **L1231** Storage interaction: `"usage": get_daily_usage(),`
-- **L1232** Storage interaction: `"turns": get_turn_usage()`
-- **L1236** Provider header parser: `def _int_header(headers, name):`
+- **L1269** Usage route: `@app.get("/api/usage")`
+- **L1270** Usage API handler: `def daily_usage():`
+- **L1272** Storage interaction: `"daily": get_daily_usage(),`
+- **L1273** Storage interaction: `"turns": get_turn_usage()`
+- **L1276** OpenRouter quota lookup: `def refresh_openrouter_usage():`
+- **L1289** Usage route: `@app.post("/api/usage/refresh")`
+- **L1290** Provider refresh handler: `def refresh_usage():`
+- **L1305** Storage interaction: `record_usage(`
+- **L1329** Storage interaction: `record_usage(`
+- **L1346** Storage interaction: `"usage": get_daily_usage(),`
+- **L1347** Storage interaction: `"turns": get_turn_usage()`
+- **L1351** Provider header parser: `def _int_header(headers, name):`
 
 ### Usage persistence and aggregation — `storage.py`
 
@@ -143,9 +143,9 @@
 ## Provider configuration, custom API connections, and ModelScope
 
 - **Provider discovery and routing:** `providers.py` owns provider registration, account model discovery, and the selected provider/model capability resolver. `app.py` exposes provider and free-model catalogs; ModelScope catalog failures remain distinguishable from a valid empty account catalog, and ModelScope's catalog classification stays `available` rather than `free`.
-- **Custom connection registry:** `custom_api_connections.py` validates normalized HTTPS endpoint metadata and persists profiles through a size-bounded, owner-only atomic registry. The registry contains no credentials. `app.py` holds the registry lock across credential/registry mutations and compensates endpoint replacement or deletion when a registry commit fails.
+- **Custom connection registry:** `custom_api_connections.py` validates normalized HTTPS endpoint metadata and persists profiles through a size-bounded, owner-only atomic registry. The registry contains no credentials. `app.py` validates credentials outside the registry lock, then rechecks profile identity, endpoint, and a lifecycle generation before committing. Endpoint replacement, deletion, and disconnection invalidate in-flight validations under the shared lifecycle lock; profile mutations retain compensating credential rollback when registry persistence fails.
 - **Credential and inference transport:** `provider_credentials.py` and `providers.py` both construct `ValidatedHTTPTransport` for custom endpoint requests. `custom_api_transport.py` resolves all A/AAAA answers for each new TCP connection, rejects the entire answer set if any address is restricted, and connects to a validated numeric IP while preserving the original TLS hostname/SNI. Redirects, environment proxies, and unchecked retries are disabled.
-- **Chat capability enforcement:** `chat.py` resolves the selected model's current capabilities before constructing provider requests. Unsupported models receive neither `tools` nor `tool_choice`; provider responses containing unsolicited tool calls are rejected before tool execution. Custom connection edits invalidate frontend catalog/model selection state.
+- **Chat capability enforcement:** `providers.py` caches successful account catalogs for a bounded interval keyed by provider and a one-way credential fingerprint. A transient non-ModelScope metadata failure may permit text-only inference for a safe configured model with tools and images disabled; a successful catalog exclusion remains authoritative, while ModelScope account-catalog and authentication errors remain explicit. `app.py` loads independent provider-status catalogs concurrently. `chat.py` fails closed for unverified tool and image capabilities and rejects unsolicited tool calls before execution. Custom connection edits invalidate frontend catalog/model selection state.
 - **ModelScope capability evidence:** `providers.py` uses authoritative per-model metadata where present and an explicit, exact-ID Qwen image registry otherwise. Unknown image and tool capabilities are false; no model-family prefix is treated as proof. The provider's account catalog is not represented as universally free.
 - **Regression coverage:** `tests/test_custom_api_transport.py`, `tests/test_custom_api_transactions.py`, `tests/test_modelscope_provider.py`, `tests/test_custom_api_connections.py`, and `tests/test_chat_intent_assessment.py` cover DNS/IP classes, DNS rebinding and mixed answers, TLS SNI, failed credential/registry mutations, account catalog errors, capability metadata, and actual chat request construction.
 

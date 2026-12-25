@@ -244,6 +244,7 @@
 ### `tests/test_chat_intent_assessment.py`
 
 - `chat`
+- `providers`
 - `storage`
 - `workplace_memory`
 
