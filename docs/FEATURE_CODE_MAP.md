@@ -158,8 +158,8 @@
 - **L106** Public source/checkpoint snapshot screening: `def assert_safe_snapshot(files):`
 - **L124** Function argument and tool-output screening: `def safe_tool_result(value):`
 - **L189** Read-only API-key model-list availability check: `def verify_free_tier_model(api_key, *, http_get=None):`
-- **L348** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
-- **L427** Streaming, function calling, and host-managed continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
+- **L349** Official Google GenAI Interactions adapter: `class GeminiHydrogenFreeAdapter:`
+- **L428** Streaming, function calling, and host-managed continuation: `def create(self, model, messages, tools, *, tool_choice="auto", max_tokens=4096, temperature=0):`
 
 ### Coding route authorization and data boundary — `coding_routes.py`
 

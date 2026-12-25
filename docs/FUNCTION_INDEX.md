@@ -379,21 +379,21 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 241 | function | `_get` |
 | 245 | function | `_plain` |
 | 254 | constant | `_INTERACTION_STATUSES` |
-| 260 | constant | `INTERACTION_CURSOR_MAX_AGE` |
-| 263 | function | `_utc_now` |
-| 267 | function | `_parse_interaction_created_at` |
-| 279 | function | `interaction_cursor_is_fresh` |
-| 297 | function | `_cursor_created_at` |
-| 323 | function | `_validated_continuation_cursor` |
-| 334 | class | `CompatMessage` |
-| 335 | function | `CompatMessage.__init__` |
-| 338 | function | `CompatMessage.model_dump` |
-| 348 | class | `GeminiHydrogenFreeAdapter` |
-| 350 | function | `GeminiHydrogenFreeAdapter.__init__` |
-| 384 | function | `GeminiHydrogenFreeAdapter._sdk` |
-| 398 | function | `GeminiHydrogenFreeAdapter._tools` |
-| 411 | function | `GeminiHydrogenFreeAdapter._verify_public_source` |
-| 427 | function | `GeminiHydrogenFreeAdapter.create` |
+| 261 | constant | `INTERACTION_CURSOR_MAX_AGE` |
+| 264 | function | `_utc_now` |
+| 268 | function | `_parse_interaction_created_at` |
+| 280 | function | `interaction_cursor_is_fresh` |
+| 298 | function | `_cursor_created_at` |
+| 324 | function | `_validated_continuation_cursor` |
+| 335 | class | `CompatMessage` |
+| 336 | function | `CompatMessage.__init__` |
+| 339 | function | `CompatMessage.model_dump` |
+| 349 | class | `GeminiHydrogenFreeAdapter` |
+| 351 | function | `GeminiHydrogenFreeAdapter.__init__` |
+| 385 | function | `GeminiHydrogenFreeAdapter._sdk` |
+| 399 | function | `GeminiHydrogenFreeAdapter._tools` |
+| 412 | function | `GeminiHydrogenFreeAdapter._verify_public_source` |
+| 428 | function | `GeminiHydrogenFreeAdapter.create` |
 
 ### `github_coding.py`
 
@@ -1385,16 +1385,16 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 183 | function | `GeminiHydrogenFreeTierTests.test_secret_and_private_key_content_is_rejected` |
 | 196 | function | `GeminiHydrogenFreeTierTests.test_personal_information_is_rejected` |
 | 207 | function | `GeminiHydrogenFreeTierTests.test_public_source_snapshot_rejects_sensitive_paths_and_contents` |
-| 224 | function | `GeminiHydrogenFreeTierTests.test_cursor_freshness_uses_six_day_local_safety_window` |
-| 237 | function | `GeminiHydrogenFreeTierTests.test_history_screens_content_and_discards_an_incomplete_cursor_as_a_unit` |
-| 256 | function | `GeminiHydrogenFreeTierTests.test_history_rejects_secret_bearing_tool_output` |
-| 271 | function | `GeminiHydrogenFreeTierTests.test_streaming_uses_declared_client_function_tools_and_provider_usage` |
-| 302 | function | `GeminiHydrogenFreeTierTests.test_function_result_continues_the_same_interaction` |
-| 340 | function | `GeminiHydrogenFreeTierTests.test_decode_continuation_is_paced_once_per_minute_and_reuses_valid_cursor` |
-| 367 | function | `GeminiHydrogenFreeTierTests.test_public_source_is_revalidated_before_each_continuation_hop` |
-| 387 | function | `GeminiHydrogenFreeTierTests.test_revoked_public_source_stops_before_provider_dispatch` |
-| 397 | function | `GeminiHydrogenFreeTierTests.test_provider_429_is_not_retried_or_fallen_back` |
-| 414 | function | `GeminiHydrogenFreeTierTests.test_adapter_rejects_wrong_model_and_unsupported_generation_options` |
+| 224 | function | `GeminiHydrogenFreeTierTests.test_cursor_freshness_uses_twenty_hour_local_safety_window` |
+| 238 | function | `GeminiHydrogenFreeTierTests.test_history_screens_content_and_discards_an_incomplete_cursor_as_a_unit` |
+| 257 | function | `GeminiHydrogenFreeTierTests.test_history_rejects_secret_bearing_tool_output` |
+| 272 | function | `GeminiHydrogenFreeTierTests.test_streaming_uses_declared_client_function_tools_and_provider_usage` |
+| 303 | function | `GeminiHydrogenFreeTierTests.test_function_result_continues_the_same_interaction` |
+| 341 | function | `GeminiHydrogenFreeTierTests.test_decode_continuation_is_paced_once_per_minute_and_reuses_valid_cursor` |
+| 368 | function | `GeminiHydrogenFreeTierTests.test_public_source_is_revalidated_before_each_continuation_hop` |
+| 388 | function | `GeminiHydrogenFreeTierTests.test_revoked_public_source_stops_before_provider_dispatch` |
+| 398 | function | `GeminiHydrogenFreeTierTests.test_provider_429_is_not_retried_or_fallen_back` |
+| 415 | function | `GeminiHydrogenFreeTierTests.test_adapter_rejects_wrong_model_and_unsupported_generation_options` |
 
 ### `tests/test_gemini_hydrogen_provider.py`
 
