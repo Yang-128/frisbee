@@ -97,6 +97,14 @@ function selectedModels() {
   return ["model-1", "model-2", "model-3"].map(id => byId(id).value)
     .filter(Boolean).map(value => catalogModels[Number(value)]);
 }
+
+function updateApprovalDisclosure() {
+  const hydrogenSelected = selectedModels().some(model => model?.model === "gemini-4-hydrogen");
+  const general = "I reviewed the issue and public source; they contain no personal, sensitive, confidential, or secret-bearing data. I confirmed that the selected model is listed as free and that my provider account is eligible for its Free Tier.";
+  const hydrogen = " For Gemini Hydrogen, I am at least 18 and use this developer service for professional or business purposes, not consumer use. This API Client is not directed to or likely accessed by individuals under 18. I confirm that my Gemini API key belongs to an AI Studio Free Tier project with Cloud Billing disabled. I understand Google may use unpaid prompts and responses to improve its products and may have human reviewers inspect them.";
+  byId("approved-copy").textContent = general + (hydrogenSelected ? hydrogen : "") +
+    " I approve sending this task and source to the selected provider. Nothing is applied or published without separate approval.";
+}
 function verificationStatus(result) {
   const verification = result?.verification;
   if (verification?.status === "passed" && Number.isSafeInteger(verification.exit_code) && verification.exit_code === 0)
@@ -160,7 +168,7 @@ byId("discover").addEventListener("click", async () => {
       select.replaceChildren(new Option(id === "model-1" ? "Default (best free model)" : "None", ""));
       catalogModels.forEach((m, i) => {
         const label = m.developer_only
-          ? " — Free Tier price · dedicated adult developer route · confirm AI Studio Free Tier account"
+          ? " — Free Tier price · dedicated developer route · explicit Google terms acknowledgement required"
           : " — Free Tier listed";
         select.add(new Option(
           m.provider + " / " + m.name + label + " (" + m.model + ")",
@@ -170,6 +178,7 @@ byId("discover").addEventListener("click", async () => {
     }
     byId("models").hidden = false;
     byId("approved").checked = false;
+    updateApprovalDisclosure();
     byId("status").textContent = "Loaded " + (result.models || []).length + " Free Tier-listed models. " +
       ((result.unavailable || []).length ? "Discovery unavailable: " + result.unavailable.join(", ") + "." : "");
   } catch (error) { byId("status").textContent = error.message; }
@@ -185,6 +194,7 @@ byId("delete-checkpoint").addEventListener("click", async () => {
 });
 for (const id of ["model-1", "model-2", "model-3"]) byId(id).addEventListener("change", () => {
   invalidateStartConsent();
+  updateApprovalDisclosure();
 });
 byId("use-github-source").addEventListener("change", () => invalidateStartConsent());
 byId("include-workplace-memory").addEventListener("change", () => invalidateStartConsent({clearMemory: false}));
@@ -276,8 +286,8 @@ byId("start").addEventListener("click", async () => {
     busy(true);
     let models = selectedModels();
     if (!byId("model-1").value && models.length) {
-      const primary = catalogModels[0];
-      if (!primary) throw new Error("No Free Tier model is currently listed. Load the free model catalog and connect an eligible provider.");
+      const primary = catalogModels.find(model => !model.developer_only);
+      if (!primary) throw new Error("No general Free Tier model is currently listed. Select Gemini 4 Hydrogen explicitly to use its separate developer route.");
       models = [primary, ...models];
     }
     const hydrogenSelected = models.some(m => m.model === "gemini-4-hydrogen");

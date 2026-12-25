@@ -637,8 +637,11 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertLess(disclosure, approval)
         self.assertIn("Cloud Billing disabled", html)
         self.assertIn("the model list; it does not query your Cloud Billing account", html)
+        self.assertIn("explicit Google terms acknowledgement required", html)
         self.assertIn("at least 18", html)
         self.assertIn("not consumer use", html)
+        self.assertIn("Cloud Billing disabled", html)
+        self.assertIn("Default uses the first currently listed general Free Tier model. Hydrogen requires explicit selection.", html)
         self.assertIn("professional or business development", html)
         self.assertIn("never retries blindly or switches to a paid model", html)
 

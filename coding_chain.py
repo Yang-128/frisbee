@@ -72,7 +72,7 @@ def catalog(*, allow_hydrogen_free=False):
 
 
 def authorize(selection):
-    """Revalidate canonical developer-only identity and Free Tier project status."""
+    """Revalidate the exact developer-only model and current API-key visibility."""
     provider, model = selection["provider"], selection["model"]
     from providers import is_developer_only_model, provider_key, provider_enabled
     if is_developer_only_model(model):
@@ -85,7 +85,7 @@ def authorize(selection):
         verify_free_tier_model(api_key)
         return
     if not any(item["model"] == model for item in free_candidates(provider)):
-        raise CodingError("Selected model is not currently verified as free, available and tool-capable.")
+        raise CodingError("Selected model is not currently listed as free, available and tool-capable.")
 
 
 def model_interval(provider, model):
@@ -331,6 +331,6 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             break
         emit("status", {"message": "Stage incomplete; retaining checkpoint for the next authorized model."})
     if last is None:
-        raise CodingError("No selected model passed free-eligibility and quota checks. Load the free-model catalog and select an available model.")
+        raise CodingError("No selected model passed current Free Tier availability checks. Load the free-model catalog and select an available model.")
     return {**last, "checkpoint_id": identifier, "stages": history[-12:],
             "message": f"{last['status']} — {last.get('reason', '')}"}
