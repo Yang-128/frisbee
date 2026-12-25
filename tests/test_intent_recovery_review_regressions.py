@@ -207,6 +207,11 @@ class DocumentRetryRegressionTests(unittest.TestCase):
             ),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client", return_value=object()),
+            patch.object(
+                chat,
+                "get_provider_model_capabilities",
+                return_value={"available": True, "tools": True, "image": True},
+            ),
             patch.object(chat, "save_message") as save,
             patch.object(chat, "start_execution"),
             patch.object(chat, "assess_intent") as deterministic,

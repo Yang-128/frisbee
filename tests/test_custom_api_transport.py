@@ -1,6 +1,6 @@
 import socket
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpcore
 import httpx

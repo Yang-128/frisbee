@@ -165,7 +165,7 @@ def _modelscope_discovery_error(error):
     error_name = type(error).__name__.lower()
     if status in {401, 403, 402, 429}:
         messages = {
-            401: "ModelScope rejected authentication. Check the Access Token.",
+            401: "ModelScope rejected authentication. Check the account credentials.",
             403: "ModelScope denied access to the account model catalog.",
             402: "ModelScope requires eligible account credits or model access.",
             429: "ModelScope rate-limited model discovery. Try again later.",
