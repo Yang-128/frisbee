@@ -53,6 +53,7 @@ from providers import (
     get_provider_client,
     get_provider_model,
     get_provider_model_capabilities,
+    provider_key,
     ModelScopeDiscoveryError,
 )
 from intent_assessment import assess_intent, assess_intent_with_model
@@ -161,8 +162,20 @@ def execute_chat_tool(
     return execute_tool(name, arguments, provider=provider, model=model)
 
 
-def format_provider_error(error):
-    """Extract the actual provider/API failure reason."""
+def _redact_provider_secret(value, provider):
+    """Remove the selected provider credential from logs and visible errors."""
+    text = str(value)
+    try:
+        secret = provider_key(provider)
+    except Exception:
+        secret = ""
+    if secret:
+        text = text.replace(secret, "[redacted]")
+    return text
+
+
+def format_provider_error(error, provider=None):
+    """Extract a safe provider/API failure reason without echoing credentials."""
     response = getattr(error, "response", None)
     status = getattr(error, "status_code", None) or getattr(response, "status_code", None)
     payload = getattr(error, "body", None)
@@ -199,7 +212,8 @@ def format_provider_error(error):
         reason = str(error).strip() or type(error).__name__
 
     prefix = f"Provider request failed (HTTP {status})" if status else f"Provider request failed ({type(error).__name__})"
-    return f"{prefix}: {reason}"
+    rendered = f"{prefix}: {reason}"
+    return _redact_provider_secret(rendered, provider) if provider else rendered
 
 
 class ChatRequest(BaseModel):
@@ -579,7 +593,7 @@ def decide_extensions(request: ExtensionDecisionRequest):
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception as error:
-        detail = format_provider_error(error)
+        detail = format_provider_error(error, request.provider)
         print(f"Extension assessment failed [{request.provider}/{request.model}]: {detail}", flush=True)
         raise HTTPException(
             status_code=502,
@@ -859,7 +873,8 @@ def chat(request: ChatRequest):
                 # provider, timeout, or malformed-response failure.
                 print(
                     f"[INTENT ASSESSMENT] Failed open for {request.provider}/{selected_model}: "
-                    f"{type(error).__name__}: {error}",
+                    f"{type(error).__name__}: "
+                    f"{_redact_provider_secret(error, request.provider)}",
                     flush=True,
                 )
                 intent_result = {"needs_clarification": False, "intent_type": "direct"}
@@ -2307,6 +2322,10 @@ def chat(request: ChatRequest):
                 traceback.format_exc(),
                 "=" * 60,
             ]
+            details = [
+                _redact_provider_secret(detail, request.provider)
+                for detail in details
+            ]
 
             with open(
                 Path(__file__).resolve().parent / "api_debug.log",
@@ -2315,7 +2334,9 @@ def chat(request: ChatRequest):
             ) as log:
                 log.write("\n".join(details) + "\n")
 
-            error_reply = "\n\n[Error: " + format_provider_error(error) + "]"
+            error_reply = "\n\n[Error: " + format_provider_error(
+                error, request.provider
+            ) + "]"
             if not assistant_saved:
                 persisted_reply = full_reply + error_reply if full_reply else error_reply
                 if retry_reservation is not None:

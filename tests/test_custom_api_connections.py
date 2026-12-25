@@ -142,6 +142,7 @@ class CustomAPIConnectionTests(unittest.TestCase):
             "https://api.example.com/v1/../admin",
             "https://api.example.com/v1/%252e%252e/admin",
             "https://api.example.com:99999/v1",
+            "https://api.example.com:/v1",
             "https://api.example.com/v1/\nmodels",
         )
         for endpoint in endpoints:

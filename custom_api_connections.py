@@ -64,6 +64,7 @@ def validate_base_url(value):
         or parsed.password is not None
         or parsed.query
         or parsed.fragment
+        or parsed.netloc.endswith(":")
         or (port is not None and not 1 <= port <= 65535)
     ):
         raise CustomAPIConnectionError(

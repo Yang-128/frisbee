@@ -63,6 +63,19 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             }),
         )
 
+    @patch("chat.provider_key", return_value="provider-secret-sentinel")
+    def test_provider_errors_and_debug_text_redact_selected_credential(self, _key):
+        raw = "upstream echoed provider-secret-sentinel in its error body"
+        self.assertNotIn(
+            "provider-secret-sentinel",
+            chat._redact_provider_secret(raw, "custom-test"),
+        )
+        rendered = chat.format_provider_error(
+            RuntimeError(raw), "custom-test"
+        )
+        self.assertNotIn("provider-secret-sentinel", rendered)
+        self.assertIn("[redacted]", rendered)
+
     def test_clarification_is_persisted_without_starting_execution(self):
         patches = self._common_patches()
         with patches[0], patches[1], patches[2], patches[3] as save, patches[4] as start, patches[5], patch.object(
