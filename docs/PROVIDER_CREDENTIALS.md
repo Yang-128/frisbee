@@ -36,13 +36,20 @@ option does not test connectivity or guarantee chat compatibility.
 
 ## Security
 
-- Credential management is restricted to local, same-origin requests.
+- State-changing credential requests require a strict same-origin Origin
+  header. Read-only browser GET requests may omit Origin only when
+  `Sec-Fetch-Site: same-origin`; loopback client and local-host restrictions
+  remain mandatory.
 - Validation does not follow HTTP redirects; custom endpoint validation and
   inference also disable inherited environment proxies.
 - Custom endpoint requests resolve and validate DNS at the actual TCP
   connection boundary. They do not use a DNS preflight followed by an
   independent hostname resolution.
 - Credentials are not included in status responses.
+- For custom profiles, remote validation occurs outside the registry lock.
+  Credential commit reacquires the shared lifecycle lock and verifies the
+  profile identity, endpoint, and generation captured before validation.
+  Endpoint changes, deletion, or disconnection invalidate in-flight attempts.
 - Failed validation does not replace existing credentials.
 - Credentials entered through the connection form are stored in server memory by default; restarting the server clears them.
 - On macOS, users may explicitly save a credential in native Keychain instead.

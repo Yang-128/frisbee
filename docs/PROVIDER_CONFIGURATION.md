@@ -61,9 +61,15 @@ unverified.
 
 Changing a custom endpoint invalidates its existing session and Keychain
 credentials so an old key is not silently reused against a different host.
-The update first snapshots the exact credential state, then invalidates the
-credential and atomically replaces the registry. If registry persistence fails,
-the prior endpoint and credential state are restored. Deletion follows the
+Credential validation performs remote authentication without holding the
+registry lock; before saving, Frisbee reacquires the shared lifecycle lock and
+rechecks the profile ID, endpoint, and credential-generation token. Endpoint
+changes, deletion, and disconnection advance that token, so an in-flight
+validation cannot commit against a changed or removed profile or restore a
+credential after disconnection. The update first snapshots the exact credential
+state, then invalidates the credential and atomically replaces the registry.
+If registry persistence fails, the prior endpoint and credential state are
+restored. Deletion follows the
 same compensating transaction: a failed registry commit restores the prior
 credential. If Keychain rollback itself cannot be confirmed, the API reports
 a storage failure and requires the connection to be revalidated before use.
@@ -140,7 +146,10 @@ credential source. Environment credentials remain unchanged.
 
 ## Security and compatibility
 
-- Configuration mutations require local, same-origin access.
+- Configuration mutations require local access and a strict same-origin
+  Origin header. Read-only same-origin browser GET requests may omit Origin
+  only when Fetch Metadata explicitly reports `same-origin`; loopback client
+  and local-host restrictions remain mandatory.
 - Disabled providers are blocked at the backend client layer.
 - Credential storage is separate from provider configuration.
 - Native Keychain storage has been verified across processes.
@@ -158,10 +167,14 @@ credential source. Environment credentials remain unchanged.
   reserved, multicast, unspecified, and non-global destinations are rejected.
   Configuration-time URL validation is supplemental and is not the DNS
   security boundary.
-- Model capabilities are selected-model-specific. Custom profile flags are
-  explicit user assertions; ModelScope image support uses authoritative
-  catalog metadata or a documented exact-ID registry. Unknown capabilities
-  default to unsupported.
+- Model capabilities are selected-model-specific. Successful provider
+  catalogs are cached briefly with bounded expiry and credential-scoped keys.
+  Transient non-ModelScope metadata failures can leave text inference available
+  for a safe configured model, but tool and image capabilities remain false.
+  A successful authoritative catalog omission still rejects the model.
+  ModelScope authentication and account-catalog errors remain explicit.
+  Custom profile flags are local user assertions; unknown capabilities default
+  to unsupported.
 - ModelScope catalogs represent models available to the authenticated account,
   not a universally free catalog. Discovery failures are surfaced separately
   from a valid empty catalog. Pagination is followed only when the

@@ -619,3 +619,13 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Made ModelScope discovery strict for the account catalog. HTTP authentication, permission, billing, rate-limit, server, timeout, connection, malformed-response, and invalid-model-list failures are represented as safe provider-specific errors instead of successful empty catalogs. The catalog remains classified as `available`, not universally `free`.
 - Added compensating credential transactions for custom endpoint replacement and deletion. The previous Keychain and session credentials are snapshotted under the registry lock, restored when registry persistence fails, and kept associated with their original connection ID. Registry persistence failures are classified as storage failures.
 - Added adversarial regression coverage for connection-boundary DNS validation, TLS hostname preservation, capability-gated chat request bodies, ModelScope metadata and error handling, and credential/registry rollback. Full validation and generated-index verification are pending on the resulting remote candidate.
+
+
+## 2026-12-25 — PR #173 custom API and provider-catalog hardening
+
+- Corrected the custom-connection local-request boundary: browser same-origin GET requests may omit Origin only when Fetch Metadata says \`same-origin\`; state-changing requests retain strict Origin matching and loopback/local-host restrictions.
+- Replaced the model-ID delimiter bug with exact newline/CRLF/comma parsing, retaining slash, dash, dot, colon, and letter characters. Added a Node-backed regression that executes the actual frontend parser used by form submission.
+- Added lifecycle generations to custom credential connect/disconnect and profile endpoint-update/deletion paths. Remote validation remains outside the shared registry lock; commits recheck profile identity, endpoint, and generation under the lock. Disconnection clears both session and Keychain credentials, and stale validation cannot restore them.
+- Added a bounded 90-second provider-catalog cache keyed by provider and a one-way credential fingerprint. On non-ModelScope metadata failure, safe text inference may proceed with tools and images disabled; successful catalog exclusion remains authoritative, and ModelScope account-catalog errors remain explicit.
+- Changed provider status catalog loading to bounded concurrent requests and expanded focused CI coverage for transaction races, custom transport, ModelScope catalog behavior, and chat preflight.
+- Runtime and CI results are recorded after the branch checks complete; no PR approval or merge is performed.

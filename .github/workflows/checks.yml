@@ -43,9 +43,13 @@ jobs:
       - name: Run provider and custom-connection focused regressions
         run: |
           python -m unittest discover -s tests -p 'test_custom_api_connections.py' -v
+          python -m unittest discover -s tests -p 'test_custom_api_transactions.py' -v
+          python -m unittest discover -s tests -p 'test_custom_api_transport.py' -v
           python -m unittest discover -s tests -p 'test_provider_compatibility.py' -v
           python -m unittest discover -s tests -p 'test_provider_credentials.py' -v
           python -m unittest discover -s tests -p 'test_provider_configuration.py' -v
+          python -m unittest discover -s tests -p 'test_modelscope_provider.py' -v
+          python -m unittest discover -s tests -p 'test_chat_intent_assessment.py' -v
       - name: Check source and run unit tests
         run: python scripts/check.py
       - name: Upload generated repository indexes for audit

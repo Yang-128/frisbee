@@ -4,7 +4,7 @@ import unittest
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 from starlette.datastructures import URL
@@ -340,7 +340,7 @@ class CustomAPITransactionTests(unittest.TestCase):
         ):
             future = executor.submit(
                 app.connect_provider, connection_id, self.request,
-                {"key": "new-key", "persist_key": True},
+                {"key": "new-key"},
             )
             self.assertTrue(entered.wait(5), "credential validation did not start")
             app.update_custom_api_connection_endpoint(
