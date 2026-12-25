@@ -38,7 +38,7 @@ def free_candidates(provider):
 
 
 def hydrogen_free_candidate():
-    """Expose Hydrogen only after fresh project and independent operator-evidence gates pass."""
+    """Expose Hydrogen when Google's model list returns it for the configured key."""
     from providers import provider_enabled, provider_key
     from gemini_hydrogen_free import verify_free_tier_model
     api_key = provider_key("gemini")
@@ -52,7 +52,6 @@ def hydrogen_free_candidate():
         "provider": "gemini", "model": "gemini-4-hydrogen",
         "name": "Gemini 4 Hydrogen (Free Tier)",
         "context_length": 1_048_576, "free_tier": True, "developer_only": True,
-        "key_fingerprint": available.key_fingerprint,
     }
 
 
@@ -90,8 +89,8 @@ def authorize(selection):
 
 
 def model_interval(provider, model):
-    # Conservative host-turn pacing; the adapter independently validates and
-    # applies any current RPM observation to each underlying HTTP hop.
+    # Google enforces account limits. Use a conservative host-turn interval;
+    # the adapter also spaces explicit continuation hops by one minute.
     if model == "gemini-4-hydrogen":
         return 60.0
     from storage import get_daily_usage

@@ -5,7 +5,6 @@ server-side Code Execution, Search grounding or Maps grounding is enabled here.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import time
@@ -84,13 +83,6 @@ def _is_sensitive_path(path):
 
 class HydrogenFreeTierError(RuntimeError):
     """Closed-gate failure; never fall back to a different provider or model."""
-
-
-@dataclass(frozen=True)
-class ModelAvailability:
-    """Model visibility for one API key; not a billing or quota verification."""
-    key_fingerprint: str
-    model_available: bool
 
 
 def assert_safe_text(value: str, *, label="input") -> str:
@@ -205,7 +197,6 @@ def verify_free_tier_model(api_key, *, http_get=None):
     if not isinstance(api_key, str) or not api_key.strip():
         raise HydrogenFreeTierError("A Gemini API key is required.")
 
-    fingerprint = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
     raw_get = http_get or httpx.get
     page_token = None
     available = False
@@ -245,7 +236,7 @@ def verify_free_tier_model(api_key, *, http_get=None):
 
     if not available:
         raise HydrogenFreeTierError("Gemini 4 Hydrogen is not listed for this API key.")
-    return ModelAvailability(fingerprint, True)
+    return True
 
 def _get(value, key, default=None):
     return value.get(key, default) if isinstance(value, dict) else getattr(value, key, default)
@@ -365,10 +356,8 @@ class GeminiHydrogenFreeAdapter:
         self._public_source_verifier = public_source_verifier
         if initial_verification is None:
             initial_verification = self._verifier(api_key)
-        key_fingerprint = _get(initial_verification, "key_fingerprint")
-        if not isinstance(key_fingerprint, str) or not re.fullmatch(r"[a-f0-9]{64}", key_fingerprint):
-            raise HydrogenFreeTierError("The Gemini Free Tier adapter could not identify its configured API key.")
-        self._key_fingerprint = key_fingerprint
+        if initial_verification is not True:
+            raise HydrogenFreeTierError("Gemini 4 Hydrogen is not listed for the configured API key.")
         cursor_supplied = previous_interaction_id is not None or continuation_token is not None
         if cursor_supplied and (
             not _valid_cursor_component(previous_interaction_id, maximum=_MAX_INTERACTION_ID_LENGTH)

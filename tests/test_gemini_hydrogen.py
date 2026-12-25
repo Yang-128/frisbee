@@ -1,5 +1,4 @@
 """Focused offline tests for the Gemini Free Tier developer adapter."""
-import hashlib
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -12,7 +11,6 @@ from gemini_hydrogen_free import (
     MODEL_ID,
     GeminiHydrogenFreeAdapter,
     HydrogenFreeTierError,
-    ModelAvailability,
     assert_safe_history,
     assert_safe_snapshot,
     assert_safe_text,
@@ -23,8 +21,7 @@ from gemini_hydrogen_free import (
 
 
 API_KEY = "fixture-gemini-api-key"
-FINGERPRINT = hashlib.sha256(API_KEY.encode("utf-8")).hexdigest()
-VERIFIED = ModelAvailability(FINGERPRINT, True)
+VERIFIED = True
 TOOLS = [{
     "type": "function",
     "function": {
@@ -141,7 +138,7 @@ class GeminiHydrogenFreeTierTests(unittest.TestCase):
         get, calls = model_get()
         result = verify_free_tier_model(API_KEY, http_get=get)
 
-        self.assertEqual(result, VERIFIED)
+        self.assertIs(result, True)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], GEMINI_MODELS)
         self.assertNotIn(API_KEY, str(result))

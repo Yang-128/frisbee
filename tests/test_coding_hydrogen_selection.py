@@ -1,5 +1,4 @@
 """Security tests for Gemini 4 Hydrogen Free Tier developer selection."""
-import hashlib
 import threading
 import unittest
 from pathlib import Path
@@ -12,13 +11,12 @@ from coding_chain import (
     SUPPORTED, authorize, catalog, free_candidates, hydrogen_free_candidate, run_chain,
 )
 from coding_routes import StartApprovalRequest, _start_snapshot, _validate_start, authorize_start
-from gemini_hydrogen_free import ModelAvailability
 from providers import is_developer_only_model
 from terminal_runner import CodingError
 
 
 HYDROGEN = {"provider": "gemini", "model": "gemini-4-hydrogen"}
-VERIFIED = ModelAvailability(hashlib.sha256(b"fixture-key").hexdigest(), True)
+VERIFIED = True
 
 
 def request_on_surface(enabled):
@@ -63,8 +61,9 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertEqual(candidate["provider"], "gemini")
         self.assertTrue(candidate["free_tier"])
         self.assertTrue(candidate["developer_only"])
-        self.assertEqual(candidate["key_fingerprint"], VERIFIED.key_fingerprint)
         self.assertEqual(candidate["name"], "Gemini 4 Hydrogen (Free Tier)")
+        self.assertNotIn("project_id", candidate)
+        self.assertNotIn("quota", candidate)
         self.assertNotIn("paid", candidate)
         self.assertNotIn("input_usd_per_million", candidate)
         verify.assert_called_once_with("fixture-key")
@@ -87,13 +86,13 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
     @patch("coding_chain.free_candidates", return_value=[])
     @patch("coding_chain.hydrogen_free_candidate", return_value={
         **HYDROGEN, "name": "Gemini 4 Hydrogen — Free Tier", "free_tier": True,
-        "developer_only": True, "key_fingerprint": VERIFIED.key_fingerprint,
+        "developer_only": True,
     })
     def test_hydrogen_is_advertised_only_on_dedicated_catalog(self, candidate, free):
         result = catalog(allow_hydrogen_free=True)
         hydrogen = next(m for m in result["models"] if m["model"] == "gemini-4-hydrogen")
         self.assertTrue(hydrogen["developer_only"])
-        self.assertEqual(hydrogen["key_fingerprint"], VERIFIED.key_fingerprint)
+        self.assertNotIn("quota", hydrogen)
         candidate.assert_called_once()
 
     def test_authorize_rechecks_exact_provider_model_visibility(self):
