@@ -44,7 +44,6 @@ Inventory entries: **138** (tracked and visible untracked files).
 | `docs/PROVIDER_CREDENTIALS.md` | Documentation | Provider credentials and secure storage documentation. | tracked |
 | `docs/README.md` | Documentation | Documentation index and maintenance instructions. | tracked |
 | `docs/REPOSITORY_MAP.md` | Documentation | Generated file inventory with purpose and Git state. | tracked |
-| `tests/test_custom_api_connections.py` | Python | Automated regression tests for custom api connections. | tracked |
 | `external_development.py` | Python | Export and import helpers for external coding workflows. | tracked |
 | `gmail_approval.py` | Python | Pending Gmail messages and attachment approval handling. | tracked |
 | `gmail_digest.py` | Python | Gmail message digest retrieval and summarization. | tracked |
@@ -117,6 +116,7 @@ Inventory entries: **138** (tracked and visible untracked files).
 | `tests/test_coding_chain.py` | Python | Automated regression tests for coding chain. | tracked |
 | `tests/test_coding_external.py` | Python | Automated regression tests for coding external. | tracked |
 | `tests/test_coding_routes.py` | Python | Automated regression tests for coding routes. | tracked |
+| `tests/test_custom_api_connections.py` | Python | Automated regression tests for custom api connections. | tracked |
 | `tests/test_document_generation.py` | Python | Automated regression tests for document generation. | tracked |
 | `tests/test_execution_status.py` | Python | Automated regression tests for execution status. | tracked |
 | `tests/test_gmail_digest.py` | Python | Automated regression tests for gmail digest. | tracked |
