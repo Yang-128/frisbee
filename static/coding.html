@@ -212,15 +212,15 @@
           <details class="panel advanced-panel" id="api-development">
             <summary><span class="step-label">OPTIONAL / ADVANCED</span><h2>Autonomous API development</h2><p class="muted-note">Experimental. External web development remains the recommended workflow. Gemini 4 Hydrogen is available only through its separate Free Tier developer route; paid Hydrogen and paid fallback are not enabled.</p></summary>
             <div class="advanced-content">
-              <p>Default: Gemini 3.5 Flash-Lite.</p>
-              <p class="muted-note">Gemini 4 Hydrogen is Free Tier only in this isolated loopback developer service. The selected project must be verified in AI Studio, have no Cloud Billing association or prepayment, and be used only by an eligible adult for professional or business development. Google may use Free Tier data to improve its products and human reviewers may inspect submissions. Do not submit personal, sensitive, confidential, or secret-bearing content. Only reviewed, explicitly cleared public repository snapshots are eligible. Paid Hydrogen and paid fallback are not enabled.</p>
-              <button id="discover" type="button">Load API models and saved sessions</button>
+              <p id="model-default-note">Default uses the first currently listed general Free Tier model. Hydrogen requires explicit selection.</p>
+              <p class="muted-note">Gemini 4 Hydrogen standard text input and output are listed at $0 on Google's Free Tier. Connect a Gemini API key from an AI Studio Free Tier project with Cloud Billing disabled. Frisbee checks that the key can see Hydrogen in Google's model list; it does not query your Cloud Billing account or claim to verify remaining quota. This local-only API Client is for an adult (18+) developer using the service for professional or business work, not consumer use, and must not be directed to or likely accessed by people under 18. Google may use Free Tier prompts and responses to improve its products and human reviewers may inspect them. Do not submit personal, sensitive, confidential, or secret-bearing content. Only reviewed, explicitly cleared public repository snapshots are eligible. The app stops on provider quota errors; it never retries blindly or switches to a paid model.</p>
+              <button id="discover" type="button">Load free API models and saved sessions</button>
               <div id="models" hidden><p>Fallback order:</p>
                 <label class="field">First model<select id="model-1"></select></label><label class="field">Fallback model<select id="model-2"></select></label><label class="field">Final fallback model<select id="model-3"></select></label>
               </div>
               <label class="check-line"><input type="checkbox" id="use-github-source" checked><span>Use an authenticated GitHub source snapshot when connected.</span></label>
               <label class="check-line"><input type="checkbox" id="include-workplace-memory"><span>Include relevant, explicitly project-associated workplace memory in this run.</span></label>
-              <label class="check-line"><input id="approved" type="checkbox"><span>I reviewed the issue and source, confirm they contain no sensitive, personal, confidential, or secret-bearing data, and approve sending this task and its reviewed source to the selected provider. Nothing is applied or published without separate approval.</span></label>
+              <label class="check-line"><input id="approved" type="checkbox"><span id="approved-copy">I reviewed the issue and public source; they contain no personal, sensitive, confidential, or secret-bearing data. I confirmed that the selected model is listed as free and that my provider account is eligible for its Free Tier. I approve sending this task and source to the selected provider. Nothing is applied or published without separate approval.</span></label>
               <p>Only selected committed text is sent. Local edits, credentials, and runtime files are excluded. Check source for secrets before starting.</p>
               <div class="advanced-actions"><button id="start" type="button">Fix or resume issue</button><button id="stop" type="button" disabled>Stop</button></div>
               <p id="status" role="status">Ready. Start the dedicated local coding server and build the worker image first.</p>
@@ -232,5 +232,13 @@
     </main>
   </div>
   <script src="/static/coding.js"></script>
+  <aside class="policy-notice" aria-label="Gemini regional availability restriction">
+    <strong>Regional availability restriction:</strong>
+    Google's Paid Services are required for API Clients made available to users
+    in the European Economic Area, Switzerland or the United Kingdom. Frisbee
+    currently has no paid inference path. Do not make this Free-Tier-only
+    Gemini Coding Mode available to users in those regions. Frisbee does not
+    technically verify the operator's or users' locations.
+  </aside>
 </body>
 </html>

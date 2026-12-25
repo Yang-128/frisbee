@@ -135,6 +135,66 @@ class ProviderConfigurationTests(unittest.TestCase):
             os.stat(self.path).st_mode & 0o777, 0o600
         )
 
+    def test_default_model_falls_back_only_to_a_published_free_model(self):
+        free_models = [{
+            "id": "groq/free-model",
+            "name": "Free Model",
+            "free": True,
+            "capabilities": {"tools": True},
+            "context_length": 131072,
+        }]
+        with (
+            patch("providers.provider_enabled", return_value=True),
+            patch("providers.discover_free_models", return_value=free_models),
+        ):
+            self.assertEqual(get_provider_model("groq"), "groq/free-model")
+
+    def test_default_model_prefers_configured_model_when_it_is_in_free_listing(self):
+        free_models = [{
+            "id": PROVIDERS["groq"]["default_model"],
+            "name": "Configured free default",
+            "free": True,
+        }]
+        with (
+            patch("providers.provider_enabled", return_value=True),
+            patch("providers.discover_free_models", return_value=free_models),
+        ):
+            self.assertEqual(
+                get_provider_model("groq"),
+                PROVIDERS["groq"]["default_model"],
+            )
+
+    def test_default_model_fails_closed_when_no_free_model_is_listed(self):
+        with (
+            patch("providers.provider_enabled", return_value=True),
+            patch("providers.discover_free_models", return_value=[]),
+        ):
+            with self.assertRaisesRegex(ValueError, "zero-cost Free Tier"):
+                get_provider_model("groq")
+
+    def test_provider_status_never_returns_a_paid_configured_default(self):
+        free_models = [{
+            "id": "groq/free-model",
+            "name": "Free Model",
+            "free": True,
+            "capabilities": {"tools": True},
+            "context_length": 131072,
+        }]
+        with (
+            patch.object(app, "provider_picker_models",
+                         side_effect=lambda provider: free_models if provider == "groq" else []),
+            patch.object(app, "provider_enabled", return_value=True),
+            patch.object(app, "provider_preference", return_value={}),
+            patch.object(app, "credential_status", return_value={"configured": True}),
+        ):
+            providers = {item["id"]: item for item in app.provider_status()}
+        groq = providers["groq"]
+        self.assertEqual(groq["default_model"], "groq/free-model")
+        self.assertEqual(groq["display_model"], "Free Model")
+        self.assertEqual([m["id"] for m in groq["models"]], ["groq/free-model"])
+        self.assertEqual(providers["openrouter"]["default_model"], "")
+        self.assertEqual(providers["openrouter"]["display_model"], "No free model available")
+
     @patch("providers.provider_key")
     def test_disabled_provider_blocks_client(self, key):
         self.save("disabled")

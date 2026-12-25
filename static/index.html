@@ -413,5 +413,38 @@ if ("serviceWorker" in navigator) {
 }
 </script>
 
+  <dialog id="gemini-policy-dialog" aria-labelledby="gemini-policy-heading">
+    <header>
+      <h2 id="gemini-policy-heading">Google Gemini API conditions</h2>
+      <form method="dialog"><button class="refresh-usage">Close</button></form>
+    </header>
+    <p>Before using ordinary Gemini API models, the local operator must acknowledge:</p>
+    <p>
+      <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Google Gemini API Additional Terms of Service</a>
+      ·
+      <a href="https://ai.google.dev/gemini-api/docs/available-regions" target="_blank" rel="noopener noreferrer">Available regions</a>
+    </p>
+    <ul id="gemini-policy-disclosures">
+      <li>You must be at least 18 years old to use the Gemini API.</li>
+      <li>The API Client is for professional or business developer use, not for consumer use.</li>
+      <li>The operator acknowledges that the intended use of this Frisbee installation is personal and non-business, despite Google's stated professional or business use requirement. The operator chooses to proceed with that understanding. This acknowledgement does not change Google's terms or establish Google's permission.</li>
+      <li>The API Client must not be directed towards, or likely to be accessed by, people under 18.</li>
+      <li>You may only access Google Services within Google's available regions.</li>
+      <li>API Clients made available to users in the European Economic Area, Switzerland, or the United Kingdom must use Paid Services. Frisbee has no paid inference path and must not be made available to users in those regions.</li>
+      <li>For Unpaid Services, Google uses submitted content and generated responses to improve its products. Human reviewers may read, annotate, and process API inputs and outputs. Do not submit personal, confidential, or sensitive information.</li>
+      <li>If you, as the developer/API user, are in the European Economic Area, Switzerland, or the United Kingdom, Paid Services data-use terms apply to all Services, including unpaid Gemini API quota. Prompts and responses are not used to improve Google's products and are processed under the Data Processing Addendum.</li>
+      <li>For Paid Services, Google may still log prompts and responses for a limited period for service safety, security, and required legal or regulatory disclosures.</li>
+      <li>This regional data-use provision does not itself activate paid API access or create an active Cloud Billing account.</li>
+      <li>A zero price or model-list entry does not establish actual account entitlement or prove the project's billing status.</li>
+      <li>Frisbee does not verify the operator's age, intended use, audience, location, billing status, account entitlement, or regional eligibility.</li>
+    </ul>
+    <p>Saving this acknowledgement does not verify age, intended use, location, billing status or account entitlement. Frisbee does not technically verify regional eligibility.</p>
+    <label>
+      <input id="gemini-policy-acknowledged" type="checkbox">
+      I acknowledge that my intended use of Gemini through Frisbee is personal and non-business. I understand Google's stated professional or business use requirement and choose to proceed with that understanding. I understand this acknowledgement does not change Google's terms or establish permission.
+    </label>
+    <p id="gemini-policy-status" role="status" aria-live="polite"></p>
+    <button id="save-gemini-policy" type="button" class="refresh-usage">Save acknowledgement</button>
+  </dialog>
 </body>
 </html>

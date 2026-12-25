@@ -1,3 +1,12 @@
+## 2026-12-24 — Simplify #167 and make Frisbee free-tier-only
+
+- Replaced Hydrogen's Cloud API key lookup, Cloud Resource Manager and Cloud Billing calls with one bounded Gemini model-list check for the exact Hydrogen model and `generateContent`. The check establishes model visibility only; it does not claim to verify AI Studio tier, Cloud Billing or account quota.
+- Removed four JSON operator attestations, three separate quota evidence records, the immutable evidence snapshot and the Hydrogen-only SQLite quota ledger/startup migration. Google enforces account quotas; Frisbee paces explicit Hydrogen continuations locally, checkpoints work and stops on 429/503 without retry or paid fallback.
+- Kept the actual Free Tier terms and data restrictions visible in the local start approval: adult (18+) developer, professional/business rather than consumer use, API Client not directed to or likely accessed by under-18 users, billing-disabled AI Studio Free Tier project, and no sensitive/confidential/personal content.
+- Set the provider picker/default resolver to current zero-price Free Tier listings. Normal chat, extension assessment and built-in model-backed writing tools reject models outside the free listing before inference. Paid OpenRouter models are no longer available through normal provider discovery.
+- Updated Hydrogen retention handling to the Gemini Developer API's one-day Free Tier stored-Interaction TTL with a 20-hour local resume safety window. Replaced the old attestation/ledger tests with focused model visibility, data screening, continuation and no-fallback tests. Exact-head CI and live API acceptance remain pending; no API key, billing account or live inference request was accessed.
+- Current behavior is Free Tier only. No paid API selection, billing activation, paid inference, paid grounding or paid fallback is implemented.
+
 ## 2026-12-18 — Remediate PR #155 Docker test dependencies and GitHub source object validation
 
 - **F-01 root cause:** the production coding worker image installed only `requirements.txt`, while the protected final-check runner executes the full `scripts/check.py` suite. That suite imports `commonmark`, which is intentionally test-only and declared in `requirements-test.txt`; it was therefore absent from the worker image even though host CI installed it.

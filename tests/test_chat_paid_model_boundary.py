@@ -133,5 +133,38 @@ class DeveloperOnlyModelBoundaryTests(unittest.TestCase):
         assessment.assert_not_called()
 
 
+    def test_ordinary_chat_rejects_unlisted_paid_model_before_provider_dispatch(self):
+        request = chat.ChatRequest(
+            conversation_id="conversation-1", message="Hello",
+            provider="openrouter", model="provider/paid-chat",
+        )
+        with (
+            patch.object(chat, "get_conversation", return_value={"messages": []}),
+            patch.object(chat, "validate_images", return_value=[]),
+            patch.object(chat, "is_free_model", return_value=False),
+            patch.object(chat, "get_provider_client") as provider_client,
+        ):
+            with self.assertRaises(HTTPException) as caught:
+                chat.chat(request)
+        self.assertEqual(caught.exception.status_code, 403)
+        provider_client.assert_not_called()
+
+    def test_extension_assessment_rejects_unlisted_paid_model(self):
+        request = chat.ExtensionDecisionRequest(
+            message="Choose tools", provider="openrouter", model="provider/paid-chat",
+        )
+        with (
+            patch.object(chat, "is_free_model", return_value=False),
+            patch.object(chat, "get_all_tool_definitions") as definitions,
+            patch.object(chat, "ai_decide_extensions") as assessment,
+        ):
+            with self.assertRaises(HTTPException) as caught:
+                chat.decide_extensions(request)
+        self.assertEqual(caught.exception.status_code, 403)
+        definitions.assert_not_called()
+        assessment.assert_not_called()
+
+
+
 if __name__ == "__main__":
     unittest.main()

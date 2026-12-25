@@ -38,53 +38,21 @@ def free_candidates(provider):
 
 
 def hydrogen_free_candidate():
-    """Expose Hydrogen only after fresh project and independent operator-evidence gates pass."""
+    """Expose Hydrogen when Google's model list returns it for the configured key."""
     from providers import provider_enabled, provider_key
-    from gemini_hydrogen_free import verify_project
-    if not provider_enabled("gemini") or not provider_key("gemini"):
+    from gemini_hydrogen_free import verify_free_tier_model
+    api_key = provider_key("gemini")
+    if not provider_enabled("gemini") or not api_key:
         return None
     try:
-        verified = verify_project(provider_key("gemini"))
-        quota = hydrogen_quota_info(verified)
+        verify_free_tier_model(api_key)
     except Exception:
         return None
     return {
         "provider": "gemini", "model": "gemini-4-hydrogen",
-        "name": "Gemini 4 Hydrogen — Standard Free Tier price (account entitlement not Google-verified)",
+        "name": "Gemini 4 Hydrogen (Free Tier)",
         "context_length": 1_048_576, "free_tier": True, "developer_only": True,
-        "project_id": verified.project_id, "quota": quota,
     }
-
-
-def hydrogen_quota_info(verification=None):
-    """Return per-metric observation provenance; absence is explicit unknown."""
-    unknown = {
-        "rpm": None, "input_tpm": None, "rpd": None,
-        "metrics": {
-            "rpm": {"status": "unknown", "value": None},
-            "input_tpm": {"status": "unknown", "value": None},
-            "rpd": {"status": "unknown", "value": None},
-        },
-        "source": "unknown",
-        "provenance": "operator_attested_not_provider_verified",
-    }
-    if verification is None:
-        return unknown
-    quota = getattr(verification, "quota", None)
-    if (not isinstance(quota, dict)
-            or quota.get("provenance") != "operator_attested_not_provider_verified"):
-        return unknown
-    return quota
-
-
-def verify_quota_refresh(project_id):
-    """Repeat project/evidence validation; this is not a Google quota verification."""
-    from providers import provider_key
-    from gemini_hydrogen_free import verify_project
-    verified = verify_project(provider_key("gemini"))
-    if verified.project_id != project_id:
-        raise CodingError("The Hydrogen quota evidence belongs to a different project.")
-    return hydrogen_quota_info(verified)
 
 
 def catalog(*, allow_hydrogen_free=False):
@@ -97,7 +65,6 @@ def catalog(*, allow_hydrogen_free=False):
     if allow_hydrogen_free:
         hydrogen = hydrogen_free_candidate()
         if hydrogen:
-            hydrogen.setdefault("quota", hydrogen_quota_info())
             models.append(hydrogen)
         else:
             unavailable.append("gemini-4-hydrogen")
@@ -105,26 +72,25 @@ def catalog(*, allow_hydrogen_free=False):
 
 
 def authorize(selection):
-    """Revalidate canonical developer-only identity and Free Tier project status."""
+    """Revalidate the exact developer-only model and current API-key visibility."""
     provider, model = selection["provider"], selection["model"]
     from providers import is_developer_only_model, provider_key, provider_enabled
     if is_developer_only_model(model):
         if provider != "gemini" or model != "gemini-4-hydrogen":
             raise CodingError("Gemini 4 Hydrogen is restricted to the dedicated Gemini Developer Coding Mode surface.")
-        from gemini_hydrogen_free import verify_project
+        from gemini_hydrogen_free import verify_free_tier_model
         api_key = provider_key("gemini")
         if not provider_enabled("gemini") or not api_key:
-            raise CodingError("The Gemini provider must be enabled with a configured API key for Hydrogen Free Tier.")
-        verified = verify_project(api_key)
-        hydrogen_quota_info(verified)
+            raise CodingError("Connect a Gemini API key created in a Free Tier AI Studio project.")
+        verify_free_tier_model(api_key)
         return
     if not any(item["model"] == model for item in free_candidates(provider)):
-        raise CodingError("Selected model is not currently verified as free, available and tool-capable.")
+        raise CodingError("Selected model is not currently listed as free, available and tool-capable.")
 
 
 def model_interval(provider, model):
-    # Conservative host-turn pacing; the adapter independently validates and
-    # applies any current RPM observation to each underlying HTTP hop.
+    # Google enforces account limits. Use a conservative host-turn interval;
+    # the adapter also spaces explicit continuation hops by one minute.
     if model == "gemini-4-hydrogen":
         return 60.0
     from storage import get_daily_usage
@@ -215,9 +181,8 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             raise CodingError("Gemini 4 Hydrogen Free Tier requires a connected, verified public GitHub repository snapshot.")
         if not isinstance(source_authorization, dict):
             raise CodingError("Gemini 4 Hydrogen Free Tier requires a start-authorized, snapshot-bound public GitHub source.")
-        from gemini_hydrogen_free import verify_project
-        verified = verify_project(provider_key("gemini"))
-        hydrogen_quota_info(verified)
+        from gemini_hydrogen_free import verify_free_tier_model
+        verified = verify_free_tier_model(provider_key("gemini"))
     if source is None:
         connected_github = use_github_source and github_connected()
         if use_github_source and not connected_github:
@@ -293,8 +258,8 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
         try:
             # Recheck the current published free listing, even for the default.
             if is_developer_only_model(model):
-                # Hydrogen's project, billing and quota checks ran before source access;
-                # the adapter rechecks immediately before each inference dispatch.
+                # Hydrogen model visibility was checked before source access;
+                # Google enforces account quota at every inference dispatch.
                 if not hydrogen_selected:
                     authorize(selection)
             else:
@@ -352,6 +317,7 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
                         source_authorization, revision, source_snapshot_for_authorization,
                         verify_host=True,
                     ),
+                    cancelled=stop.is_set,
                 )
             return client(provider)
 
@@ -366,6 +332,6 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             break
         emit("status", {"message": "Stage incomplete; retaining checkpoint for the next authorized model."})
     if last is None:
-        raise CodingError("No selected model passed free-eligibility and quota checks. Load the free-model catalog and select an available model.")
+        raise CodingError("No selected model passed current Free Tier availability checks. Load the free-model catalog and select an available model.")
     return {**last, "checkpoint_id": identifier, "stages": history[-12:],
             "message": f"{last['status']} — {last.get('reason', '')}"}

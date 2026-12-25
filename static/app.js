@@ -126,6 +126,71 @@ modelSelector.setAttribute("aria-label", "Chat model");
 const discoverOption = "__check_free_models__";
 const modelDialog = document.getElementById("model-discovery");
 
+const geminiPolicyButton = document.createElement("button");
+geminiPolicyButton.type = "button";
+geminiPolicyButton.className = "refresh-usage";
+geminiPolicyButton.textContent = "Gemini API terms";
+geminiPolicyButton.addEventListener("click", async () => {
+  await refreshGeminiPolicyStatus();
+  document.getElementById("gemini-policy-dialog").showModal();
+});
+providerSelector.parentElement.insertBefore(
+  geminiPolicyButton, providerSelector.nextSibling
+);
+
+async function refreshGeminiPolicyStatus() {
+  const checkbox = document.getElementById("gemini-policy-acknowledged");
+  const status = document.getElementById("gemini-policy-status");
+  try {
+    const response = await fetch("/api/gemini-policy");
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "Unable to read policy status.");
+    const disclosureList = document.getElementById("gemini-policy-disclosures");
+    if (!Array.isArray(result.disclosures) || !disclosureList) {
+      throw new Error("The server did not return the current Gemini policy disclosure.");
+    }
+    disclosureList.replaceChildren(...result.disclosures.map(text => {
+      const item = document.createElement("li");
+      item.textContent = text;
+      return item;
+    }));
+    checkbox.checked = result.acknowledged === true;
+    status.textContent = result.acknowledged
+      ? "Acknowledgement saved on this Frisbee installation."
+      : "Acknowledgement required before ordinary Gemini inference.";
+    geminiPolicyButton.textContent = result.acknowledged
+      ? "Gemini API terms · acknowledged"
+      : "Gemini API terms · action required";
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+document.getElementById("save-gemini-policy").addEventListener("click", async () => {
+  const checkbox = document.getElementById("gemini-policy-acknowledged");
+  const status = document.getElementById("gemini-policy-status");
+  if (!checkbox.checked) {
+    status.textContent = "Select the acknowledgement checkbox before saving.";
+    return;
+  }
+  try {
+    const response = await fetch("/api/gemini-policy", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({version: 1, acknowledged: true})
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "Unable to save acknowledgement.");
+    status.textContent = "Acknowledgement saved on this Frisbee installation.";
+    geminiPolicyButton.textContent = "Gemini API terms · acknowledged";
+  } catch (error) {
+    status.textContent = error.message;
+  }
+});
+
+refreshGeminiPolicyStatus();
+
+
 function openModelDiscovery() {
   if (!selectedProvider || !providerConfigs[selectedProvider]?.enabled) {
     openProviderManagement();
@@ -357,7 +422,7 @@ function populateModelSelector() {
   const defaultName = provider?.display_model || recommended?.name || "Best available";
   modelSelector.replaceChildren(new Option("Default · " + defaultName, "__default__"));
   for (const model of choices.values()) {
-    const tier = free.some(item => item.id === model.id) ? " · free tier" : " · check pricing";
+    const tier = " · free tier";
     modelSelector.add(new Option((model.name || model.id) + tier, model.id));
   }
   modelSelector.add(new Option("Check free models…", discoverOption));

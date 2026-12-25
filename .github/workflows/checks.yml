@@ -92,6 +92,7 @@ jobs:
             exit 1
           fi
 
+
   coding-image:
     name: Coding worker image (production build + full suite; ${{ matrix.platform }})
     needs: coding-lock

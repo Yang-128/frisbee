@@ -61,7 +61,7 @@ from provider_credentials import (
     validate_provider_key,
     CredentialValidationError,
 )
-from providers import SESSION_PROVIDER_KEYS, SESSION_PROVIDER_VALIDATION, credential_status, provider_key, EXTERNAL_CONNECTIONS, FREE_TIER_PAGES, discover_free_models, PROVIDERS, get_provider_client, get_provider_model, get_available_models, is_developer_only_model
+from providers import SESSION_PROVIDER_KEYS, SESSION_PROVIDER_VALIDATION, credential_status, provider_key, EXTERNAL_CONNECTIONS, FREE_TIER_PAGES, discover_free_models, PROVIDERS, get_provider_client, get_provider_model, get_available_models, provider_picker_models, is_developer_only_model
 from tools import get_all_tool_definitions, execute_tool
 from workflows import (
     WorkflowError,
@@ -520,6 +520,23 @@ def require_local_provider_request(request):
         )
 
 
+@app.get("/api/gemini-policy")
+def gemini_policy_status(request: Request):
+    require_local_provider_request(request)
+    from gemini_policy import get_gemini_policy_status
+    return get_gemini_policy_status()
+
+
+@app.post("/api/gemini-policy")
+def save_gemini_policy_acknowledgement(request: Request, body: dict):
+    require_local_provider_request(request)
+    from gemini_policy import acknowledge_gemini_policy
+    try:
+        return acknowledge_gemini_policy(
+            body.get("version"), body.get("acknowledged")
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
 @app.post("/api/provider-connection/{provider}")
 def connect_provider(provider: str, request: Request, body: dict):
     require_local_provider_request(request)
@@ -812,26 +829,35 @@ def workflow_run_endpoint(run_id: str):
 
 @app.get("/api/providers")
 def provider_status():
-    return [
-        {
+    result = []
+    for provider_id, config in PROVIDERS.items():
+        models = [] if provider_id in EXTERNAL_CONNECTIONS else provider_picker_models(provider_id)
+        model_ids = {item.get("id") for item in models}
+        configured_default = config.get("default_model")
+        default_model = (
+            configured_default if configured_default in model_ids
+            else models[0]["id"] if models else ""
+        )
+        default_entry = next(
+            (item for item in models if item.get("id") == default_model),
+            None,
+        )
+        result.append({
             "id": provider_id,
             "name": config["name"],
             "configuration": provider_preference(provider_id),
             "enabled": provider_enabled(provider_id),
             **credential_status(provider_id),
-            "default_model": config["default_model"],
-            "display_model": config.get(
-                "display_model", config["default_model"]
+            "default_model": default_model,
+            "display_model": (
+                default_entry.get("name") if default_entry
+                else "No free model available"
             ),
             "setup_url": config.get("setup_url"),
             "key_variable": config["api_key"],
-            "models": [] if (
-                provider_id in EXTERNAL_CONNECTIONS
-                or not provider_enabled(provider_id)
-            ) else get_available_models(provider_id)
-        }
-        for provider_id, config in PROVIDERS.items()
-    ]
+            "models": models,
+        })
+    return result
 
 
 @app.get("/api/tools")
@@ -885,6 +911,7 @@ def tools_server_status():
 
 @app.post("/api/tools/{tool_name}/run")
 def run_tool(tool_name: str, arguments: dict):
+    from gemini_policy import GeminiPolicyAcknowledgementRequired
     if tool_name == "mcp_create_calendar_events":
         raise HTTPException(status_code=403, detail="Calendar events must be approved from the chat proposal.")
     available = {
@@ -895,9 +922,10 @@ def run_tool(tool_name: str, arguments: dict):
         raise HTTPException(status_code=404, detail="Tool not found")
     try:
         return {"success": True, "result": str(execute_tool(tool_name, arguments))}
+    except GeminiPolicyAcknowledgementRequired as error:
+        raise HTTPException(status_code=403, detail=str(error)) from None
     except Exception as error:
         raise HTTPException(status_code=400, detail=str(error))
-
 
 @app.get("/api/usage")
 def daily_usage():

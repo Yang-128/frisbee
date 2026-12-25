@@ -8,6 +8,10 @@ from tools import TOOL_DEFINITIONS, execute_tool
 
 
 class AppRegistryTests(unittest.TestCase):
+    def setUp(self):
+        policy_patch = patch("gemini_policy.require_general_gemini_policy")
+        policy_patch.start()
+        self.addCleanup(policy_patch.stop)
 
     def test_existing_mcp_capabilities_belong_to_app_owned_apps(self):
         definitions = [
@@ -97,7 +101,10 @@ class AppRegistryTests(unittest.TestCase):
             )],
             usage=None,
         )
-        with patch("providers.get_provider_client") as provider:
+        with (
+            patch("providers.is_free_model", return_value=True),
+            patch("providers.get_provider_client") as provider,
+        ):
             provider.return_value.chat.completions.create.return_value = response
             result = execute_tool(
                 "app_summarize_text",

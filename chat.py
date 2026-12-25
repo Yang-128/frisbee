@@ -51,7 +51,7 @@ from workflows import (
     validate_workflow_inputs,
     workflow_apps,
 )
-from providers import get_provider_client, get_provider_model, is_developer_only_model
+from providers import get_provider_client, get_provider_model, is_developer_only_model, is_free_model
 from intent_assessment import assess_intent, assess_intent_with_model
 from school_timetable import weekly_school_actions
 from calendar_approval import create_pending_calendar_actions
@@ -279,6 +279,15 @@ def save_provider_headers(provider, model, headers):
         )
 
 
+def require_chat_gemini_policy(provider, model):
+    from gemini_policy import (
+        GeminiPolicyAcknowledgementRequired,
+        require_general_gemini_policy,
+    )
+    try:
+        require_general_gemini_policy(provider, model)
+    except GeminiPolicyAcknowledgementRequired as error:
+        raise HTTPException(status_code=403, detail=str(error)) from None
 def ai_decide_extensions(message, provider, model, available_tools, conversation_context=None):
     """Select MCP extensions using the latest message and recent conversation context."""
     extensions = []
@@ -312,6 +321,9 @@ def ai_decide_extensions(message, provider, model, available_tools, conversation
                 "required_extensions": required,
                 "reason": "Identify your only task list and prepare the task for approval.",
             }
+
+    from gemini_policy import require_general_gemini_policy
+    require_general_gemini_policy(provider, model)
 
     client = get_provider_client(provider)
 
@@ -571,8 +583,14 @@ def decide_extensions(request: ExtensionDecisionRequest):
         if is_developer_only_model(model):
             raise HTTPException(
                 status_code=403,
-                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
+                detail="Gemini 4 Hydrogen is restricted to the isolated developer Coding Mode surface.",
             )
+        if not is_free_model(request.provider, model):
+            raise HTTPException(
+                status_code=403,
+                detail="Frisbee currently supports zero-cost Free Tier chat models only. Select a model in the provider's current free listing.",
+            )
+        require_chat_gemini_policy(request.provider, model)
         conversation = (
             get_extension_assessment_conversation(
                 request.conversation_id,
@@ -772,7 +790,12 @@ def chat(request: ChatRequest):
         if is_developer_only_model(selected_model):
             raise HTTPException(
                 status_code=403,
-                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
+                detail="Gemini 4 Hydrogen is restricted to the isolated developer Coding Mode surface.",
+            )
+        if not is_free_model(request.provider, selected_model):
+            raise HTTPException(
+                status_code=403,
+                detail="Frisbee currently supports zero-cost Free Tier chat models only. Select a model in the provider's current free listing.",
             )
     except HTTPException:
         raise
@@ -815,6 +838,7 @@ def chat(request: ChatRequest):
         raise
 
     try:
+        require_chat_gemini_policy(request.provider, selected_model)
         client = get_provider_client(request.provider)
     except ValueError as error:
         if retry_reservation is not None:
@@ -847,6 +871,7 @@ def chat(request: ChatRequest):
             try:
                 intent_result = assess_intent(message, prior_history)
                 if intent_result.get("intent_type") != "clarification_answer":
+                    require_chat_gemini_policy(request.provider, selected_model)
                     intent_result = assess_intent_with_model(
                         message,
                         prior_history,
@@ -1453,6 +1478,7 @@ def chat(request: ChatRequest):
                         raise RuntimeError(
                             "The retry reservation expired before provider dispatch."
                         )
+                    require_chat_gemini_policy(request.provider, selected_model)
                     response = client.chat.completions.with_raw_response.create(
                         **request_args
                     )
@@ -2077,6 +2103,7 @@ def chat(request: ChatRequest):
                         raise RuntimeError(
                             "The retry reservation expired before provider dispatch."
                         )
+                    require_chat_gemini_policy(request.provider, selected_model)
                     response = client.chat.completions.with_raw_response.create(
                         model=selected_model,
                         messages=[system_message, *messages],
