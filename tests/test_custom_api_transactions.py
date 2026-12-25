@@ -255,6 +255,32 @@ class CustomAPITransactionTests(unittest.TestCase):
         )
 
 
+    def test_disconnect_keychain_failure_restores_session_and_saved_credentials(self):
+        connection_id = self.record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "session-key"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+        saved = {"key": "keychain-key", "state": "verified"}
+
+        with (
+            patch("app.read_saved_credential", return_value=saved),
+            patch(
+                "app.delete_saved_credential",
+                side_effect=KeychainError("Keychain unavailable"),
+            ),
+            patch("app.save_saved_credential") as save,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                app.disconnect_provider(connection_id, self.request)
+
+        self.assertEqual(raised.exception.status_code, 503)
+        save.assert_called_once_with(connection_id, "keychain-key", "verified")
+        self.assertEqual(providers.SESSION_PROVIDER_KEYS[connection_id], "session-key")
+        self.assertEqual(
+            providers.SESSION_PROVIDER_VALIDATION[connection_id], "verified"
+        )
+        self.assertIsNotNone(custom.get_custom_api_connection(connection_id))
+
+
     def test_originless_get_and_custom_credential_races(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor
