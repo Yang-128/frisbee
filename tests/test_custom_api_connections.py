@@ -242,9 +242,13 @@ class CustomAPIConnectionTests(unittest.TestCase):
 
 
 class CustomAPICredentialValidationTests(unittest.TestCase):
-    @patch("provider_credentials.httpx.get")
-    def test_custom_endpoint_uses_models_route_bearer_auth_and_no_redirects(self, get):
-        get.return_value = httpx.Response(
+    @patch("provider_credentials.ValidatedHTTPTransport")
+    @patch("provider_credentials.httpx.Client")
+    def test_custom_endpoint_uses_models_route_bearer_auth_and_no_redirects(
+        self, client_factory, transport_factory
+    ):
+        client = client_factory.return_value.__enter__.return_value
+        client.get.return_value = httpx.Response(
             200, json={"data": [{"id": "model-a"}]}
         )
         state = provider_credentials.validate_provider_key(
@@ -253,28 +257,41 @@ class CustomAPICredentialValidationTests(unittest.TestCase):
             custom_endpoint="https://api.example.com/v1",
         )
         self.assertEqual(state, "verified")
-        args, kwargs = get.call_args
+        self.assertIs(
+            client_factory.call_args.kwargs["transport"],
+            transport_factory.return_value,
+        )
+        self.assertFalse(client_factory.call_args.kwargs["follow_redirects"])
+        self.assertFalse(client_factory.call_args.kwargs["trust_env"])
+        args, kwargs = client.get.call_args
         self.assertEqual(args[0], "https://api.example.com/v1/models")
         self.assertEqual(
             kwargs["headers"]["Authorization"], "Bearer secret-test-key"
         )
-        self.assertFalse(kwargs["follow_redirects"])
-        self.assertFalse(kwargs["trust_env"])
         self.assertNotIn("secret-test-key", str(state))
 
-    @patch("provider_credentials.httpx.get")
-    def test_custom_endpoint_rejects_authentication_failure(self, get):
-        get.return_value = httpx.Response(401, json={"error": "denied"})
+    @patch("provider_credentials.ValidatedHTTPTransport")
+    @patch("provider_credentials.httpx.Client")
+    def test_custom_endpoint_rejects_authentication_failure(
+        self, client_factory, _transport_factory
+    ):
+        client_factory.return_value.__enter__.return_value.get.return_value = (
+            httpx.Response(401, json={"error": "denied"})
+        )
         with self.assertRaises(provider_credentials.CredentialValidationError):
             provider_credentials.validate_provider_key(
                 "custom-test", "secret-test-key",
                 custom_endpoint="https://api.example.com/v1",
             )
 
-    @patch("provider_credentials.httpx.get")
-    def test_custom_endpoint_rejects_malformed_catalog(self, get):
+    @patch("provider_credentials.ValidatedHTTPTransport")
+    @patch("provider_credentials.httpx.Client")
+    def test_custom_endpoint_rejects_malformed_catalog(
+        self, client_factory, _transport_factory
+    ):
+        client = client_factory.return_value.__enter__.return_value
         for payload in ({}, {"data": [{"name": "missing-id"}]}, {"data": "not-a-list"}):
-            get.return_value = httpx.Response(200, json=payload)
+            client.get.return_value = httpx.Response(200, json=payload)
             with self.subTest(payload=payload):
                 with self.assertRaises(provider_credentials.CredentialValidationError):
                     provider_credentials.validate_provider_key(
