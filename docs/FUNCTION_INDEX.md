@@ -595,19 +595,19 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 413 | function | `provider_enabled` |
 | 422 | function | `get_provider_client` |
 | 463 | function | `get_provider_model_capabilities` |
-| 525 | function | `get_provider_model` |
-| 539 | function | `is_listed_free_chat` |
-| 551 | function | `external_free_models` |
-| 563 | function | `openrouter_chat_models` |
-| 621 | function | `free_chat_models` |
-| 626 | constant | `FREE_TIER_PAGES` |
-| 633 | function | `public_catalog` |
-| 639 | function | `free_plan_ids` |
-| 664 | function | `rank_models` |
-| 668 | function | `rank_models.order` |
-| 677 | function | `is_supported_chat_model` |
-| 697 | function | `discover_free_models` |
-| 733 | function | `get_available_models` |
+| 529 | function | `get_provider_model` |
+| 543 | function | `is_listed_free_chat` |
+| 555 | function | `external_free_models` |
+| 567 | function | `openrouter_chat_models` |
+| 625 | function | `free_chat_models` |
+| 630 | constant | `FREE_TIER_PAGES` |
+| 637 | function | `public_catalog` |
+| 643 | function | `free_plan_ids` |
+| 668 | function | `rank_models` |
+| 672 | function | `rank_models.order` |
+| 681 | function | `is_supported_chat_model` |
+| 701 | function | `discover_free_models` |
+| 737 | function | `get_available_models` |
 
 ### `runtime.py`
 
