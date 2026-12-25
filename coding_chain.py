@@ -40,51 +40,29 @@ def free_candidates(provider):
 def hydrogen_free_candidate():
     """Expose Hydrogen only after fresh project and independent operator-evidence gates pass."""
     from providers import provider_enabled, provider_key
-    from gemini_hydrogen_free import verify_project
-    if not provider_enabled("gemini") or not provider_key("gemini"):
+    from gemini_hydrogen_free import verify_free_tier_model
+    api_key = provider_key("gemini")
+    if not provider_enabled("gemini") or not api_key:
         return None
     try:
-        verified = verify_project(provider_key("gemini"))
-        quota = hydrogen_quota_info(verified)
+        available = verify_free_tier_model(api_key)
     except Exception:
         return None
     return {
         "provider": "gemini", "model": "gemini-4-hydrogen",
-        "name": "Gemini 4 Hydrogen — Standard Free Tier price (account entitlement not Google-verified)",
+        "name": "Gemini 4 Hydrogen (Free Tier)",
         "context_length": 1_048_576, "free_tier": True, "developer_only": True,
-        "project_id": verified.project_id, "quota": quota,
+        "key_fingerprint": available.key_fingerprint,
+        "quota": hydrogen_quota_info(),
     }
 
 
 def hydrogen_quota_info(verification=None):
-    """Return per-metric observation provenance; absence is explicit unknown."""
-    unknown = {
+    """Report account-enforced limits without inventing local quota numbers."""
+    return {
         "rpm": None, "input_tpm": None, "rpd": None,
-        "metrics": {
-            "rpm": {"status": "unknown", "value": None},
-            "input_tpm": {"status": "unknown", "value": None},
-            "rpd": {"status": "unknown", "value": None},
-        },
-        "source": "unknown",
-        "provenance": "operator_attested_not_provider_verified",
+        "source": "Google Free Tier account limits",
     }
-    if verification is None:
-        return unknown
-    quota = getattr(verification, "quota", None)
-    if (not isinstance(quota, dict)
-            or quota.get("provenance") != "operator_attested_not_provider_verified"):
-        return unknown
-    return quota
-
-
-def verify_quota_refresh(project_id):
-    """Repeat project/evidence validation; this is not a Google quota verification."""
-    from providers import provider_key
-    from gemini_hydrogen_free import verify_project
-    verified = verify_project(provider_key("gemini"))
-    if verified.project_id != project_id:
-        raise CodingError("The Hydrogen quota evidence belongs to a different project.")
-    return hydrogen_quota_info(verified)
 
 
 def catalog(*, allow_hydrogen_free=False):
@@ -111,12 +89,11 @@ def authorize(selection):
     if is_developer_only_model(model):
         if provider != "gemini" or model != "gemini-4-hydrogen":
             raise CodingError("Gemini 4 Hydrogen is restricted to the dedicated Gemini Developer Coding Mode surface.")
-        from gemini_hydrogen_free import verify_project
+        from gemini_hydrogen_free import verify_free_tier_model
         api_key = provider_key("gemini")
         if not provider_enabled("gemini") or not api_key:
-            raise CodingError("The Gemini provider must be enabled with a configured API key for Hydrogen Free Tier.")
-        verified = verify_project(api_key)
-        hydrogen_quota_info(verified)
+            raise CodingError("Connect a Gemini API key created in a Free Tier AI Studio project.")
+        verify_free_tier_model(api_key)
         return
     if not any(item["model"] == model for item in free_candidates(provider)):
         raise CodingError("Selected model is not currently verified as free, available and tool-capable.")
@@ -215,9 +192,8 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             raise CodingError("Gemini 4 Hydrogen Free Tier requires a connected, verified public GitHub repository snapshot.")
         if not isinstance(source_authorization, dict):
             raise CodingError("Gemini 4 Hydrogen Free Tier requires a start-authorized, snapshot-bound public GitHub source.")
-        from gemini_hydrogen_free import verify_project
-        verified = verify_project(provider_key("gemini"))
-        hydrogen_quota_info(verified)
+        from gemini_hydrogen_free import verify_free_tier_model
+        verified = verify_free_tier_model(provider_key("gemini"))
     if source is None:
         connected_github = use_github_source and github_connected()
         if use_github_source and not connected_github:
