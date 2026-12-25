@@ -306,6 +306,31 @@ class ModelScopeDiscoveryTests(unittest.TestCase):
                     caps, {"available": True, "tools": False, "image": False}
                 )
 
+        # The models.dev directory is also optional for an external gateway.
+        # A configured default remains text-usable when that metadata source
+        # is offline, but its unverified tool/image flags stay disabled.
+        gateway_model = "vendor/gateway-chat-model"
+        gateway_config = {
+            "name": "Vercel AI Gateway",
+            "default_model": gateway_model,
+            "recommended": [gateway_model],
+        }
+        with (
+            patch.object(providers, "provider_config", return_value=gateway_config),
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "provider_key", return_value="gateway-inference-key"),
+            patch.object(
+                providers, "public_catalog",
+                side_effect=TimeoutError("models.dev directory unavailable"),
+            ),
+        ):
+            gateway_caps = providers.get_provider_model_capabilities(
+                "vercel", gateway_model
+            )
+        self.assertEqual(
+            gateway_caps, {"available": True, "tools": False, "image": False}
+        )
+
         # A valid authoritative response that excludes the model is different
         # from a network failure and must remain a hard rejection.
         with (

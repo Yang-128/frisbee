@@ -492,7 +492,19 @@ def get_provider_model_capabilities(provider_name, model_id):
             and not any(ord(character) < 32 for character in model_id)
             and not is_non_chat_model(model_id, provider_name)
         )
-        if safe_model_id and provider_key(provider_name):
+        configured_models = {
+            candidate
+            for candidate in (
+                config.get("default_model"),
+                *(config.get("recommended") or []),
+            )
+            if isinstance(candidate, str) and candidate
+        }
+        if (
+            safe_model_id
+            and model_id in configured_models
+            and provider_key(provider_name)
+        ):
             return {"available": True, "tools": False, "image": False}
         raise
 
