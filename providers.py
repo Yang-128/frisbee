@@ -313,24 +313,25 @@ def get_provider_client(provider_name):
 def get_provider_model(provider_name):
     if provider_name not in PROVIDERS:
         raise ValueError("Unsupported provider")
-
     if not provider_enabled(provider_name):
         raise ValueError("This provider is disabled or removed.")
 
     config = PROVIDERS[provider_name]
-    model = config["default_model"]
+    preferred = config.get("default_model")
+    available = discover_free_models(provider_name)
+    free_ids = {item["id"] for item in available}
+    if preferred in free_ids:
+        return preferred
+    if available:
+        return available[0]["id"]
+    raise ValueError(f"No currently listed zero-cost Free Tier chat model is available for {config['name']}.")
 
-    if not model:
-        raise ValueError(f"No model configured for {config['name']}")
 
-    return model
+def openrouter_chat_models(catalog, *, free_only=True):
+    """Return zero-priced text-chat models with tools support by default.
 
-
-def openrouter_chat_models(catalog, *, free_only=False):
-    """Return every text-chat model with tools support from the OpenRouter catalog.
-
-    Paid text models remain in the main provider picker. The optional free_only
-    mode powers the separate free-model discovery view.
+    Paid models are deliberately excluded throughout this free-only build.
+    The explicit free_only=False mode is retained for offline catalogue analysis.
     """
     models = []
     zero_prices = {"0", "0.0", "0.00"}
@@ -490,6 +491,26 @@ def discover_free_models(provider="openrouter"):
             models.append(model)
     models = [model for model in models if not is_developer_only_model(model.get("id"))]
     return rank_models(models, provider)
+
+
+def is_free_model(provider, model_id):
+    """Fail closed unless a model appears in the provider's current free listing."""
+    if not isinstance(model_id, str) or not model_id:
+        return False
+    try:
+        return any(item.get("id") == model_id for item in discover_free_models(provider))
+    except Exception:
+        return False
+
+
+def provider_picker_models(provider):
+    """Return only verified zero-cost models; hide transient catalogue failures."""
+    if provider not in PROVIDERS or not provider_enabled(provider):
+        return []
+    try:
+        return discover_free_models(provider)
+    except Exception:
+        return []
 
 
 def get_available_models(provider_name, *, strict=False):

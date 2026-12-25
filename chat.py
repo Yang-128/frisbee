@@ -51,7 +51,7 @@ from workflows import (
     validate_workflow_inputs,
     workflow_apps,
 )
-from providers import get_provider_client, get_provider_model, is_developer_only_model
+from providers import get_provider_client, get_provider_model, is_developer_only_model, is_free_model
 from intent_assessment import assess_intent, assess_intent_with_model
 from school_timetable import weekly_school_actions
 from calendar_approval import create_pending_calendar_actions
@@ -571,7 +571,12 @@ def decide_extensions(request: ExtensionDecisionRequest):
         if is_developer_only_model(model):
             raise HTTPException(
                 status_code=403,
-                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
+                detail="Gemini 4 Hydrogen is restricted to the isolated developer Coding Mode surface.",
+            )
+        if not is_free_model(request.provider, model):
+            raise HTTPException(
+                status_code=403,
+                detail="Frisbee currently supports zero-cost Free Tier chat models only. Select a model in the provider's current free listing.",
             )
         conversation = (
             get_extension_assessment_conversation(
@@ -772,7 +777,12 @@ def chat(request: ChatRequest):
         if is_developer_only_model(selected_model):
             raise HTTPException(
                 status_code=403,
-                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
+                detail="Gemini 4 Hydrogen is restricted to the isolated developer Coding Mode surface.",
+            )
+        if not is_free_model(request.provider, selected_model):
+            raise HTTPException(
+                status_code=403,
+                detail="Frisbee currently supports zero-cost Free Tier chat models only. Select a model in the provider's current free listing.",
             )
     except HTTPException:
         raise

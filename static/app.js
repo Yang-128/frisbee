@@ -357,7 +357,7 @@ function populateModelSelector() {
   const defaultName = provider?.display_model || recommended?.name || "Best available";
   modelSelector.replaceChildren(new Option("Default · " + defaultName, "__default__"));
   for (const model of choices.values()) {
-    const tier = free.some(item => item.id === model.id) ? " · free tier" : " · check pricing";
+    const tier = " · free tier";
     modelSelector.add(new Option((model.name || model.id) + tier, model.id));
   }
   modelSelector.add(new Option("Check free models…", discoverOption));

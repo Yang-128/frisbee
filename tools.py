@@ -40,10 +40,12 @@ def _execute_app_tool(name, arguments, provider=None, model=None):
     if len(text) > 32000:
         raise ValueError("Source text is too large.")
 
-    from providers import get_provider_client, get_provider_model
+    from providers import get_provider_client, get_provider_model, is_free_model
 
     provider = provider or "gemini"
     model = model or get_provider_model(provider)
+    if not is_free_model(provider, model):
+        raise ValueError("Frisbee currently supports zero-cost Free Tier models only.")
     if name == "app_summarize_text":
         focus = arguments.get("focus", "")
         instructions = (
