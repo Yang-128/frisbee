@@ -811,7 +811,13 @@ def create_custom_api_connection_endpoint(request: Request, body: dict):
             else:
                 SESSION_PROVIDER_KEYS[connection_id] = body["key"]
                 SESSION_PROVIDER_VALIDATION[connection_id] = state
-            record = create_custom_api_connection(clean, connection_id=connection_id)
+            record = create_custom_api_connection(
+                {
+                    field: value for field, value in clean.items()
+                    if field != "protocol"
+                },
+                connection_id=connection_id,
+            )
         except (KeychainError, CustomAPIConnectionError, CustomAPIConnectionPersistenceError) as error:
             SESSION_PROVIDER_KEYS.pop(connection_id, None)
             SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
