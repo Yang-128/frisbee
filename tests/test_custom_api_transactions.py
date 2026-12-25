@@ -420,5 +420,63 @@ class CustomAPITransactionTests(unittest.TestCase):
         self.assertNotIn(connection_id, providers.SESSION_PROVIDER_VALIDATION)
 
 
+    def test_same_origin_custom_connection_crud_routes_and_reject_cross_origin_mutations(self):
+        def request(method, origin="http://127.0.0.1:8000", client="127.0.0.1"):
+            return SimpleNamespace(
+                method=method,
+                client=SimpleNamespace(host=client),
+                url=URL("http://127.0.0.1:8000"),
+                headers={"origin": origin},
+            )
+
+        with (
+            patch.object(app, "validate_provider_key", return_value="verified"),
+            patch.object(app, "read_saved_credential", return_value=None),
+            patch.object(app, "delete_saved_credential"),
+        ):
+            created = app.create_custom_api_connection_endpoint(
+                request("POST"),
+                {**self.payload(name="Route-created gateway"), "key": "route-test-key"},
+            )
+            self.assertTrue(custom.get_custom_api_connection(created["id"]))
+
+            updated = app.update_custom_api_connection_endpoint(
+                created["id"],
+                request("PUT"),
+                self.payload(name="Route-updated gateway"),
+            )
+            self.assertEqual(updated["name"], "Route-updated gateway")
+
+            deleted = app.delete_custom_api_connection_endpoint(
+                created["id"], request("DELETE")
+            )
+            self.assertTrue(deleted["deleted"])
+            self.assertIsNone(custom.get_custom_api_connection(created["id"]))
+
+        # Cross-origin POST and DELETE must be rejected before credentials or
+        # registry state are touched; the existing PUT rejection is covered in
+        # test_originless_get_and_custom_credential_races.
+        before = {item["id"] for item in custom.list_custom_api_connections()}
+        with patch.object(app, "validate_provider_key") as validate:
+            with self.assertRaises(HTTPException) as raised:
+                app.create_custom_api_connection_endpoint(
+                    request("POST", "https://attacker.example"),
+                    {**self.payload(name="Must not be created"), "key": "attacker-key"},
+                )
+        self.assertEqual(raised.exception.status_code, 403)
+        validate.assert_not_called()
+        self.assertEqual(
+            {item["id"] for item in custom.list_custom_api_connections()},
+            before,
+        )
+
+        with self.assertRaises(HTTPException) as raised:
+            app.delete_custom_api_connection_endpoint(
+                self.record["id"], request("DELETE", "https://attacker.example")
+            )
+        self.assertEqual(raised.exception.status_code, 403)
+        self.assertIsNotNone(custom.get_custom_api_connection(self.record["id"]))
+
+
 if __name__ == "__main__":
     unittest.main()
