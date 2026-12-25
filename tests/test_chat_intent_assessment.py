@@ -35,6 +35,9 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         )
         self.retry_reservation_patcher.start()
         self.addCleanup(self.retry_reservation_patcher.stop)
+        self.free_model_patcher = patch.object(chat, "is_free_model", return_value=True)
+        self.free_model_patcher.start()
+        self.addCleanup(self.free_model_patcher.stop)
         self.conversation = {"id": "conversation-1", "messages": []}
         self.request = chat.ChatRequest(
             conversation_id="conversation-1",

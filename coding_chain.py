@@ -53,15 +53,6 @@ def hydrogen_free_candidate():
         "name": "Gemini 4 Hydrogen (Free Tier)",
         "context_length": 1_048_576, "free_tier": True, "developer_only": True,
         "key_fingerprint": available.key_fingerprint,
-        "quota": hydrogen_quota_info(),
-    }
-
-
-def hydrogen_quota_info(verification=None):
-    """Report account-enforced limits without inventing local quota numbers."""
-    return {
-        "rpm": None, "input_tpm": None, "rpd": None,
-        "source": "Google Free Tier account limits",
     }
 
 
@@ -75,7 +66,6 @@ def catalog(*, allow_hydrogen_free=False):
     if allow_hydrogen_free:
         hydrogen = hydrogen_free_candidate()
         if hydrogen:
-            hydrogen.setdefault("quota", hydrogen_quota_info())
             models.append(hydrogen)
         else:
             unavailable.append("gemini-4-hydrogen")

@@ -267,7 +267,7 @@ class CapabilityTests(unittest.TestCase):
         })
         self.assertTrue(all(model["capabilities"]["tools"] for model in models))
 
-    def test_openrouter_authenticated_catalog_keeps_paid_and_free_chat_models(self):
+    def test_openrouter_authenticated_catalog_excludes_paid_chat_models(self):
         data = [
             {
                 "id": "provider/free-chat:free",
@@ -359,14 +359,10 @@ class CapabilityTests(unittest.TestCase):
         by_id = {model["id"]: model for model in models}
         self.assertEqual(set(by_id), {
             "provider/free-chat:free", "provider/free-text-paid-image:free",
-            "provider/paid-vision-chat", "provider/future-retirement",
         })
         self.assertTrue(by_id["provider/free-chat:free"]["free"])
         self.assertTrue(by_id["provider/free-text-paid-image:free"]["free"])
         self.assertFalse(by_id["provider/free-text-paid-image:free"]["capabilities"]["image"])
-        self.assertFalse(by_id["provider/paid-vision-chat"]["free"])
-        self.assertTrue(by_id["provider/paid-vision-chat"]["capabilities"]["image"])
-        self.assertEqual(by_id["provider/paid-vision-chat"]["context_length"], 256000)
         self.assertEqual(
             request.call_args.kwargs["params"],
             {"supported_parameters": "tools", "output_modalities": "text"},
@@ -382,7 +378,7 @@ class CapabilityTests(unittest.TestCase):
             free_by_id["provider/free-text-paid-image:free"]["capabilities"]["image"]
         )
 
-    def test_unpriced_openrouter_image_input_does_not_hide_paid_text_chat(self):
+    def test_paid_openrouter_models_are_not_returned_by_default(self):
         model = {
             "id": "provider/paid-vision",
             "pricing": {"prompt": "0.1", "completion": "0.2", "image": "0.01"},
@@ -392,7 +388,9 @@ class CapabilityTests(unittest.TestCase):
             },
             "supported_parameters": ["tools"],
         }
-        result = openrouter_chat_models([model])
+        self.assertEqual(openrouter_chat_models([model]), [])
+        # Explicit non-user analysis mode remains available for catalog tests.
+        result = openrouter_chat_models([model], free_only=False)
         self.assertEqual(len(result), 1)
         self.assertTrue(result[0]["capabilities"]["image"])
         self.assertFalse(result[0]["free"])

@@ -1,4 +1,5 @@
 """Security tests for Gemini 4 Hydrogen Free Tier developer selection."""
+import hashlib
 import threading
 import unittest
 from pathlib import Path
@@ -11,16 +12,13 @@ from coding_chain import (
     SUPPORTED, authorize, catalog, free_candidates, hydrogen_free_candidate, run_chain,
 )
 from coding_routes import StartApprovalRequest, _start_snapshot, _validate_start, authorize_start
-from gemini_hydrogen_free import ProjectVerification
+from gemini_hydrogen_free import ModelAvailability
 from providers import is_developer_only_model
 from terminal_runner import CodingError
 
 
 HYDROGEN = {"provider": "gemini", "model": "gemini-4-hydrogen"}
-VERIFIED = ProjectVerification(
-    project_id="frisbee-hydrogen-free", project_number="123456789",
-    model_available=True, billing_enabled=False, free_tier_operator_confirmed=True,
-)
+VERIFIED = ModelAvailability(hashlib.sha256(b"fixture-key").hexdigest(), True)
 
 
 def request_on_surface(enabled):
@@ -56,7 +54,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
             self.assertEqual([x["model"] for x in free_candidates("gemini")],
                              ["gemini-3.5-flash-lite"])
 
-    @patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED)
+    @patch("gemini_hydrogen_free.verify_free_tier_model", return_value=VERIFIED)
     @patch("providers.provider_key", return_value="fixture-key")
     @patch("providers.provider_enabled", return_value=True)
     def test_hydrogen_candidate_requires_verified_free_project(self, enabled, key, verify):
@@ -65,17 +63,16 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertEqual(candidate["provider"], "gemini")
         self.assertTrue(candidate["free_tier"])
         self.assertTrue(candidate["developer_only"])
-        self.assertEqual(candidate["project_id"], VERIFIED.project_id)
-        self.assertEqual(candidate["quota"]["source"], "unknown")
-        self.assertIn("not Google-verified", candidate["name"])
+        self.assertEqual(candidate["key_fingerprint"], VERIFIED.key_fingerprint)
+        self.assertEqual(candidate["name"], "Gemini 4 Hydrogen (Free Tier)")
         self.assertNotIn("paid", candidate)
         self.assertNotIn("input_usd_per_million", candidate)
         verify.assert_called_once_with("fixture-key")
 
-    @patch("gemini_hydrogen_free.verify_project", side_effect=RuntimeError("billing unknown"))
+    @patch("gemini_hydrogen_free.verify_free_tier_model", side_effect=RuntimeError("billing unknown"))
     @patch("providers.provider_key", return_value="fixture-key")
     @patch("providers.provider_enabled", return_value=True)
-    def test_candidate_is_unavailable_when_project_or_billing_is_unverified(self, enabled, key, verify):
+    def test_candidate_is_unavailable_when_model_is_not_listed(self, enabled, key, verify):
         self.assertIsNone(hydrogen_free_candidate())
 
     def test_hydrogen_is_not_in_catalog_without_dedicated_surface(self):
@@ -90,19 +87,19 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
     @patch("coding_chain.free_candidates", return_value=[])
     @patch("coding_chain.hydrogen_free_candidate", return_value={
         **HYDROGEN, "name": "Gemini 4 Hydrogen — Free Tier", "free_tier": True,
-        "developer_only": True, "project_id": VERIFIED.project_id,
+        "developer_only": True, "key_fingerprint": VERIFIED.key_fingerprint,
     })
     def test_hydrogen_is_advertised_only_on_dedicated_catalog(self, candidate, free):
         result = catalog(allow_hydrogen_free=True)
         hydrogen = next(m for m in result["models"] if m["model"] == "gemini-4-hydrogen")
         self.assertTrue(hydrogen["developer_only"])
-        self.assertEqual(hydrogen["quota"]["source"], "unknown")
+        self.assertEqual(hydrogen["key_fingerprint"], VERIFIED.key_fingerprint)
         candidate.assert_called_once()
 
-    def test_authorize_rechecks_exact_provider_model_and_project(self):
+    def test_authorize_rechecks_exact_provider_model_visibility(self):
         with (
             patch("providers.provider_key", return_value="fixture-key"),
-            patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED) as verify,
+            patch("gemini_hydrogen_free.verify_free_tier_model", return_value=VERIFIED) as verify,
         ):
             authorize(HYDROGEN)
         verify.assert_called_once_with("fixture-key")
@@ -166,8 +163,7 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
             patch("github_coding.github_connected", return_value=True),
             patch("github_coding.repository_is_public", return_value=True),
             patch("providers.provider_key", return_value="fixture-key"),
-            patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED),
-            patch("coding_chain.hydrogen_quota_info", return_value={"source": "unknown"}),
+            patch("gemini_hydrogen_free.verify_free_tier_model", return_value=VERIFIED),
         ):
             with self.assertRaisesRegex(CodingError, "snapshot changed after authorization"):
                 run_chain(
@@ -231,9 +227,8 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
             patch("github_coding.github_connected", return_value=True),
             patch("github_coding.repository_is_public", return_value=True),
             patch("providers.provider_key", return_value="fixture-key"),
-            patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED),
+            patch("gemini_hydrogen_free.verify_free_tier_model", return_value=VERIFIED),
             patch("gemini_hydrogen_free.GeminiHydrogenFreeAdapter", CapturingAdapter),
-            patch("coding_chain.hydrogen_quota_info", return_value={"source": "unknown"}),
             patch("coding_chain.fetch_issue", return_value={
                 "number": 167, "title": "Fixture issue", "body": "Resume from checkpoint.",
             }),
@@ -336,9 +331,8 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
             patch("github_coding.github_connected", return_value=True),
             patch("github_coding.repository_is_public", return_value=True),
             patch("providers.provider_key", return_value="fixture-key"),
-            patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED),
+            patch("gemini_hydrogen_free.verify_free_tier_model", return_value=VERIFIED),
             patch("gemini_hydrogen_free.GeminiHydrogenFreeAdapter", CapturingAdapter),
-            patch("coding_chain.hydrogen_quota_info", return_value={"source": "unknown"}),
             patch("coding_chain.fetch_issue", return_value={
                 "number": 167, "title": "Fixture issue", "body": "Resume from checkpoint.",
             }),
@@ -476,10 +470,9 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
                         patch("github_coding.github_connected", return_value=True),
                         patch("github_coding.repository_is_public", return_value=True),
                         patch("providers.provider_key", return_value="fixture-key"),
-                        patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED),
+                        patch("gemini_hydrogen_free.verify_free_tier_model", return_value=VERIFIED),
                         patch("gemini_hydrogen_free.GeminiHydrogenFreeAdapter", CapturingAdapter),
-                        patch("coding_chain.hydrogen_quota_info", return_value={"source": "unknown"}),
-                        patch("coding_chain.fetch_issue", return_value={
+                                    patch("coding_chain.fetch_issue", return_value={
                             "number": 167, "title": "Fixture issue",
                             "body": "Resume from the verified workspace checkpoint.",
                         }),
@@ -544,9 +537,8 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
             patch("github_coding.github_connected", return_value=True),
             patch("github_coding.repository_is_public", return_value=True),
             patch("providers.provider_key", return_value="fixture-key"),
-            patch("gemini_hydrogen_free.verify_project", return_value=VERIFIED),
+            patch("gemini_hydrogen_free.verify_free_tier_model", return_value=VERIFIED),
             patch("gemini_hydrogen_free.GeminiHydrogenFreeAdapter", CapturingAdapter),
-            patch("coding_chain.hydrogen_quota_info", return_value={"source": "unknown"}),
             patch("coding_chain.fetch_issue", return_value={"number": 167, "title": "x", "body": ""}),
         ):
             run_chain(167, threading.Event(), lambda *_a, **_k: None,
