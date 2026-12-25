@@ -1071,11 +1071,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1332 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_mutation_after_returned_snapshot_before_provider_creation` |
 | 1373 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_deleted_or_mutated_targets_and_cross_scope_newer_messages` |
 | 1540 | function | `ChatIntentAssessmentIntegrationTests.test_edited_project_retry_uses_persisted_scope_and_blocks_global_history` |
-| 1643 | function | `ChatIntentAssessmentIntegrationTests.test_edited_project_retry_uses_persisted_scope_and_blocks_global_history.track_body_scope` |
-| 1647 | function | `ChatIntentAssessmentIntegrationTests.test_edited_project_retry_uses_persisted_scope_and_blocks_global_history.track_metadata_scope` |
-| 1651 | function | `ChatIntentAssessmentIntegrationTests.test_edited_project_retry_uses_persisted_scope_and_blocks_global_history.execute` |
-| 1780 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unassociated_retry_keeps_ordinary_global_history_behavior` |
-| 1826 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unassociated_retry_keeps_ordinary_global_history_behavior.execute` |
+| 1781 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unassociated_retry_keeps_ordinary_global_history_behavior` |
 
 ### `tests/test_chat_paid_model_boundary.py`
 
