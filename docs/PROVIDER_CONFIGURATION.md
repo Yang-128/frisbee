@@ -169,8 +169,11 @@ credential source. Environment credentials remain unchanged.
   security boundary.
 - Model capabilities are selected-model-specific. Successful provider
   catalogs are cached briefly with bounded expiry and credential-scoped keys.
-  Transient non-ModelScope metadata failures can leave text inference available
-  for a safe configured model, but tool and image capabilities remain false.
+  After the 90-second fresh interval, a successful catalog may be retained for
+  up to 15 additional minutes solely for text-only stale-if-error availability.
+  Transient non-ModelScope metadata failures can therefore leave a previously
+  catalogued or safely configured model text-usable, but tool and image
+  capabilities remain false.
   A successful authoritative catalog omission still rejects the model.
   ModelScope authentication and account-catalog errors remain explicit.
   Custom profile flags are local user assertions; unknown capabilities default

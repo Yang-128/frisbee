@@ -300,6 +300,7 @@ SESSION_PROVIDER_VALIDATION = {}
 _model_catalog_cache = {}
 _model_catalog_cache_lock = threading.RLock()
 _model_catalog_cache_ttl_seconds = 90.0
+_model_catalog_cache_stale_seconds = 900.0
 _model_catalog_cache_max_entries = 64
 
 def provider_config(provider):
@@ -504,11 +505,32 @@ def get_provider_model_capabilities(provider_name, model_id):
             provider_name in EXTERNAL_CONNECTIONS
             and provider_name != "modelscope"
         )
+        api_key = provider_key(provider_name)
+        recently_catalogued = False
+        if api_key:
+            cache_key = (
+                provider_name,
+                hashlib.sha256(api_key.encode("utf-8")).hexdigest(),
+            )
+            now = time.monotonic()
+            with _model_catalog_cache_lock:
+                cached = _model_catalog_cache.get(cache_key)
+                recently_catalogued = bool(
+                    cached
+                    and cached["stale_expires_at"] > now
+                    and any(item.get("id") == model_id for item in cached["models"])
+                )
         if (
             safe_model_id
-            and (model_id in configured_models or external_gateway)
-            and provider_key(provider_name)
+            and (
+                model_id in configured_models
+                or external_gateway
+                or recently_catalogued
+            )
+            and api_key
         ):
+            # Stale catalog membership is evidence for text availability only.
+            # Never reuse stale tool/image assertions after a discovery failure.
             return {"available": True, "tools": False, "image": False}
         raise
 
@@ -759,11 +781,14 @@ def get_available_models(provider_name, *, strict=False):
         hashlib.sha256(api_key.encode("utf-8")).hexdigest(),
     )
     now = time.monotonic()
+    stale_models = None
     with _model_catalog_cache_lock:
         cached = _model_catalog_cache.get(cache_key)
         if cached and cached["expires_at"] > now:
             return copy.deepcopy(cached["models"])
-        if cached:
+        if cached and cached["stale_expires_at"] > now:
+            stale_models = copy.deepcopy(cached["models"])
+        elif cached:
             _model_catalog_cache.pop(cache_key, None)
 
     models = []
@@ -899,6 +924,8 @@ def get_available_models(provider_name, *, strict=False):
             if provider_name == "modelscope":
                 raise _modelscope_discovery_error(error) from None
             raise
+        if stale_models is not None and provider_name != "modelscope":
+            return stale_models
         print(f"Model discovery failed for {provider_name}: {type(error).__name__}")
         return []
 
@@ -939,6 +966,11 @@ def get_available_models(provider_name, *, strict=False):
         _model_catalog_cache[cache_key] = {
             "stored_at": cached_at,
             "expires_at": cached_at + _model_catalog_cache_ttl_seconds,
+            "stale_expires_at": (
+                cached_at
+                + _model_catalog_cache_ttl_seconds
+                + _model_catalog_cache_stale_seconds
+            ),
             "models": copy.deepcopy(result),
         }
     return result

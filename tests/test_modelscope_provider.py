@@ -285,6 +285,74 @@ class ModelScopeDiscoveryTests(unittest.TestCase):
         self.assertEqual(listing.call_count, 2)
         providers._model_catalog_cache.clear()
 
+        # A model selected from a prior successful OpenRouter account catalog
+        # remains text-usable through a bounded stale-if-error window. Stale
+        # capability metadata is never reused for tools or images.
+        import hashlib
+        openrouter_key = "previous-openrouter-key"
+        openrouter_model = "vendor/previously-listed-chat"
+        cache_key = (
+            "openrouter",
+            hashlib.sha256(openrouter_key.encode("utf-8")).hexdigest(),
+        )
+        providers._model_catalog_cache[cache_key] = {
+            "stored_at": 0.0,
+            "expires_at": 99.0,
+            "stale_expires_at": 200.0,
+            "models": [{
+                "id": openrouter_model,
+                "capabilities": {"text": True, "tools": True, "image": True},
+            }],
+        }
+        openrouter_config = {
+            "name": "OpenRouter",
+            "default_model": "",
+            "recommended": [],
+        }
+        with (
+            patch.object(providers, "provider_config", return_value=openrouter_config),
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "provider_key", return_value=openrouter_key),
+            patch.object(providers.time, "monotonic", return_value=100.0),
+            patch.object(providers, "httpx") as mocked_httpx,
+        ):
+            mocked_httpx.get.side_effect = TimeoutError("OpenRouter catalog timeout")
+            stale_status_models = providers.get_available_models("openrouter")
+        self.assertEqual(
+            [item["id"] for item in stale_status_models], [openrouter_model]
+        )
+        with (
+            patch.object(providers, "provider_config", return_value=openrouter_config),
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "provider_key", return_value=openrouter_key),
+            patch.object(providers.time, "monotonic", return_value=100.0),
+            patch.object(
+                providers, "get_available_models",
+                side_effect=TimeoutError("OpenRouter catalog timeout"),
+            ),
+        ):
+            stale_caps = providers.get_provider_model_capabilities(
+                "openrouter", openrouter_model
+            )
+        self.assertEqual(
+            stale_caps, {"available": True, "tools": False, "image": False}
+        )
+        with (
+            patch.object(providers, "provider_config", return_value=openrouter_config),
+            patch.object(providers, "provider_enabled", return_value=True),
+            patch.object(providers, "provider_key", return_value=openrouter_key),
+            patch.object(providers.time, "monotonic", return_value=201.0),
+            patch.object(
+                providers, "get_available_models",
+                side_effect=TimeoutError("OpenRouter catalog timeout"),
+            ),
+        ):
+            with self.assertRaises(TimeoutError):
+                providers.get_provider_model_capabilities(
+                    "openrouter", openrouter_model
+                )
+        providers._model_catalog_cache.clear()
+
         failures = (
             TimeoutError("catalog timeout"),
             ConnectionError("catalog disconnected"),
