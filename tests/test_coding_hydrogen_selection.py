@@ -632,12 +632,15 @@ class GeminiHydrogenFreeSelectionTests(unittest.TestCase):
         self.assertIn("<code>Yang-128/frisbee</code>", html)
         self.assertNotIn("Yang-128/my-ai-agent", html)
         self.assertNotIn("Back to chat", html)
-        disclosure = html.index("Gemini 4 Hydrogen is Free Tier only in this isolated loopback developer service.")
+        disclosure = html.index("Gemini 4 Hydrogen standard text input and output are listed at $0 on Google's Free Tier.")
         approval = html.index('id="approved"')
         self.assertLess(disclosure, approval)
-        self.assertIn("no Cloud Billing association or prepayment", html)
+        self.assertIn("Cloud Billing disabled", html)
+        self.assertIn("the model list; it does not query your Cloud Billing account", html)
+        self.assertIn("at least 18", html)
+        self.assertIn("not consumer use", html)
         self.assertIn("professional or business development", html)
-        self.assertIn("Paid Hydrogen and paid fallback are not enabled.", html)
+        self.assertIn("never retries blindly or switches to a paid model", html)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import storage
 from provider_ranking import evaluate, groq_limits, router_limit
 from providers import (
     PROVIDERS, discover_free_models, free_chat_models, free_plan_ids,
-    get_available_models, is_developer_only_model, is_non_chat_model,
+    get_available_models, is_developer_only_model, is_non_chat_model, is_free_model,
     is_supported_chat_model, openrouter_chat_models, rank_models,
  )
 
@@ -49,6 +49,20 @@ class CapabilityTests(unittest.TestCase):
         self.assertTrue(by_id["example:free"]["capabilities"]["image"])
         self.assertFalse(by_id["image-priced:free"]["capabilities"]["image"])
         self.assertEqual(by_id["example:free"]["context_length"], 32000)
+
+    def test_free_model_validation_requires_current_provider_free_listing(self):
+        free = [{"id": "provider/free-chat:free"}]
+        with (
+            patch("providers.provider_enabled", return_value=True),
+            patch("providers.discover_free_models", return_value=free),
+        ):
+            self.assertTrue(is_free_model("openrouter", "provider/free-chat:free"))
+            self.assertFalse(is_free_model("openrouter", "provider/paid-chat"))
+        with (
+            patch("providers.provider_enabled", return_value=True),
+            patch("providers.discover_free_models", side_effect=RuntimeError("directory unavailable")),
+        ):
+            self.assertFalse(is_free_model("openrouter", "provider/free-chat:free"))
 
     def test_gemini_requires_both_free_input_and_output(self):
         section = "## Example\n*[`gemini-example`](/model)*\n* Free Tier\n* Input price\n* Free of charge\n* Output price\n* Free of charge\n"

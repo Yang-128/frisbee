@@ -157,28 +157,20 @@ byId("discover").addEventListener("click", async () => {
     catalogModels = [...(result.models || [])];
     for (const id of ["model-1", "model-2", "model-3"]) {
       const select = byId(id);
-      select.replaceChildren(new Option(id === "model-1" ? "Default (Gemini Flash-Lite)" : "None", ""));
+      select.replaceChildren(new Option(id === "model-1" ? "Default (best free model)" : "None", ""));
       catalogModels.forEach((m, i) => {
-        const q = m.quota || {};
-        const provenance = q.source === "operator_attested_all_metrics"
-          ? "all metrics operator-attested (not Google-verified)"
-          : q.source === "operator_attested_partial"
-            ? "partial operator-attested observations (not Google-verified)"
-            : "quota values unknown";
-        const quota = m.developer_only
-          ? " · " + provenance + " · RPM " + (q.rpm ?? "unknown") +
-            " / input TPM " + (q.input_tpm ?? "unknown") + " / RPD " + (q.rpd ?? "unknown")
-          : "";
+        const label = m.developer_only
+          ? " — Free Tier price · dedicated adult developer route · confirm AI Studio Free Tier account"
+          : " — Free Tier listed";
         select.add(new Option(
-          m.provider + " / " + m.name +
-          (m.developer_only ? " — Standard Free Tier price · Developer only · account entitlement not Google-verified" + quota : " — free-listed") +
-          " (" + m.model + ")", String(i)
+          m.provider + " / " + m.name + label + " (" + m.model + ")",
+          String(i)
         ));
       });
     }
     byId("models").hidden = false;
     byId("approved").checked = false;
-    byId("status").textContent = "Loaded " + (result.models || []).length + " verified free-listed developer models. " +
+    byId("status").textContent = "Loaded " + (result.models || []).length + " Free Tier-listed models. " +
       ((result.unavailable || []).length ? "Discovery unavailable: " + result.unavailable.join(", ") + "." : "");
   } catch (error) { byId("status").textContent = error.message; }
   finally { byId("discover").disabled = false; }
@@ -254,7 +246,7 @@ async function poll() {
         run.status === "partial_review" ? "Partial patch: standard checks passed, but the issue is not confirmed complete." :
         run.status === "quota_blocked" ? "Gemini Hydrogen Free Tier quota blocked this run. The current workspace is checkpointed; no retry or provider fallback occurred." :
         run.status === "temporarily_unavailable" ? "Gemini Hydrogen Free Tier is temporarily unavailable. The current workspace is checkpointed; no retry or provider fallback occurred." :
-        run.status === "eligibility_blocked" ? "Gemini Hydrogen Free Tier eligibility or request verification failed. No retry or provider fallback occurred; recheck the project and its Free Tier status before resuming." :
+        run.status === "eligibility_blocked" ? "Gemini Hydrogen is unavailable to the configured API key or the request was rejected. No retry or provider fallback occurred; check the model listing and your AI Studio Free Tier project before resuming." :
         "Standard checks did not pass; this is an unverified proposed patch.") + "\n" + (result.summary || "");
       setRunSummary(summary);
       byId("commit").textContent = "Source commit: " + sourceCommit;
@@ -284,8 +276,8 @@ byId("start").addEventListener("click", async () => {
     busy(true);
     let models = selectedModels();
     if (!byId("model-1").value && models.length) {
-      const primary = catalogModels.find(m => m.provider === "gemini" && m.model === "gemini-3.5-flash-lite");
-      if (!primary) throw new Error("Select an explicit first model before adding fallbacks.");
+      const primary = catalogModels[0];
+      if (!primary) throw new Error("No Free Tier model is currently listed. Load the free model catalog and connect an eligible provider.");
       models = [primary, ...models];
     }
     const hydrogenSelected = models.some(m => m.model === "gemini-4-hydrogen");
