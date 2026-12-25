@@ -278,6 +278,52 @@
 
       <div id="provider-management-list"></div>
 
+      <section class="custom-api-connections">
+        <h3>Custom API connections</h3>
+        <p>Add third-party services directly. This works independently of the curated provider directory and currently supports OpenAI-compatible Chat Completions APIs.</p>
+        <div id="custom-api-list" aria-live="polite"></div>
+        <form id="custom-api-form">
+          <h4 id="custom-api-form-heading">Add a custom API</h4>
+          <input id="custom-api-id" type="hidden">
+          <label>Display name
+            <input id="custom-api-name" type="text" maxlength="80" required>
+          </label>
+          <label>HTTPS API base URL
+            <input id="custom-api-base-url" type="url" maxlength="2048" placeholder="https://api.example.com/v1" required>
+          </label>
+          <label>Model IDs (one per line or comma-separated)
+            <textarea id="custom-api-model-ids" rows="4" maxlength="24000" required placeholder="model-id-1&#10;model-id-2"></textarea>
+          </label>
+          <label>Default model
+            <input id="custom-api-default-model" type="text" maxlength="200" placeholder="First model by default">
+          </label>
+          <label id="custom-api-key-label">API key
+            <input id="custom-api-key" type="password" maxlength="4096" autocomplete="off" required>
+          </label>
+          <label>
+            <input id="custom-api-tools" type="checkbox" checked>
+            Model supports tool calling
+          </label>
+          <label>
+            <input id="custom-api-image" type="checkbox">
+            Model supports image input
+          </label>
+          <label>
+            <input id="custom-api-enabled" type="checkbox" checked>
+            Enable this connection in the model picker
+          </label>
+          <label id="custom-api-unverified-label">
+            <input id="custom-api-unverified" type="checkbox">
+            Save an unverified credential without calling the endpoint
+          </label>
+          <div class="provider-manager-actions">
+            <button type="submit" class="refresh-usage" id="save-custom-api">Add connection</button>
+            <button type="button" class="refresh-usage" id="cancel-custom-api-edit" hidden>Cancel edit</button>
+          </div>
+          <p id="custom-api-status" role="status"></p>
+        </form>
+      </section>
+
       <button type="button" id="add-provider-shortcut"
         class="refresh-usage">+ Discover new providers</button>
 

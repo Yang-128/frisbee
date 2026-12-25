@@ -14,6 +14,7 @@
 - `calendar_approval`
 - `chat`
 - `coding_routes`
+- `custom_api_connections`
 - `gmail_approval`
 - `google_integrations`
 - `preferences`
@@ -98,6 +99,10 @@
 
 - `policy`
 
+### `custom_api_connections.py`
+
+- `runtime`
+
 ### `external_development.py`
 
 - `coding_agent`
@@ -157,6 +162,7 @@
 
 ### `providers.py`
 
+- `custom_api_connections`
 - `provider_configuration`
 - `provider_keychain`
 - `runtime`
@@ -258,6 +264,12 @@
 
 - `coding_routes`
 - `terminal_runner`
+
+### `tests/test_custom_api_connections.py`
+
+- `custom_api_connections`
+- `provider_credentials`
+- `providers`
 
 ### `tests/test_document_generation.py`
 
@@ -408,6 +420,7 @@
 ## Frontend CDN assets
 
 - `https://aistudio.google.com/apikey`
+- `https://api.example.com/v1`
 - `https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js`
 - `https://cdn.jsdelivr.net/npm/marked/marked.min.js`
 - `https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js`

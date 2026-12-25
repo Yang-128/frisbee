@@ -26,32 +26,32 @@
 
 ### Frontend behavior — `static/app.js`
 
-- **L2249** Page navigation: `async function showUsage() {`
-- **L2264** Return navigation: `function showChat() {`
-- **L2279** Reset countdown renderer: `function updateResetCountdowns() {`
-- **L2323** Usage data loading and rendering: `async function refreshUsage() {`
-- **L2332** Usage API request: `const refreshResponse = await fetch("/api/usage/refresh", {`
-- **L2341** Usage API request: `const response = await fetch("/api/usage");`
-- **L2393** Daily quota status: `function isDailyLimitReached(item) {`
-- **L2406** Quota availability check: `function hasKnownDailyLimit(item) {`
-- **L2513** Quota formatting: `function quotaText(used, limit) {`
-- **L2628** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
-- **L2652** Refresh event: `.addEventListener("click", refreshUsage);`
+- **L2474** Page navigation: `async function showUsage() {`
+- **L2489** Return navigation: `function showChat() {`
+- **L2504** Reset countdown renderer: `function updateResetCountdowns() {`
+- **L2548** Usage data loading and rendering: `async function refreshUsage() {`
+- **L2557** Usage API request: `const refreshResponse = await fetch("/api/usage/refresh", {`
+- **L2566** Usage API request: `const response = await fetch("/api/usage");`
+- **L2618** Daily quota status: `function isDailyLimitReached(item) {`
+- **L2631** Quota availability check: `function hasKnownDailyLimit(item) {`
+- **L2738** Quota formatting: `function quotaText(used, limit) {`
+- **L2853** Usage navigation event: `usageNav.addEventListener("click", showUsage);`
+- **L2877** Refresh event: `.addEventListener("click", refreshUsage);`
 
 ### Backend API and refresh — `app.py`
 
-- **L897** Usage route: `@app.get("/api/usage")`
-- **L898** Usage API handler: `def daily_usage():`
-- **L900** Storage interaction: `"daily": get_daily_usage(),`
-- **L901** Storage interaction: `"turns": get_turn_usage()`
-- **L904** OpenRouter quota lookup: `def refresh_openrouter_usage():`
-- **L917** Usage route: `@app.post("/api/usage/refresh")`
-- **L918** Provider refresh handler: `def refresh_usage():`
-- **L933** Storage interaction: `record_usage(`
-- **L957** Storage interaction: `record_usage(`
-- **L974** Storage interaction: `"usage": get_daily_usage(),`
-- **L975** Storage interaction: `"turns": get_turn_usage()`
-- **L979** Provider header parser: `def _int_header(headers, name):`
+- **L1033** Usage route: `@app.get("/api/usage")`
+- **L1034** Usage API handler: `def daily_usage():`
+- **L1036** Storage interaction: `"daily": get_daily_usage(),`
+- **L1037** Storage interaction: `"turns": get_turn_usage()`
+- **L1040** OpenRouter quota lookup: `def refresh_openrouter_usage():`
+- **L1053** Usage route: `@app.post("/api/usage/refresh")`
+- **L1054** Provider refresh handler: `def refresh_usage():`
+- **L1069** Storage interaction: `record_usage(`
+- **L1093** Storage interaction: `record_usage(`
+- **L1110** Storage interaction: `"usage": get_daily_usage(),`
+- **L1111** Storage interaction: `"turns": get_turn_usage()`
+- **L1115** Provider header parser: `def _int_header(headers, name):`
 
 ### Usage persistence and aggregation — `storage.py`
 

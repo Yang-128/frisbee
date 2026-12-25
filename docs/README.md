@@ -31,3 +31,4 @@ The generator uses Python's standard library. Python symbols use AST parsing; Ja
 3. Review generated diffs before committing.
 4. Never document secrets, credentials, databases, pending-action contents, or personal data.
 5. Record uncertain cleanup candidates for investigation; do not delete them blindly.
+- [Provider configuration](PROVIDER_CONFIGURATION.md): configure listed providers and custom third-party API connections.

@@ -18,7 +18,52 @@ Supported settings:
 - Removed: hide and disable the provider until restored.
 - Display name: optional local label.
 
-Removing a provider does not delete its stored credentials.
+Removing a built-in provider from the picker does not delete its stored credentials.
+
+## ModelScope
+
+ModelScope API-Inference is available as a built-in provider in Provider Manager. Connect a ModelScope Access Token; Frisbee validates it against the OpenAI-compatible `/v1/models` endpoint and uses `https://api-inference.modelscope.cn/v1` for Chat Completions. The current account-visible model list is loaded from that endpoint. ModelScope is displayed as an **available model catalog**, not a free catalog: model-level charges, free quotas, and access eligibility can vary. The default model is `Qwen/Qwen4-35B-A3B`; select another listed model when needed.
+
+## Custom API connections
+
+Use **Custom API connections** in the **My providers** panel to register a
+third-party API independently of the curated provider directory. This is the
+universal escape hatch for compatible services that are not listed in
+**Discover providers**.
+
+The current adapter contract supports OpenAI-compatible Chat Completions
+services. A custom connection records:
+- Display name and public HTTPS API base URL.
+- Explicit model IDs and a default model ID.
+- Whether those models support tool calling and image input.
+- Enabled/disabled state.
+
+The endpoint must be HTTPS, use a public hostname, and contain no URL
+credentials, query string, fragment, or dot-segment path traversal. Literal
+private, loopback, link-local, and reserved IP addresses are rejected.
+Credentialed requests do not follow redirects and do not inherit environment
+proxy configuration. Custom profiles are not obtained from or controlled by
+the provider directory.
+
+Model IDs are supplied by the user rather than guessed from a provider name.
+A custom model is labelled **configured**, never **free**. Model availability,
+pricing, rate limits, and capability claims remain the responsibility of the
+API service and the profile owner. Capability checkboxes are user assertions,
+not a verified capability registry.
+
+Credentials remain separate from endpoint/model metadata and use the normal
+session, optional macOS Keychain, and environment credential mechanisms.
+New custom connections use a temporary session credential by default. The
+existing provider API-key dialog can replace a key or explicitly save it in
+Keychain when available. Checking **Save an unverified credential without
+calling the endpoint** skips automatic authentication and marks the credential
+unverified.
+
+Changing a custom endpoint removes its existing credential so the old key is
+not silently reused against a different host. Removing a custom connection
+also removes its session/Keychain credential. Custom endpoint and model
+metadata are stored locally in an owner-only configuration file. API keys are
+never stored in that metadata file or included in status responses.
 
 ## Import and export
 
@@ -94,7 +139,12 @@ credential source. Environment credentials remain unchanged.
 - Credential storage is separate from provider configuration.
 - Native Keychain storage has been verified across processes.
 - No existing API credentials were modified during testing.
-- Arbitrary provider endpoints are not accepted.
+- Custom endpoints are user-entered, HTTPS-only, and restricted to the
+  OpenAI-compatible Chat Completions protocol; the adapter does not claim
+  support for arbitrary vendor-specific request formats.
+- DNS names are not resolved during configuration. Do not point a custom
+  hostname at an untrusted or private service; credentialed requests still
+  rely on the user's DNS/network trust.
 - Keychain persistence is currently macOS-only.
 
 ## Recovery

@@ -76,7 +76,7 @@ def file_purpose(name):
         "mcp_client.py": "MCP client connection and tool invocation.",
         "mcp_server.py": "MCP server and local integration tool definitions.",
         "provider_configuration.py": "Provider configuration and model-selection settings.",
-        "provider_credentials.py": "Provider credential lookup and validation.",
+        "provider_credentials.py": "Provider credential lookup and validation.", "custom_api_connections.py": "Validates, stores, and resolves user-managed OpenAI-compatible API connection profiles without persisting credentials.",
         "provider_keychain.py": "macOS Keychain storage for provider credentials.",
         "provider_ranking.py": "Ranks free providers by model capabilities and daily usage limits.",
         "providers.py": "Provider configuration, model selection, and API clients.",
