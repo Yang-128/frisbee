@@ -16,6 +16,8 @@ from pydantic import BaseModel
 
 from storage import (
     get_conversation,
+    get_extension_assessment_conversation,
+    ProjectScopeRequiredError,
     get_latest_user_message,
     get_conversation_for_retry,
     get_project_conversation,
@@ -552,6 +554,10 @@ class ExtensionDecisionRequest(BaseModel):
     conversation_id: str = ""
     provider: str = "groq"
     model: str = ""
+    project_key: Literal["frisbee"] | None = None
+
+    class Config:
+        extra = "forbid"
 
 
 @router.post("/api/ai-decide-extensions")
@@ -567,17 +573,22 @@ def decide_extensions(request: ExtensionDecisionRequest):
                 status_code=403,
                 detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
             )
-        available = get_all_tool_definitions()
         conversation = (
-            get_conversation(request.conversation_id)
+            get_extension_assessment_conversation(
+                request.conversation_id,
+                project_key=request.project_key,
+            )
             if request.conversation_id else None
         )
         history = conversation.get("messages", []) if conversation else []
+        available = get_all_tool_definitions()
         return ai_decide_extensions(
             message, request.provider, model, available, history
         )
     except HTTPException:
         raise
+    except ProjectScopeRequiredError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception as error:

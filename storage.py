@@ -563,6 +563,10 @@ class StoredMessageContentError(ValueError):
     """A legacy or malformed message failed the bounded content boundary."""
 
 
+class ProjectScopeRequiredError(ValueError):
+    """A project-associated conversation requires an explicit project scope."""
+
+
 class RetryReservationConflict(RuntimeError):
     """A conversation is temporarily reserved by an active retry."""
 
@@ -992,6 +996,64 @@ def complete_retry_reservation(token, conversation_id, content, *, project_key=N
             (timestamp, conversation_id),
         )
     return True
+
+
+def get_extension_assessment_conversation(conversation_id, *, project_key=None):
+    """Load assessment history without crossing project scope or reading attachments.
+
+    Scope detection and message selection share one SQLite read snapshot. This
+    prevents a project association from appearing between a global-scope check
+    and a subsequent unfiltered conversation read.
+    """
+    if project_key not in (None, PROJECT_MEMORY_KEY):
+        raise ValueError("Unsupported project scope.")
+
+    with connect() as db:
+        db.execute("BEGIN")
+        conversation = db.execute(
+            "SELECT id FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone()
+        if not conversation:
+            return None
+
+        if project_key is None:
+            associated = db.execute(
+                """SELECT 1 FROM messages
+                   WHERE conversation_id = ? AND project_key IS NOT NULL
+                   LIMIT 1""",
+                (conversation_id,),
+            ).fetchone()
+            if associated:
+                raise ProjectScopeRequiredError(
+                    "Project-associated conversation history requires "
+                    "an explicit project_key."
+                )
+            scope_clause = "conversation_id = ?"
+            scope_parameters = (conversation_id,)
+        else:
+            scope_clause = "conversation_id = ? AND project_key = ?"
+            scope_parameters = (conversation_id, project_key)
+
+        metadata = db.execute(
+            f"""SELECT id, typeof(content) AS content_storage_class,
+                       typeof(content_bytes) AS mirror_storage_class
+                FROM messages WHERE {scope_clause} ORDER BY id""",
+            scope_parameters,
+        ).fetchall()
+        _validate_message_metadata_rows(db, metadata)
+
+        # The extension assessment consumes only role/content. Avoid selecting
+        # image or document attachment payloads into this provider-bound path.
+        rows = db.execute(
+            f"""SELECT role, content FROM messages
+                WHERE {scope_clause} ORDER BY id""",
+            scope_parameters,
+        ).fetchall()
+
+    return {
+        "id": conversation["id"],
+        "messages": [dict(row) for row in rows],
+    }
 
 
 def get_project_conversation(conversation_id, project_key, *, include_documents=False):

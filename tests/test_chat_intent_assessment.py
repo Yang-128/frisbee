@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 import chat
 import storage
@@ -1888,6 +1889,276 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 )
                 self.assertEqual(stored["messages"][-1]["content"], "safe generated response")
                 self.assertIsNone(stored["messages"][-1]["project_key"])
+
+
+    @staticmethod
+    def _extension_tool_definitions():
+        return [
+            {"function": {
+                "name": "mcp_web_search",
+                "description": "Search the web.",
+                "parameters": {},
+            }},
+            {"function": {
+                "name": "mcp_web_fetch",
+                "description": "Fetch a webpage.",
+                "parameters": {},
+            }},
+        ]
+
+    def _run_captured_extension_assessment(self, request):
+        response = SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(
+                content='{"needs_extensions":true,"required_extensions":["mcp_web_search"],"reason":"Use web search and fetch."}'
+            ))
+        ])
+        create = Mock(return_value=response)
+        client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=create),
+            )
+        )
+        with (
+            patch.object(
+                chat, "get_all_tool_definitions",
+                return_value=self._extension_tool_definitions(),
+            ),
+            patch.object(chat, "get_provider_client", return_value=client),
+        ):
+            result = chat.decide_extensions(request)
+        provider_prompt = create.call_args.kwargs["messages"][1]["content"]
+        return result, provider_prompt, create
+
+    def test_extension_assessment_project_scope_isolates_mixed_sqlite_history_and_attachments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "extension-assessment.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user",
+                    "PERSONAL_USER_HISTORY_PRIVATE_SENTINEL",
+                    images=["data:image/png;base64,PERSONAL_IMAGE_ATTACHMENT_PRIVATE_SENTINEL"],
+                    document={
+                        "path": "personal-private.txt",
+                        "content": "PERSONAL_DOCUMENT_ATTACHMENT_PRIVATE_SENTINEL",
+                    },
+                )
+                storage.save_message(
+                    conversation_id, "assistant",
+                    "PERSONAL_ASSISTANT_HISTORY_PRIVATE_SENTINEL",
+                )
+                storage.save_message(
+                    conversation_id, "user",
+                    "PROJECT_USER_HISTORY_ALLOWED_SENTINEL",
+                    images=["data:image/png;base64,PROJECT_IMAGE_ATTACHMENT_NOT_FOR_ASSESSMENT"],
+                    document={
+                        "path": "project-reference.txt",
+                        "content": "PROJECT_DOCUMENT_ATTACHMENT_NOT_FOR_ASSESSMENT",
+                    },
+                    project_key="frisbee",
+                )
+                storage.save_message(
+                    conversation_id, "assistant",
+                    "PROJECT_ASSISTANT_HISTORY_ALLOWED_SENTINEL",
+                    project_key="frisbee",
+                )
+
+                request = chat.ExtensionDecisionRequest(
+                    message=(
+                        "Search the web for authoritative project documentation. "
+                        "EXTENSION_CURRENT_MESSAGE_ALLOWED_SENTINEL"
+                    ),
+                    conversation_id=conversation_id,
+                    provider="groq",
+                    model="selected-model",
+                    project_key="frisbee",
+                )
+                with patch.object(
+                    chat, "get_conversation", wraps=storage.get_conversation
+                ) as unfiltered_loader:
+                    result, provider_prompt, create = (
+                        self._run_captured_extension_assessment(request)
+                    )
+
+        self.assertIn("PROJECT_USER_HISTORY_ALLOWED_SENTINEL", provider_prompt)
+        self.assertIn("PROJECT_ASSISTANT_HISTORY_ALLOWED_SENTINEL", provider_prompt)
+        self.assertIn("EXTENSION_CURRENT_MESSAGE_ALLOWED_SENTINEL", provider_prompt)
+        for private_value in (
+            "PERSONAL_USER_HISTORY_PRIVATE_SENTINEL",
+            "PERSONAL_ASSISTANT_HISTORY_PRIVATE_SENTINEL",
+            "PERSONAL_IMAGE_ATTACHMENT_PRIVATE_SENTINEL",
+            "PERSONAL_DOCUMENT_ATTACHMENT_PRIVATE_SENTINEL",
+            "PROJECT_IMAGE_ATTACHMENT_NOT_FOR_ASSESSMENT",
+            "PROJECT_DOCUMENT_ATTACHMENT_NOT_FOR_ASSESSMENT",
+        ):
+            self.assertNotIn(private_value, provider_prompt)
+        unfiltered_loader.assert_not_called()
+        self.assertTrue(result["needs_extensions"])
+        self.assertEqual(
+            set(result["required_extensions"]),
+            {"mcp_web_search", "mcp_web_fetch"},
+        )
+        self.assertEqual(create.call_count, 1)
+
+    def test_extension_assessment_requires_scope_for_project_associated_conversation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "extension-assessment.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "PERSONAL_HISTORY_SENTINEL"
+                )
+                storage.save_message(
+                    conversation_id, "assistant", "PROJECT_HISTORY_SENTINEL",
+                    project_key="frisbee",
+                )
+                request = chat.ExtensionDecisionRequest(
+                    message="Search the web for project guidance.",
+                    conversation_id=conversation_id,
+                    provider="groq",
+                    model="selected-model",
+                )
+                with (
+                    patch.object(chat, "get_all_tool_definitions") as get_tools,
+                    patch.object(chat, "get_provider_client") as get_client,
+                ):
+                    with self.assertRaises(HTTPException) as caught:
+                        chat.decide_extensions(request)
+
+        self.assertEqual(caught.exception.status_code, 403)
+        self.assertIn("explicit project_key", caught.exception.detail)
+        get_tools.assert_not_called()
+        get_client.assert_not_called()
+
+    def test_extension_assessment_project_key_cannot_be_substituted_by_other_fields(self):
+        base = {
+            "message": "Search the web for project guidance.",
+            "conversation_id": "conversation-1",
+            "provider": "groq",
+            "model": "selected-model",
+        }
+        for field, value in (
+            ("project_key", "other-project"),
+            ("project_scope", "frisbee"),
+            ("project_id", "frisbee"),
+            ("memory_scope", "frisbee"),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaises(ValidationError):
+                    chat.ExtensionDecisionRequest(**base, **{field: value})
+
+    def test_extension_assessment_conversation_id_cannot_select_personal_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "extension-assessment.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                personal_conversation_id = storage.create_conversation()
+                storage.save_message(
+                    personal_conversation_id, "user",
+                    "MANIPULATED_CONVERSATION_PERSONAL_USER_SENTINEL",
+                    document={
+                        "path": "private.txt",
+                        "content": "MANIPULATED_CONVERSATION_PERSONAL_DOCUMENT_SENTINEL",
+                    },
+                )
+                storage.save_message(
+                    personal_conversation_id, "assistant",
+                    "MANIPULATED_CONVERSATION_PERSONAL_ASSISTANT_SENTINEL",
+                )
+                other_project_conversation_id = storage.create_conversation()
+                storage.save_message(
+                    other_project_conversation_id, "user",
+                    "DIFFERENT_PROJECT_CONVERSATION_SENTINEL",
+                    project_key="frisbee",
+                )
+
+                request = chat.ExtensionDecisionRequest(
+                    message="Search the web for a current project reference.",
+                    conversation_id=personal_conversation_id,
+                    provider="groq",
+                    model="selected-model",
+                    project_key="frisbee",
+                )
+                result, provider_prompt, _ = (
+                    self._run_captured_extension_assessment(request)
+                )
+
+        self.assertNotIn(
+            "MANIPULATED_CONVERSATION_PERSONAL_USER_SENTINEL",
+            provider_prompt,
+        )
+        self.assertNotIn(
+            "MANIPULATED_CONVERSATION_PERSONAL_ASSISTANT_SENTINEL",
+            provider_prompt,
+        )
+        self.assertNotIn(
+            "MANIPULATED_CONVERSATION_PERSONAL_DOCUMENT_SENTINEL",
+            provider_prompt,
+        )
+        self.assertNotIn(
+            "DIFFERENT_PROJECT_CONVERSATION_SENTINEL",
+            provider_prompt,
+        )
+        self.assertIn("Latest user message:", provider_prompt)
+        self.assertTrue(result["needs_extensions"])
+
+    def test_extension_assessment_keeps_global_history_for_unassociated_conversations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "extension-assessment.sqlite3"
+            with patch.object(storage, "DB_PATH", database):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user",
+                    "ORDINARY_USER_HISTORY_COMPATIBILITY_SENTINEL",
+                )
+                storage.save_message(
+                    conversation_id, "assistant",
+                    "ORDINARY_ASSISTANT_HISTORY_COMPATIBILITY_SENTINEL",
+                )
+                request = chat.ExtensionDecisionRequest(
+                    message=(
+                        "Frisbee is just a word in this request. "
+                        "Search the web for a public explanation."
+                    ),
+                    conversation_id=conversation_id,
+                    provider="groq",
+                    model="selected-model",
+                )
+                result, provider_prompt, _ = (
+                    self._run_captured_extension_assessment(request)
+                )
+
+        self.assertIn(
+            "ORDINARY_USER_HISTORY_COMPATIBILITY_SENTINEL", provider_prompt
+        )
+        self.assertIn(
+            "ORDINARY_ASSISTANT_HISTORY_COMPATIBILITY_SENTINEL",
+            provider_prompt,
+        )
+        self.assertTrue(result["needs_extensions"])
+
+    def test_extension_assessment_without_conversation_keeps_empty_history(self):
+        request = chat.ExtensionDecisionRequest(
+            message="Search the web for a public explanation.",
+            provider="groq",
+            model="selected-model",
+        )
+        with patch.object(
+            chat, "get_extension_assessment_conversation"
+        ) as load_history:
+            result, provider_prompt, _ = (
+                self._run_captured_extension_assessment(request)
+            )
+
+        load_history.assert_not_called()
+        self.assertIn("Recent conversation (oldest first):\n[]", provider_prompt)
+        self.assertIn(
+            "Search the web for a public explanation.", provider_prompt
+        )
+        self.assertTrue(result["needs_extensions"])
 
 
 if __name__ == "__main__":
