@@ -12,8 +12,9 @@ Keys entered in the form are temporary by default. See [Provider Configuration M
 
 ## Authentication
 
-Groq, Gemini, OpenRouter and Vercel use fixed provider-controlled
-validation endpoints without sending inference requests.
+Groq, Gemini, OpenRouter, Vercel and ModelScope use fixed provider-controlled
+validation endpoints without sending inference requests. ModelScope uses a
+Bearer Access Token against its OpenAI-compatible `/v1/models` endpoint.
 
 Kilo, OpenCode, ZenMux and TokenRouter require explicit consent
 before saving an unverified key.

@@ -498,7 +498,7 @@ def check_free_models(provider: str = "openrouter"):
         "provider": provider,
         "models": models,
         "source": "user-configured" if custom else FREE_TIER_PAGES.get(provider) or config.get("setup_url"),
-        "catalog_type": "configured" if custom else "free",
+        "catalog_type": "configured" if custom else config.get("catalog_type", "free"),
         "configured": bool(provider_key(provider)),
     }
 
@@ -957,6 +957,8 @@ def provider_status():
             "setup_url": config.get("setup_url"),
             "key_variable": config.get("api_key"),
             "custom_api": bool(config.get("custom_api")),
+            "catalog_type": config.get("catalog_type", "configured" if config.get("custom_api") else "free"),
+            "show_in_provider_manager": bool(config.get("show_in_provider_manager")),
             "models": [] if not provider_enabled(provider_id)
                 else get_available_models(provider_id),
         })

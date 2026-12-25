@@ -158,11 +158,18 @@ EXTERNAL_CONNECTIONS = {
              "https://kilo.ai/docs/gateway/authentication"),
     "opencode": ("OpenCode", "OPENCODE_API_KEY", "https://opencode.ai/inference/openai/v1",
                  "https://opencode.ai/docs/console/api/inference/"),
+    "modelscope": ("ModelScope", "MODELSCOPE_API_KEY", "https://api-inference.modelscope.cn/v1",
+                   "https://modelscope.cn/my/myaccesstoken"),
 }
 for provider_id, (name, key, endpoint, guide) in EXTERNAL_CONNECTIONS.items():
+    is_modelscope = provider_id == "modelscope"
     PROVIDERS[provider_id] = {
         "name": name, "api_key": key, "base_url": endpoint,
-        "setup_url": guide, "default_model": "", "recommended": [],
+        "setup_url": guide,
+        "default_model": "Qwen/Qwen4-35B-A3B" if is_modelscope else "",
+        "recommended": ["Qwen/Qwen4-35B-A3B", "Qwen/Qwen3.8-27B"] if is_modelscope else [],
+        "catalog_type": "available" if is_modelscope else "free",
+        "show_in_provider_manager": is_modelscope,
     }
 
 
@@ -363,57 +370,6 @@ def external_free_models(provider):
     } for model in models if is_listed_free_chat(model)]
 
 
-def provider_preference(provider):
-    return preference(provider, PROVIDERS)
-
-
-def provider_enabled(provider):
-    return is_enabled(provider, PROVIDERS)
-
-
-def get_provider_client(provider_name):
-    if provider_name not in PROVIDERS:
-        raise ValueError("Unsupported provider")
-
-    if not provider_enabled(provider_name):
-        raise ValueError("This provider is disabled or removed.")
-
-    config = PROVIDERS[provider_name]
-    api_key = provider_key(provider_name)
-
-    if not api_key:
-        raise ValueError(f"{config['name']} API key is not configured")
-
-    if provider_name == "gemini":
-        return OpenAI(
-            api_key=api_key,
-            base_url=config["base_url"],
-            timeout=45.0,
-            max_retries=0,
-        )
-
-    if provider_name in EXTERNAL_CONNECTIONS:
-        return OpenAI(api_key=api_key, base_url=config["base_url"],
-                      http_client=httpx.Client(follow_redirects=False), timeout=45.0)
-    return OpenAI(api_key=api_key, base_url=config["base_url"])
-
-
-def get_provider_model(provider_name):
-    if provider_name not in PROVIDERS:
-        raise ValueError("Unsupported provider")
-
-    if not provider_enabled(provider_name):
-        raise ValueError("This provider is disabled or removed.")
-
-    config = PROVIDERS[provider_name]
-    model = config["default_model"]
-
-    if not model:
-        raise ValueError(f"No model configured for {config['name']}")
-
-    return model
-
-
 def openrouter_chat_models(catalog, *, free_only=False):
     """Return every text-chat model with tools support from the OpenRouter catalog.
 
@@ -550,7 +506,7 @@ def is_supported_chat_model(provider, model_id):
 
 def discover_free_models(provider="openrouter"):
     config = provider_config(provider)
-    if config and config.get("custom_api"):
+    if config and (config.get("custom_api") or provider == "modelscope"):
         return get_available_models(provider)
     if provider in EXTERNAL_CONNECTIONS:
         models = external_free_models(provider)
@@ -602,9 +558,9 @@ def get_available_models(provider_name, *, strict=False):
     models = []
 
     try:
-        if provider_name in EXTERNAL_CONNECTIONS:
+        if provider_name in EXTERNAL_CONNECTIONS and provider_name != "modelscope":
             return rank_models(external_free_models(provider_name), provider_name)
-        if provider_name == "groq":
+        if provider_name in {"groq", "modelscope"}:
             client = get_provider_client(provider_name)
             available = client.models.list()
 
@@ -612,10 +568,15 @@ def get_available_models(provider_name, *, strict=False):
                 model_id = model.id
                 if (
                     getattr(model, "active", True) is False
-                    or not is_supported_chat_model("groq", model_id)
+                    or not is_supported_chat_model(provider_name, model_id)
                 ):
                     continue
-                supports_image = model_id in GROQ_VISION_MODELS
+                supports_image = (
+                    model_id in GROQ_VISION_MODELS
+                    if provider_name == "groq"
+                    else any(marker in model_id.lower()
+                             for marker in ("vision", "-vl", "qwen4-", "qwen3.8-"))
+                )
                 models.append({
                     "id": model_id,
                     "name": model_display_name(model_id),

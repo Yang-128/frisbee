@@ -20,6 +20,10 @@ Supported settings:
 
 Removing a built-in provider from the picker does not delete its stored credentials.
 
+## ModelScope
+
+ModelScope API-Inference is available as a built-in provider in Provider Manager. Connect a ModelScope Access Token; Frisbee validates it against the OpenAI-compatible `/v1/models` endpoint and uses `https://api-inference.modelscope.cn/v1` for Chat Completions. The current account-visible model list is loaded from that endpoint. ModelScope is displayed as an **available model catalog**, not a free catalog: model-level charges, free quotas, and access eligibility can vary. The default model is `Qwen/Qwen4-35B-A3B`; select another listed model when needed.
+
 ## Custom API connections
 
 Use **Custom API connections** in the **My providers** panel to register a

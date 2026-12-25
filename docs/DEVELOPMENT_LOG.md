@@ -600,3 +600,12 @@ Add dated entries for meaningful architecture, documentation, validation and mai
 - Custom endpoint validation rejects non-HTTPS, embedded credentials, query/fragment components, local/private/reserved IP addresses and dot-segment paths. Credentialed HTTP requests do not follow redirects or inherit environment proxy settings. Changing the configured endpoint invalidates the prior credential.
 - Added regression tests for connection validation, CRUD persistence and file permissions, credential validation, custom provider dispatch metadata, and disabled-provider rejection.
 - Validation status at commit preparation: local project test suite and generated-index regeneration have not yet run in this GitHub-only environment. CI results will be recorded after PR creation.
+
+
+## 2026-12-24 — ModelScope provider and universal custom API completion
+
+- Added ModelScope API-Inference as a built-in OpenAI-compatible provider, using the ModelScope Access Token, `/v1/models` validation, account-visible model discovery, and Chat Completions through the shared OpenAI client. ModelScope appears in Provider Manager before a key is configured.
+- Classified ModelScope as an available catalog rather than a free catalog; the picker and discovery dialog do not make blanket free-tier or pricing claims. Default model: `Qwen/Qwen4-35B-A3B`.
+- Removed the later legacy duplicate provider helper definitions that overrode the custom-aware provider contract. User-managed OpenAI-compatible API profiles now continue through the shared provider preferences, enablement, client, model, and credential pathways.
+- Added offline mocked regressions for ModelScope provider metadata, account model-list filtering, catalog pricing semantics, and Bearer-token validation. Existing provider compatibility tests exercise streaming Chat Completions for each built-in provider.
+- The custom API manager remains protocol-scoped: it accepts any public HTTPS endpoint implementing OpenAI-compatible Chat Completions; vendor-specific non-compatible protocols still require an explicit adapter. Local Mac tests were unavailable in this GitHub-only session; CI verification is pending.

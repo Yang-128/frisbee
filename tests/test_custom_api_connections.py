@@ -168,6 +168,29 @@ class CustomAPIConnectionTests(unittest.TestCase):
         self.assertFalse(status["configured"])
         self.assertNotIn("unrelated-secret", str(status))
 
+    def test_modelscope_is_first_class_and_discovers_account_models(self):
+        config = providers.provider_config("modelscope")
+        self.assertEqual(config["base_url"], "https://api-inference.modelscope.cn/v1")
+        self.assertEqual(config["api_key"], "MODELSCOPE_API_KEY")
+        self.assertEqual(config["default_model"], "Qwen/Qwen4-35B-A3B")
+        self.assertEqual(config["catalog_type"], "available")
+        self.assertTrue(config["show_in_provider_manager"])
+
+        from types import SimpleNamespace
+        page = SimpleNamespace(data=[
+            SimpleNamespace(id="Qwen/Qwen4-35B-A3B"),
+            SimpleNamespace(id="Qwen/bge-embedding-v1"),
+        ])
+        client = SimpleNamespace(models=SimpleNamespace(list=lambda: page))
+        with patch.object(providers, "provider_enabled", return_value=True), patch.object(
+            providers, "provider_key", return_value="modelscope-test-token"
+        ), patch.object(providers, "get_provider_client", return_value=client):
+            models = providers.get_available_models("modelscope", strict=True)
+            discovered = providers.discover_free_models("modelscope")
+        self.assertEqual([item["id"] for item in models], ["Qwen/Qwen4-35B-A3B"])
+        self.assertTrue(models[0]["capabilities"]["image"])
+        self.assertFalse(any(item.get("free_tier") for item in discovered))
+
 
 class CustomAPICredentialValidationTests(unittest.TestCase):
     @patch("provider_credentials.httpx.get")
@@ -219,6 +242,17 @@ class CustomAPICredentialValidationTests(unittest.TestCase):
         )
         self.assertEqual(state, "unverified")
         get.assert_not_called()
+
+    @patch("provider_credentials.httpx.get")
+    def test_modelscope_credential_validation_uses_access_token(self, get):
+        get.return_value = httpx.Response(200, json={"data": [{"id": "Qwen/Qwen4-35B-A3B"}]})
+        state = provider_credentials.validate_provider_key("modelscope", "modelscope-test-token")
+        self.assertEqual(state, "verified")
+        args, kwargs = get.call_args
+        self.assertEqual(args[0], "https://api-inference.modelscope.cn/v1/models")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer modelscope-test-token")
+        self.assertFalse(kwargs["follow_redirects"])
+        self.assertFalse(kwargs["trust_env"])
 
 
 if __name__ == "__main__":

@@ -24,6 +24,11 @@ VALIDATION_ENDPOINTS = {
         "Authorization",
         "balance",
     ),
+    "modelscope": (
+        "https://api-inference.modelscope.cn/v1/models",
+        "Authorization",
+        "data",
+    ),
 }
 
 
@@ -128,7 +133,7 @@ def validate_provider_key(provider, key, *, allow_unverified=False, custom_endpo
     valid = isinstance(payload, dict) and "error" not in payload
 
     if valid:
-        if custom_endpoint is not None or provider == "groq":
+        if custom_endpoint is not None or provider in {"groq", "modelscope"}:
             models = payload.get(expected_field)
             valid = (
                 isinstance(models, list)

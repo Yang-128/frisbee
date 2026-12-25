@@ -133,12 +133,15 @@ function openModelDiscovery() {
   }
   const selectedConfig = providerConfigs[selectedProvider];
   const customConnection = Boolean(selectedConfig?.custom_api);
+  const availableCatalog = selectedConfig?.catalog_type === "available";
+  const modelCatalog = customConnection || availableCatalog;
   document.getElementById("discovery-heading").textContent =
     (selectedConfig?.name || selectedProvider) +
-    (customConnection ? " models" : " free models");
+    (modelCatalog ? " models" : " free models");
   document.getElementById("check-models").hidden = customConnection;
   document.getElementById("check-models").textContent =
-    customConnection ? "Refresh configured models" : "Check for free models";
+    customConnection ? "Refresh configured models"
+      : availableCatalog ? "Refresh available models" : "Check for free models";
   for (const link of modelDialog.querySelectorAll("[data-provider]")) {
     link.closest("li").hidden = link.dataset.provider !== selectedProvider;
   }
@@ -319,7 +322,7 @@ async function checkCatalog(showResults) {
   catalogStatus.textContent = "Checking " + name + "…";
   try {
     const response = await fetch("/api/free-models?provider=" + encodeURIComponent(provider), {cache: "no-store"});
-    if (!response.ok) throw new Error("Could not verify " + name + "’s free models. Try again.");
+    if (!response.ok) throw new Error("Could not verify " + name + "’s model catalog. Try again.");
     const data = await response.json();
     if (request !== catalogRequest || provider !== selectedProvider) return;
     freeCatalogs.set(provider, data);
@@ -333,14 +336,18 @@ async function checkCatalog(showResults) {
       if (showResults) localStorage.setItem(key, JSON.stringify(ids));
     } catch { /* Browser storage is optional. */ }
     populateModelSelector();
-    providerStatus.textContent = data.configured ? (selectedModel ? "● API key configured" : "No free default available") : "API key missing";
+    providerStatus.textContent = data.configured ? (selectedModel ? "● API key configured" : "No default model available") : "API key missing";
     catalogStatus.textContent = data.catalog_type === "configured"
       ? (discoveredModels.length
           ? name + " · " + discoveredModels.length + " manually configured models. Pricing and availability are controlled by the API service."
           : "No models have been configured for " + name + ".")
-      : (discoveredModels.length
-          ? name + " · " + discoveredModels.length + " free-tier chat models. Account tier and rate limits apply."
-          : "No qualifying chat models found for " + name + ".");
+      : data.catalog_type === "available"
+        ? (discoveredModels.length
+            ? name + " · " + discoveredModels.length + " models available through API Inference. Model costs, quotas, and access vary by model and account."
+            : "No API-Inference models are currently available for " + name + ".")
+        : (discoveredModels.length
+            ? name + " · " + discoveredModels.length + " free-tier chat models. Account tier and rate limits apply."
+            : "No qualifying chat models found for " + name + ".");
     renderDiscoveredModels();
   } catch (error) {
     if (request !== catalogRequest || provider !== selectedProvider) return;
@@ -356,11 +363,13 @@ priority.addEventListener("change", renderDiscoveredModels);
 function populateModelSelector() {
   const provider = providerConfigs[selectedProvider];
   const catalog = freeCatalogs.get(selectedProvider);
-  const free = catalog?.models || [];
-  const preferred = free.find(model => model.id === provider?.default_model);
-  const recommended = catalog?.configured ? (preferred || free[0]) : preferred;
+  const models = catalog?.models || [];
+  const catalogType = catalog?.catalog_type || provider?.catalog_type || "free";
+  const hasProviderCatalog = catalogType === "configured" || catalogType === "available";
+  const preferred = models.find(model => model.id === provider?.default_model);
+  const recommended = hasProviderCatalog ? (preferred || models[0]) : preferred;
   const choices = new Map();
-  for (const model of [...(catalog?.configured ? free : []), ...(provider?.models || [])]) {
+  for (const model of [...(hasProviderCatalog ? models : []), ...(provider?.models || [])]) {
     if (!choices.has(model.id)) choices.set(model.id, model);
   }
   if (!automaticModel && !choices.has(selectedModel)) automaticModel = true;
@@ -368,14 +377,14 @@ function populateModelSelector() {
   const defaultName = provider?.display_model || recommended?.name || "Best available";
   modelSelector.replaceChildren(new Option("Default · " + defaultName, "__default__"));
   for (const model of choices.values()) {
-    const tier = provider?.custom_api
-      ? " · configured"
-      : free.some(item => item.id === model.id)
-        ? " · free tier" : " · check pricing";
+    const tier = provider?.custom_api ? " · configured"
+      : catalogType === "available" ? " · API Inference"
+      : models.some(item => item.id === model.id) ? " · free tier" : " · check pricing";
     modelSelector.add(new Option((model.name || model.id) + tier, model.id));
   }
   modelSelector.add(new Option(
-    provider?.custom_api ? "Manage configured models…" : "Check free models…",
+    provider?.custom_api ? "Manage configured models…"
+      : catalogType === "available" ? "Browse available models…" : "Check free models…",
     discoverOption
   ));
   modelSelector.value = automaticModel ? "__default__" : selectedModel;
@@ -776,6 +785,7 @@ async function openProviderManagement() {
 
       if (!provider.configured &&
           provider.setup_url &&
+          !provider.show_in_provider_manager &&
           pref.mode === "auto" &&
           !pref.label) continue;
 
