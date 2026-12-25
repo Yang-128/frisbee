@@ -140,7 +140,6 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 604 | function | `chat` |
 | 1004 | function | `chat.generate` |
 | 1012 | function | `chat.generate.progress` |
-| 1931 | function | `chat.generate.progress.parse_compact_time` |
 | 2364 | function | `execution_status` |
 | 2372 | function | `latest_conversation_execution` |
 
@@ -1054,14 +1053,12 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 468 | async function | `ChatIntentAssessmentIntegrationTests._consume_stream.collect` |
 | 472 | function | `ChatIntentAssessmentIntegrationTests._run_storage_backed_chat` |
 | 485 | function | `ChatIntentAssessmentIntegrationTests._run_storage_backed_chat.create` |
-| 630 | async function | `ChatIntentAssessmentIntegrationTests._run_storage_backed_chat.create.first_chunk_then_disconnect` |
 | 668 | function | `ChatIntentAssessmentIntegrationTests._streaming_chat_patches` |
 | 684 | function | `ChatIntentAssessmentIntegrationTests.test_project_opted_in_turn_excludes_personal_history_and_global_history_tools` |
 | 800 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_replaces_provider_text_and_attachments` |
 | 877 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unsaved_retry_without_attachments_drops_persisted_attachments` |
 | 926 | function | `ChatIntentAssessmentIntegrationTests.test_retry_setup_failures_release_the_acquired_reservation` |
 | 1001 | function | `ChatIntentAssessmentIntegrationTests.test_retry_response_completion_commits_before_the_next_user_turn` |
-| 1020 | function | `ChatIntentAssessmentIntegrationTests.test_retry_response_completion_commits_before_the_next_user_turn.complete_then_next_turn` |
 | 1073 | function | `ChatIntentAssessmentIntegrationTests.test_retry_empty_final_content_is_a_persisted_execution_failure` |
 | 1098 | function | `ChatIntentAssessmentIntegrationTests.test_retry_tool_call_only_intermediate_response_is_not_treated_as_empty_final_output` |
 | 1119 | function | `ChatIntentAssessmentIntegrationTests.test_retry_provider_failure_after_tool_result_persists_failure` |
@@ -1074,16 +1071,10 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1240 | function | `ChatIntentAssessmentIntegrationTests.test_ordinary_chat_empty_response_keeps_existing_persistence_behavior` |
 | 1257 | function | `ChatIntentAssessmentIntegrationTests.test_retry_disconnect_after_first_chunk_keeps_atomic_persist_and_cleanup_idempotent` |
 | 1272 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_concurrent_newer_project_message_before_provider_call` |
-| 1300 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_concurrent_newer_project_message_before_provider_call.insert_b_before_snapshot` |
 | 1333 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_mutation_after_returned_snapshot_before_provider_creation` |
-| 1351 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_mutation_after_returned_snapshot_before_provider_creation.mutate_after_snapshot` |
 | 1374 | function | `ChatIntentAssessmentIntegrationTests.test_retry_rejects_deleted_or_mutated_targets_and_cross_scope_newer_messages` |
 | 1541 | function | `ChatIntentAssessmentIntegrationTests.test_edited_project_retry_uses_persisted_scope_and_blocks_global_history` |
-| 1644 | function | `ChatIntentAssessmentIntegrationTests.test_edited_project_retry_uses_persisted_scope_and_blocks_global_history.track_body_scope` |
-| 1648 | function | `ChatIntentAssessmentIntegrationTests.test_edited_project_retry_uses_persisted_scope_and_blocks_global_history.track_metadata_scope` |
-| 1652 | function | `ChatIntentAssessmentIntegrationTests.test_edited_project_retry_uses_persisted_scope_and_blocks_global_history.execute` |
 | 1782 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unassociated_retry_keeps_ordinary_global_history_behavior` |
-| 1828 | function | `ChatIntentAssessmentIntegrationTests.test_edited_unassociated_retry_keeps_ordinary_global_history_behavior.execute` |
 | 1895 | function | `ChatIntentAssessmentIntegrationTests._extension_tool_definitions` |
 | 1909 | function | `ChatIntentAssessmentIntegrationTests._run_captured_extension_assessment` |
 | 1932 | function | `ChatIntentAssessmentIntegrationTests.test_extension_assessment_project_scope_isolates_mixed_sqlite_history_and_attachments` |
