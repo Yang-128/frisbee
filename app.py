@@ -812,23 +812,35 @@ def workflow_run_endpoint(run_id: str):
 
 @app.get("/api/providers")
 def provider_status():
-    return [
-        {
+    result = []
+    for provider_id, config in PROVIDERS.items():
+        models = [] if provider_id in EXTERNAL_CONNECTIONS else provider_picker_models(provider_id)
+        model_ids = {item.get("id") for item in models}
+        configured_default = config.get("default_model")
+        default_model = (
+            configured_default if configured_default in model_ids
+            else models[0]["id"] if models else ""
+        )
+        default_entry = next(
+            (item for item in models if item.get("id") == default_model),
+            None,
+        )
+        result.append({
             "id": provider_id,
             "name": config["name"],
             "configuration": provider_preference(provider_id),
             "enabled": provider_enabled(provider_id),
             **credential_status(provider_id),
-            "default_model": config["default_model"],
-            "display_model": config.get(
-                "display_model", config["default_model"]
+            "default_model": default_model,
+            "display_model": (
+                default_entry.get("name") if default_entry
+                else "No free model available"
             ),
             "setup_url": config.get("setup_url"),
             "key_variable": config["api_key"],
-            "models": [] if provider_id in EXTERNAL_CONNECTIONS else provider_picker_models(provider_id)
-        }
-        for provider_id, config in PROVIDERS.items()
-    ]
+            "models": models,
+        })
+    return result
 
 
 @app.get("/api/tools")
