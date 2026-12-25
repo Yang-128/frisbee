@@ -264,9 +264,9 @@ _INTERACTION_STATUSES = frozenset({
     "in_progress", "requires_action", "completed", "failed", "cancelled",
     "incomplete", "budget_exceeded", "queued", "idle", "requires_continuation",
 })
-# Google AI Studio's Gemini API Free Tier retains stored Interactions for one day.
-# Stop reusing resumable cursors after 20 hours to preserve a four-hour safety margin.
-INTERACTION_CURSOR_MAX_AGE = timedelta(hours=20)
+# Google documents a seven-day TTL for stored Interactions. Retain a one-day
+# safety margin, then restart from the durable local workspace checkpoint.
+INTERACTION_CURSOR_MAX_AGE = timedelta(days=6)
 
 
 def _utc_now():
@@ -537,11 +537,8 @@ class GeminiHydrogenFreeAdapter:
             kwargs["previous_interaction_id"] = self.interaction_id
             kwargs["input"] = inputs
 
-        # Google enforces the account's actual Free Tier RPM/TPM/RPD limits.
-        # Frisbee keeps only conservative local one-request-per-minute pacing.
-        project_id = self._key_fingerprint
-        rpm_limit = input_tpm_limit = rpd_limit = None
-        hop_interval = 60.0
+        # Google enforces the real account quota. Keep a simple local
+        # one-request-per-minute pause between explicit continuation hops.
         streamed_text = []
         input_total = output_total = 0
         usage_known = True
@@ -549,64 +546,29 @@ class GeminiHydrogenFreeAdapter:
         interaction = None
         first_hop = True
 
-        # The GenAI SDK's automatic continuation can issue multiple HTTP
-        # requests inside one stream. Disable it and reserve/settle quota for
-        # each continuation hop explicitly.
         while interaction is None:
             if (self.interaction_id is not None
                     and (self._resume_pending or self._continuation_pending)
                     and not interaction_cursor_is_fresh(self.interaction_created_at)):
                 raise HydrogenFreeTierError(
                     "The stored Gemini Interaction cursor reached the local retention safety limit; "
-                    "restart from the verified checkpoint."
+                    "restart from the verified checkpoint instead of replaying expired provider state."
                 )
-            # Capture before dispatch; this is a conservative lower bound if
-            # a stream disconnects before Google returns the provider timestamp.
             hop_request_started_at = _utc_now().isoformat()
             stream_interaction_id = self.interaction_id
             stream_interaction_created_at = self.interaction_created_at
-            quota_event = None
-            dispatch_started = False
             hop_input = hop_output = 0
             hop_usage_known = True
             hop_usage_seen = False
             continuation = None
             try:
                 if not first_hop:
-                    # Continuation HTTP hops count as separate requests. Pace
-                    # each hop even when the dashboard RPM value is unknown.
-                    self._pace(hop_interval)
-                # Account quota changes are enforced by Google. Avoid inventing
-                # dashboard evidence or rechecking project billing on every hop.
+                    self._pace(60.0)
                 first_hop = False
                 hop_kwargs = dict(kwargs)
                 hop_kwargs["automatic_continuation"] = False
-                # Finish SDK setup and public-source revalidation before reserving
-                # the local one-request-per-minute dispatch slot.
                 sdk = self._sdk()
                 self._verify_public_source()
-                try:
-                    quota_event = reserve_hydrogen_free_request(
-                        project_id, model_id=MODEL_ID,
-                        rpm_limit=None, input_tpm_limit=None, rpd_limit=None,
-                    )
-                    # Unknown account quotas use a conservative one-request-per-minute guard.
-                    hop_interval = 60.0
-                    dispatch_hydrogen_free_request(
-                        quota_event, rpm_limit=None,
-                        input_tpm_limit=None, rpd_limit=None,
-                    )
-                    dispatch_started = True
-                except HydrogenFreeTierError:
-                    # The outer handler releases a reservation if dispatch did not begin.
-                    raise
-                except Exception:
-                    error = HydrogenFreeTierError(
-                        "The local Free Tier pacing guard is unavailable."
-                    )
-                    error.status_code = 429
-                    raise error from None
-
                 stream = sdk.interactions.create(**hop_kwargs)
                 if hasattr(stream, "steps"):
                     candidate = stream
@@ -796,45 +758,8 @@ class GeminiHydrogenFreeAdapter:
                     kwargs["previous_interaction_id"] = cursor
                     kwargs["continuation_token"] = token
             except HydrogenFreeTierError:
-                if quota_event:
-                    if dispatch_started:
-                        interrupted_usage = (
-                            hop_input if hop_usage_seen and hop_usage_known else None
-                        )
-                        try:
-                            settle_hydrogen_free_request(quota_event, interrupted_usage)
-                        except Exception:
-                            if interrupted_usage is not None:
-                                try:
-                                    settle_hydrogen_free_request(quota_event, None)
-                                except Exception:
-                                    pass
-                    else:
-                        try:
-                            release_hydrogen_free_request(quota_event)
-                        except Exception:
-                            pass
                 raise
             except Exception as exc:
-                if quota_event:
-                    if dispatch_started:
-                        interrupted_usage = (
-                            hop_input if hop_usage_seen and hop_usage_known else None
-                        )
-                        try:
-                            settle_hydrogen_free_request(quota_event, interrupted_usage)
-                        except Exception:
-                            if interrupted_usage is not None:
-                                try:
-                                    settle_hydrogen_free_request(quota_event, None)
-                                except Exception:
-                                    pass
-                    else:
-                        try:
-                            release_hydrogen_free_request(quota_event)
-                        except Exception:
-                            pass
-
                 status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
                 if status is None:
                     status = _get(getattr(exc, "response", None), "status_code")
@@ -850,22 +775,6 @@ class GeminiHydrogenFreeAdapter:
                 error.status_code = status
                 raise error from None
 
-            hop_usage = hop_input if hop_usage_seen and hop_usage_known else None
-            if quota_event:
-                try:
-                    settle_hydrogen_free_request(quota_event, hop_usage)
-                except Exception:
-                    # Best-effort persist unknown usage so future TPM-limited
-                    # reservations fail closed rather than trust an estimate.
-                    try:
-                        settle_hydrogen_free_request(quota_event, None)
-                    except Exception:
-                        pass
-                    error = HydrogenFreeTierError(
-                        "Provider response was received but quota settlement could not be verified; further requests are blocked."
-                    )
-                    error.status_code = 503
-                    raise error from None
             if hop_usage_seen:
                 input_total += hop_input
                 output_total += hop_output
