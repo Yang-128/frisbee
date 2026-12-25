@@ -864,15 +864,9 @@ def update_custom_api_connection_endpoint(
                 delete_saved_credential(connection_id)
                 SESSION_PROVIDER_KEYS.pop(connection_id, None)
                 SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
-            # The cleaned public configuration also contains the canonical
-            # protocol tag. The registry update accepts only editable fields
-            # and reconstructs that tag from its trusted constant.
             _previous, updated = update_custom_api_connection(
                 connection_id,
-                {
-                    key: value for key, value in clean.items()
-                    if key != "protocol"
-                },
+                {key: value for key, value in clean.items() if key != "protocol"},
             )
             if endpoint_changed:
                 _CUSTOM_API_CREDENTIAL_GENERATIONS[connection_id] = (
