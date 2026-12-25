@@ -97,7 +97,10 @@ class AppRegistryTests(unittest.TestCase):
             )],
             usage=None,
         )
-        with patch("providers.get_provider_client") as provider:
+        with (
+            patch("providers.is_free_model", return_value=True),
+            patch("providers.get_provider_client") as provider,
+        ):
             provider.return_value.chat.completions.create.return_value = response
             result = execute_tool(
                 "app_summarize_text",

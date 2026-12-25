@@ -135,7 +135,6 @@ class ProviderConfigurationTests(unittest.TestCase):
             os.stat(self.path).st_mode & 0o777, 0o600
         )
 
-    @patch("providers.provider_key")
     def test_default_model_falls_back_only_to_a_published_free_model(self):
         free_models = [{
             "id": "groq/free-model",
@@ -196,6 +195,7 @@ class ProviderConfigurationTests(unittest.TestCase):
         self.assertEqual(providers["openrouter"]["default_model"], "")
         self.assertEqual(providers["openrouter"]["display_model"], "No free model available")
 
+    @patch("providers.provider_key")
     def test_disabled_provider_blocks_client(self, key):
         self.save("disabled")
 
