@@ -66,6 +66,7 @@ from provider_credentials import (
 from providers import (
     SESSION_PROVIDER_KEYS,
     SESSION_PROVIDER_VALIDATION,
+    CUSTOM_API_CONNECTION_GENERATIONS,
     credential_status,
     provider_key,
     EXTERNAL_CONNECTIONS,
@@ -704,7 +705,9 @@ def disconnect_provider(provider: str, request: Request):
 
 
 _CUSTOM_CREDENTIAL_MISSING = object()
-_CUSTOM_API_CREDENTIAL_GENERATIONS = {}
+# Compatibility alias retained for the existing credential transaction tests;
+# profile-registry mutations advance the same lifecycle revision in the owner.
+_CUSTOM_API_CREDENTIAL_GENERATIONS = CUSTOM_API_CONNECTION_GENERATIONS
 
 
 def _snapshot_custom_api_credential(connection_id):
@@ -874,10 +877,6 @@ def update_custom_api_connection_endpoint(
                 connection_id,
                 {key: value for key, value in clean.items() if key != "protocol"},
             )
-            if endpoint_changed:
-                _CUSTOM_API_CREDENTIAL_GENERATIONS[connection_id] = (
-                    _CUSTOM_API_CREDENTIAL_GENERATIONS.get(connection_id, 0) + 1
-                )
         except (CustomAPIConnectionError, CustomAPIConnectionPersistenceError, KeychainError) as error:
             if snapshot is not None:
                 _rollback_custom_api_credential(connection_id, snapshot)
@@ -909,9 +908,6 @@ def delete_custom_api_connection_endpoint(
             SESSION_PROVIDER_KEYS.pop(connection_id, None)
             SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
             deleted = delete_custom_api_connection(connection_id)
-            _CUSTOM_API_CREDENTIAL_GENERATIONS[connection_id] = (
-                _CUSTOM_API_CREDENTIAL_GENERATIONS.get(connection_id, 0) + 1
-            )
         except (CustomAPIConnectionError, CustomAPIConnectionPersistenceError, KeychainError) as error:
             if snapshot is not None:
                 _rollback_custom_api_credential(connection_id, snapshot)

@@ -20,6 +20,9 @@ CONFIG_PATH = DATA_DIR / "custom_api_connections.json"
 MAX_BYTES = 256 * 1024
 MAX_CONNECTIONS = 50
 LOCK = RLock()
+# In-process lifecycle revisions. Provider execution snapshots bind to one
+# revision; every successful profile mutation advances it while holding LOCK.
+PROFILE_GENERATIONS = {}
 PROTOCOL = "openai-compatible-chat-completions"
 
 
@@ -195,7 +198,7 @@ def validate_custom_api_connection(payload):
     if not isinstance(default_model, str) or default_model not in models:
         raise CustomAPIConnectionError("The default model must be one of the configured model IDs.")
 
-    supports_tools = payload.get("supports_tools", True)
+    supports_tools = payload.get("supports_tools", False)
     supports_image = payload.get("supports_image", False)
     enabled = payload.get("enabled", True)
     if any(type(value) is not bool for value in (
@@ -216,12 +219,15 @@ def validate_custom_api_connection(payload):
 
 
 def _validate_record(record):
+    required_fields = {
+        "id", "name", "protocol", "base_url", "model_ids",
+        "default_model", "enabled",
+    }
+    optional_capability_fields = {"supports_tools", "supports_image"}
     if (
         not isinstance(record, dict)
-        or set(record) != {
-            "id", "name", "protocol", "base_url", "model_ids",
-            "default_model", "supports_tools", "supports_image", "enabled",
-        }
+        or not required_fields.issubset(record)
+        or set(record) - required_fields - optional_capability_fields
         or not isinstance(record.get("id"), str)
         or not record["id"].startswith("custom-")
     ):
@@ -236,7 +242,10 @@ def _validate_record(record):
         key: record[key] for key in (
             "name", "base_url", "model_ids", "default_model",
             "supports_tools", "supports_image", "enabled",
-        )
+        ) if key in record
+    } | {
+        "supports_tools": record.get("supports_tools", False),
+        "supports_image": record.get("supports_image", False),
     })
     if record["protocol"] != PROTOCOL:
         raise CustomAPIConnectionError("Saved custom API protocol is unsupported.")
@@ -332,6 +341,7 @@ def create_custom_api_connection(payload, *, connection_id=None):
         record = {"id": connection_id, **clean}
         records.append(record)
         _write_connections(records)
+        PROFILE_GENERATIONS[connection_id] = PROFILE_GENERATIONS.get(connection_id, 0) + 1
         return record
 
 
@@ -344,6 +354,7 @@ def update_custom_api_connection(connection_id, payload):
                 updated = {"id": connection_id, **clean}
                 records[index] = updated
                 _write_connections(records)
+                PROFILE_GENERATIONS[connection_id] = PROFILE_GENERATIONS.get(connection_id, 0) + 1
                 return item, updated
     raise CustomAPIConnectionError("Custom API connection not found.")
 
@@ -355,6 +366,7 @@ def delete_custom_api_connection(connection_id):
         if len(updated) == len(records):
             return False
         _write_connections(updated)
+        PROFILE_GENERATIONS[connection_id] = PROFILE_GENERATIONS.get(connection_id, 0) + 1
         return True
 
 

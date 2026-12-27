@@ -272,6 +272,12 @@
 - `coding_routes`
 - `terminal_runner`
 
+### `tests/test_custom_api_chat_snapshot.py`
+
+- `chat`
+- `custom_api_connections`
+- `providers`
+
 ### `tests/test_custom_api_connections.py`
 
 - `custom_api_connections`
@@ -352,6 +358,11 @@
 
 - `app`
 - `provider_credentials`
+- `providers`
+
+### `tests/test_provider_execution_snapshot.py`
+
+- `custom_api_connections`
 - `providers`
 
 ### `tests/test_provider_keychain.py`

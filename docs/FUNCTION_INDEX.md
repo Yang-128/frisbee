@@ -16,78 +16,78 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 132 | constant | `BASE_DIR` |
-| 144 | async function | `service_worker` |
-| 159 | function | `record_execution_approval` |
-| 182 | async function | `home` |
-| 192 | constant | `FILE_BROWSER_ROOT` |
-| 193 | constant | `DOCUMENTS_ROOT` |
-| 196 | constant | `FILE_BROWSER_EXCLUDED_DIRS` |
-| 201 | constant | `FILE_BROWSER_MAX_SIZE` |
-| 204 | function | `resolve_browser_path` |
-| 224 | function | `_documents_root` |
-| 228 | function | `resolve_documents_path` |
-| 239 | function | `browse_documents` |
-| 278 | function | `download_document` |
-| 289 | function | `preview_pdf` |
-| 301 | function | `read_document_content` |
-| 410 | function | `browse_files` |
-| 452 | function | `read_browser_file` |
-| 478 | async function | `health` |
-| 483 | function | `conversations` |
-| 488 | function | `new_conversation` |
-| 494 | function | `conversation_detail` |
-| 504 | function | `check_free_models` |
-| 533 | function | `check_free_providers` |
-| 541 | function | `require_local_provider_request` |
-| 580 | function | `connect_provider` |
-| 668 | function | `disconnect_provider` |
-| 706 | constant | `_CUSTOM_CREDENTIAL_MISSING` |
-| 707 | constant | `_CUSTOM_API_CREDENTIAL_GENERATIONS` |
-| 710 | function | `_snapshot_custom_api_credential` |
-| 722 | function | `_restore_custom_api_credential` |
-| 746 | function | `_rollback_custom_api_credential` |
-| 757 | function | `list_custom_api_connections_endpoint` |
-| 774 | function | `create_custom_api_connection_endpoint` |
-| 844 | function | `update_custom_api_connection_endpoint` |
-| 897 | function | `delete_custom_api_connection_endpoint` |
-| 927 | function | `export_provider_configuration` |
-| 935 | function | `import_provider_configuration` |
-| 945 | function | `export_app_configuration_endpoint` |
-| 955 | function | `preferences_endpoint` |
-| 964 | function | `update_preferences_endpoint` |
-| 977 | function | `reset_preferences_endpoint` |
-| 988 | function | `preview_app_configuration_endpoint` |
-| 1000 | function | `import_app_configuration_endpoint` |
-| 1017 | function | `workflows_endpoint` |
-| 1022 | function | `recent_workflow_runs_endpoint` |
-| 1027 | function | `create_workflow_endpoint` |
-| 1048 | function | `get_workflow_endpoint` |
-| 1056 | function | `update_workflow_endpoint` |
-| 1087 | function | `delete_workflow_endpoint` |
-| 1098 | function | `workflow_runs_endpoint` |
-| 1105 | function | `start_workflow_endpoint` |
-| 1147 | function | `workflow_run_endpoint` |
-| 1162 | function | `provider_status` |
-| 1214 | function | `tools_status` |
-| 1241 | function | `apps_status` |
-| 1246 | function | `tools_server_status` |
-| 1263 | function | `run_tool` |
-| 1279 | function | `daily_usage` |
-| 1285 | function | `refresh_openrouter_usage` |
-| 1299 | function | `refresh_usage` |
-| 1360 | function | `_int_header` |
-| 1369 | function | `google_calendar_connection_status` |
-| 1373 | function | `_calendar_signin_cookie` |
-| 1380 | function | `connect_additional_calendar_account` |
-| 1395 | function | `google_calendar_connect` |
-| 1403 | function | `google_calendar_callback` |
-| 1444 | function | `google_calendar_approve_event` |
-| 1649 | function | `google_gmail_connection_status` |
-| 1654 | function | `google_gmail_available_attachments` |
-| 1682 | function | `google_tasks_approve` |
-| 1740 | function | `google_gmail_approve_message` |
-| 1807 | function | `google_calendar_disconnect` |
+| 133 | constant | `BASE_DIR` |
+| 145 | async function | `service_worker` |
+| 160 | function | `record_execution_approval` |
+| 183 | async function | `home` |
+| 193 | constant | `FILE_BROWSER_ROOT` |
+| 194 | constant | `DOCUMENTS_ROOT` |
+| 197 | constant | `FILE_BROWSER_EXCLUDED_DIRS` |
+| 202 | constant | `FILE_BROWSER_MAX_SIZE` |
+| 205 | function | `resolve_browser_path` |
+| 225 | function | `_documents_root` |
+| 229 | function | `resolve_documents_path` |
+| 240 | function | `browse_documents` |
+| 279 | function | `download_document` |
+| 290 | function | `preview_pdf` |
+| 302 | function | `read_document_content` |
+| 411 | function | `browse_files` |
+| 453 | function | `read_browser_file` |
+| 479 | async function | `health` |
+| 484 | function | `conversations` |
+| 489 | function | `new_conversation` |
+| 495 | function | `conversation_detail` |
+| 505 | function | `check_free_models` |
+| 534 | function | `check_free_providers` |
+| 542 | function | `require_local_provider_request` |
+| 581 | function | `connect_provider` |
+| 669 | function | `disconnect_provider` |
+| 707 | constant | `_CUSTOM_CREDENTIAL_MISSING` |
+| 710 | constant | `_CUSTOM_API_CREDENTIAL_GENERATIONS` |
+| 713 | function | `_snapshot_custom_api_credential` |
+| 725 | function | `_restore_custom_api_credential` |
+| 749 | function | `_rollback_custom_api_credential` |
+| 760 | function | `list_custom_api_connections_endpoint` |
+| 777 | function | `create_custom_api_connection_endpoint` |
+| 847 | function | `update_custom_api_connection_endpoint` |
+| 896 | function | `delete_custom_api_connection_endpoint` |
+| 923 | function | `export_provider_configuration` |
+| 931 | function | `import_provider_configuration` |
+| 941 | function | `export_app_configuration_endpoint` |
+| 951 | function | `preferences_endpoint` |
+| 960 | function | `update_preferences_endpoint` |
+| 973 | function | `reset_preferences_endpoint` |
+| 984 | function | `preview_app_configuration_endpoint` |
+| 996 | function | `import_app_configuration_endpoint` |
+| 1013 | function | `workflows_endpoint` |
+| 1018 | function | `recent_workflow_runs_endpoint` |
+| 1023 | function | `create_workflow_endpoint` |
+| 1044 | function | `get_workflow_endpoint` |
+| 1052 | function | `update_workflow_endpoint` |
+| 1083 | function | `delete_workflow_endpoint` |
+| 1094 | function | `workflow_runs_endpoint` |
+| 1101 | function | `start_workflow_endpoint` |
+| 1143 | function | `workflow_run_endpoint` |
+| 1158 | function | `provider_status` |
+| 1210 | function | `tools_status` |
+| 1237 | function | `apps_status` |
+| 1242 | function | `tools_server_status` |
+| 1259 | function | `run_tool` |
+| 1275 | function | `daily_usage` |
+| 1281 | function | `refresh_openrouter_usage` |
+| 1295 | function | `refresh_usage` |
+| 1356 | function | `_int_header` |
+| 1365 | function | `google_calendar_connection_status` |
+| 1369 | function | `_calendar_signin_cookie` |
+| 1376 | function | `connect_additional_calendar_account` |
+| 1391 | function | `google_calendar_connect` |
+| 1399 | function | `google_calendar_callback` |
+| 1440 | function | `google_calendar_approve_event` |
+| 1645 | function | `google_gmail_connection_status` |
+| 1650 | function | `google_gmail_available_attachments` |
+| 1678 | function | `google_tasks_approve` |
+| 1736 | function | `google_gmail_approve_message` |
+| 1803 | function | `google_calendar_disconnect` |
 
 ### `apps.py`
 
@@ -133,24 +133,24 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 72 | constant | `PROJECT_SCOPED_HISTORY_TOOLS` |
-| 78 | function | `_build_execution_messages` |
-| 100 | function | `claims_task_proposal` |
-| 110 | function | `execute_chat_tool` |
-| 165 | function | `_redact_provider_secret` |
-| 177 | function | `format_provider_error` |
-| 219 | class | `ChatRequest` |
-| 232 | function | `validate_images` |
-| 279 | function | `_int_header` |
-| 287 | function | `save_provider_headers` |
-| 299 | function | `ai_decide_extensions` |
-| 569 | class | `ExtensionDecisionRequest` |
-| 577 | function | `decide_extensions` |
-| 605 | function | `chat` |
-| 1018 | function | `chat.generate` |
-| 1026 | function | `chat.generate.progress` |
-| 2401 | function | `execution_status` |
-| 2409 | function | `latest_conversation_execution` |
+| 77 | constant | `PROJECT_SCOPED_HISTORY_TOOLS` |
+| 83 | function | `_build_execution_messages` |
+| 105 | function | `claims_task_proposal` |
+| 115 | function | `execute_chat_tool` |
+| 170 | function | `_redact_provider_secret` |
+| 182 | function | `format_provider_error` |
+| 224 | class | `ChatRequest` |
+| 237 | function | `validate_images` |
+| 284 | function | `_int_header` |
+| 292 | function | `save_provider_headers` |
+| 304 | function | `ai_decide_extensions` |
+| 576 | class | `ExtensionDecisionRequest` |
+| 584 | function | `decide_extensions` |
+| 627 | function | `chat` |
+| 1065 | function | `chat.generate` |
+| 1073 | function | `chat.generate.progress` |
+| 2485 | function | `execution_status` |
+| 2493 | function | `latest_conversation_execution` |
 
 ### `coding_agent.py`
 
@@ -279,22 +279,23 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 20 | constant | `MAX_BYTES` |
 | 21 | constant | `MAX_CONNECTIONS` |
 | 22 | constant | `LOCK` |
-| 23 | constant | `PROTOCOL` |
-| 26 | class | `CustomAPIConnectionError` |
-| 30 | class | `CustomAPIConnectionPersistenceError` |
-| 34 | function | `new_connection_id` |
-| 38 | function | `validate_base_url` |
-| 157 | function | `_model_ids` |
-| 175 | function | `validate_custom_api_connection` |
-| 218 | function | `_validate_record` |
-| 246 | function | `list_custom_api_connections` |
-| 281 | function | `get_custom_api_connection` |
-| 289 | function | `_write_connections` |
-| 323 | function | `create_custom_api_connection` |
-| 338 | function | `update_custom_api_connection` |
-| 351 | function | `delete_custom_api_connection` |
-| 361 | function | `public_custom_api_connection` |
-| 370 | function | `custom_api_model_records` |
+| 25 | constant | `PROFILE_GENERATIONS` |
+| 26 | constant | `PROTOCOL` |
+| 29 | class | `CustomAPIConnectionError` |
+| 33 | class | `CustomAPIConnectionPersistenceError` |
+| 37 | function | `new_connection_id` |
+| 41 | function | `validate_base_url` |
+| 160 | function | `_model_ids` |
+| 178 | function | `validate_custom_api_connection` |
+| 221 | function | `_validate_record` |
+| 255 | function | `list_custom_api_connections` |
+| 290 | function | `get_custom_api_connection` |
+| 298 | function | `_write_connections` |
+| 332 | function | `create_custom_api_connection` |
+| 348 | function | `update_custom_api_connection` |
+| 362 | function | `delete_custom_api_connection` |
+| 373 | function | `public_custom_api_connection` |
+| 382 | function | `custom_api_model_records` |
 
 ### `custom_api_transport.py`
 
@@ -570,45 +571,74 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 10 | function | `model_display_name` |
-| 57 | constant | `UNAVAILABLE_GEMINI_CHAT_MODELS` |
-| 61 | constant | `NON_CHAT_MODEL_TERMS` |
-| 70 | constant | `GROQ_VISION_MODELS` |
-| 81 | constant | `MODELSCOPE_IMAGE_MODELS` |
-| 89 | class | `ModelScopeDiscoveryError` |
-| 92 | function | `ModelScopeDiscoveryError.__init__` |
-| 98 | function | `_modelscope_metadata` |
-| 106 | function | `_modelscope_input_modalities` |
-| 117 | function | `_modelscope_capabilities` |
-| 164 | function | `_modelscope_discovery_error` |
-| 197 | function | `is_non_chat_model` |
-| 214 | function | `is_expired_model` |
-| 226 | constant | `PROVIDERS` |
-| 271 | constant | `EXTERNAL_CONNECTIONS` |
-| 298 | constant | `SESSION_PROVIDER_KEYS` |
-| 299 | constant | `SESSION_PROVIDER_VALIDATION` |
-| 307 | function | `provider_config` |
-| 327 | function | `all_provider_configs` |
-| 337 | function | `credential_status` |
-| 386 | function | `_provider_key_unlocked` |
-| 403 | function | `provider_key` |
-| 417 | function | `provider_preference` |
-| 428 | function | `provider_enabled` |
-| 437 | function | `get_provider_client` |
-| 491 | function | `get_provider_model_capabilities` |
-| 578 | function | `get_provider_model` |
-| 592 | function | `is_listed_free_chat` |
-| 604 | function | `external_free_models` |
-| 616 | function | `openrouter_chat_models` |
-| 674 | function | `free_chat_models` |
-| 679 | constant | `FREE_TIER_PAGES` |
-| 686 | function | `public_catalog` |
-| 692 | function | `free_plan_ids` |
-| 717 | function | `rank_models` |
-| 721 | function | `rank_models.order` |
-| 730 | function | `is_supported_chat_model` |
-| 750 | function | `discover_free_models` |
-| 786 | function | `get_available_models` |
+| 12 | function | `model_display_name` |
+| 60 | constant | `UNAVAILABLE_GEMINI_CHAT_MODELS` |
+| 64 | constant | `NON_CHAT_MODEL_TERMS` |
+| 73 | constant | `GROQ_VISION_MODELS` |
+| 84 | constant | `MODELSCOPE_IMAGE_MODELS` |
+| 92 | class | `ModelScopeDiscoveryError` |
+| 95 | function | `ModelScopeDiscoveryError.__init__` |
+| 101 | function | `_modelscope_metadata` |
+| 109 | function | `_modelscope_input_modalities` |
+| 120 | function | `_modelscope_capabilities` |
+| 167 | function | `_modelscope_discovery_error` |
+| 200 | function | `is_non_chat_model` |
+| 217 | function | `is_expired_model` |
+| 229 | constant | `PROVIDERS` |
+| 274 | constant | `EXTERNAL_CONNECTIONS` |
+| 301 | constant | `SESSION_PROVIDER_KEYS` |
+| 302 | constant | `SESSION_PROVIDER_VALIDATION` |
+| 312 | class | `CustomAPIExecutionSnapshot` |
+| 328 | class | `StaleProviderExecutionSnapshot` |
+| 332 | function | `is_custom_api_provider` |
+| 338 | function | `_custom_api_client_from_snapshot` |
+| 354 | function | `get_custom_api_execution_snapshot` |
+| 400 | class | `_AuthorizedCallable` |
+| 401 | function | `_AuthorizedCallable.__init__` |
+| 405 | function | `_AuthorizedCallable.__call__` |
+| 410 | class | `_AuthorizedRawResponse` |
+| 411 | function | `_AuthorizedRawResponse.__init__` |
+| 416 | function | `_AuthorizedRawResponse.create` |
+| 419 | function | `_AuthorizedRawResponse.__getattr__` |
+| 423 | class | `_AuthorizedCompletions` |
+| 424 | function | `_AuthorizedCompletions.__init__` |
+| 429 | function | `_AuthorizedCompletions.create` |
+| 433 | function | `_AuthorizedCompletions.with_raw_response` |
+| 438 | function | `_AuthorizedCompletions.__getattr__` |
+| 442 | class | `_AuthorizedChat` |
+| 443 | function | `_AuthorizedChat.__init__` |
+| 448 | function | `_AuthorizedChat.completions` |
+| 451 | function | `_AuthorizedChat.__getattr__` |
+| 455 | class | `_AuthorizedOpenAIClient` |
+| 458 | function | `_AuthorizedOpenAIClient.__init__` |
+| 462 | function | `_AuthorizedOpenAIClient._authorize` |
+| 466 | function | `_AuthorizedOpenAIClient.chat` |
+| 469 | function | `_AuthorizedOpenAIClient.with_options` |
+| 474 | function | `_AuthorizedOpenAIClient.__getattr__` |
+| 478 | function | `guard_custom_api_client` |
+| 485 | function | `assert_custom_api_execution_snapshot_current` |
+| 526 | function | `provider_config` |
+| 546 | function | `all_provider_configs` |
+| 556 | function | `credential_status` |
+| 605 | function | `_provider_key_unlocked` |
+| 622 | function | `provider_key` |
+| 636 | function | `provider_preference` |
+| 647 | function | `provider_enabled` |
+| 656 | function | `get_provider_client` |
+| 700 | function | `get_provider_model_capabilities` |
+| 787 | function | `get_provider_model` |
+| 801 | function | `is_listed_free_chat` |
+| 813 | function | `external_free_models` |
+| 825 | function | `openrouter_chat_models` |
+| 883 | function | `free_chat_models` |
+| 888 | constant | `FREE_TIER_PAGES` |
+| 895 | function | `public_catalog` |
+| 901 | function | `free_plan_ids` |
+| 926 | function | `rank_models` |
+| 930 | function | `rank_models.order` |
+| 939 | function | `is_supported_chat_model` |
+| 959 | function | `discover_free_models` |
+| 995 | function | `get_available_models` |
 
 ### `runtime.py`
 
@@ -1016,36 +1046,74 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 11 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id` |
 | 17 | function | `CodingRouteTests.test_cancelled_run_returns_its_saved_checkpoint_id.cancel_after_checkpoint` |
 
+### `tests/test_custom_api_chat_snapshot.py`
+
+| Line | Kind | Symbol |
+|---:|---|---|
+| 14 | class | `CustomAPIChatSnapshotDispatchTests` |
+| 15 | function | `CustomAPIChatSnapshotDispatchTests.setUp` |
+| 36 | function | `CustomAPIChatSnapshotDispatchTests.payload` |
+| 49 | function | `CustomAPIChatSnapshotDispatchTests._assert_stale_profile_blocks_actual_intent_dispatch` |
+| 61 | class | `CustomAPIChatSnapshotDispatchTests._assert_stale_profile_blocks_actual_intent_dispatch.FakeClient` |
+| 62 | function | `CustomAPIChatSnapshotDispatchTests._assert_stale_profile_blocks_actual_intent_dispatch.FakeClient.__init__` |
+| 72 | function | `CustomAPIChatSnapshotDispatchTests._assert_stale_profile_blocks_actual_intent_dispatch.FakeClient.with_options` |
+| 75 | function | `CustomAPIChatSnapshotDispatchTests._assert_stale_profile_blocks_actual_intent_dispatch.FakeClient.create` |
+| 83 | function | `CustomAPIChatSnapshotDispatchTests._assert_stale_profile_blocks_actual_intent_dispatch.make_client` |
+| 88 | function | `CustomAPIChatSnapshotDispatchTests._assert_stale_profile_blocks_actual_intent_dispatch.mutate_concurrently` |
+| 101 | function | `CustomAPIChatSnapshotDispatchTests._assert_stale_profile_blocks_actual_intent_dispatch.assessment` |
+| 167 | function | `CustomAPIChatSnapshotDispatchTests.test_credential_change_during_intent_assessment_blocks_provider_dispatch` |
+| 168 | function | `CustomAPIChatSnapshotDispatchTests.test_credential_change_during_intent_assessment_blocks_provider_dispatch.rotate_credential` |
+| 174 | function | `CustomAPIChatSnapshotDispatchTests.test_image_capability_revoked_during_intent_assessment_blocks_dispatch` |
+| 175 | function | `CustomAPIChatSnapshotDispatchTests.test_image_capability_revoked_during_intent_assessment_blocks_dispatch.revoke_image` |
+| 183 | function | `CustomAPIChatSnapshotDispatchTests.test_tool_capability_changed_during_intent_assessment_blocks_dispatch` |
+| 184 | function | `CustomAPIChatSnapshotDispatchTests.test_tool_capability_changed_during_intent_assessment_blocks_dispatch.revoke_tools` |
+| 190 | function | `CustomAPIChatSnapshotDispatchTests.test_profile_deletion_during_intent_assessment_blocks_dispatch` |
+| 191 | function | `CustomAPIChatSnapshotDispatchTests.test_profile_deletion_during_intent_assessment_blocks_dispatch.delete_profile` |
+| 195 | function | `CustomAPIChatSnapshotDispatchTests.test_endpoint_replacement_and_reconnection_never_dispatch_to_old_endpoint` |
+| 196 | function | `CustomAPIChatSnapshotDispatchTests.test_endpoint_replacement_and_reconnection_never_dispatch_to_old_endpoint.replace_and_reconnect` |
+| 206 | function | `CustomAPIChatSnapshotDispatchTests._run_custom_profile_tool_response` |
+| 244 | class | `CustomAPIChatSnapshotDispatchTests._run_custom_profile_tool_response.FakeClient` |
+| 245 | function | `CustomAPIChatSnapshotDispatchTests._run_custom_profile_tool_response.FakeClient.__init__` |
+| 254 | function | `CustomAPIChatSnapshotDispatchTests._run_custom_profile_tool_response.FakeClient.with_options` |
+| 257 | function | `CustomAPIChatSnapshotDispatchTests._run_custom_profile_tool_response.FakeClient.create` |
+| 261 | function | `CustomAPIChatSnapshotDispatchTests._run_custom_profile_tool_response.append_event` |
+| 320 | function | `CustomAPIChatSnapshotDispatchTests.test_default_false_custom_profile_does_not_declare_or_execute_tools` |
+| 330 | function | `CustomAPIChatSnapshotDispatchTests.test_tool_capability_revocation_after_response_prevents_tool_execution` |
+
 ### `tests/test_custom_api_connections.py`
 
 | Line | Kind | Symbol |
 |---:|---|---|
-| 14 | class | `CustomAPIConnectionTests` |
-| 15 | function | `CustomAPIConnectionTests.setUp` |
-| 34 | function | `CustomAPIConnectionTests.payload` |
-| 47 | function | `CustomAPIConnectionTests.test_create_roundtrip_and_private_file_permissions` |
-| 60 | function | `CustomAPIConnectionTests.test_update_and_delete` |
-| 73 | function | `CustomAPIConnectionTests.test_default_model_uses_first_configured_model` |
-| 79 | function | `CustomAPIConnectionTests.test_rejects_invalid_model_ids_and_defaults` |
-| 91 | function | `CustomAPIConnectionTests.test_rejects_unexpected_configuration_fields` |
-| 96 | function | `CustomAPIConnectionTests.test_rejects_non_boolean_capabilities` |
-| 102 | function | `CustomAPIConnectionTests.test_accepts_public_https_endpoint_and_normalizes_trailing_slash` |
-| 108 | function | `CustomAPIConnectionTests.test_rejects_numeric_host_spellings_and_ipv4_mapped_ipv6` |
-| 120 | function | `CustomAPIConnectionTests.test_canonicalizes_idna_hostname_and_public_ipv6` |
-| 130 | function | `CustomAPIConnectionTests.test_rejects_unsafe_or_ambiguous_endpoints` |
-| 153 | function | `CustomAPIConnectionTests.test_custom_inference_client_uses_connection_bound_dns_transport` |
-| 176 | function | `CustomAPIConnectionTests.test_custom_provider_is_available_through_normal_provider_contract` |
-| 197 | function | `CustomAPIConnectionTests.test_disabled_custom_provider_cannot_dispatch_or_discover` |
-| 211 | function | `CustomAPIConnectionTests.test_unconfigured_custom_provider_never_reads_an_environment_key` |
-| 220 | function | `CustomAPIConnectionTests.test_modelscope_is_first_class_and_discovers_account_models` |
-| 244 | class | `CustomAPICredentialValidationTests` |
-| 247 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_uses_models_route_bearer_auth_and_no_redirects` |
-| 275 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_rejects_authentication_failure` |
-| 289 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_rejects_malformed_catalog` |
-| 304 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_redirect_is_not_followed` |
-| 328 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_can_be_explicitly_saved_unverified` |
-| 338 | function | `CustomAPICredentialValidationTests.test_modelscope_credential_validation_uses_access_token` |
-| 349 | function | `CustomAPICredentialValidationTests.test_frontend_model_id_parser_executes_actual_form_submission` |
+| 15 | class | `CustomAPIConnectionTests` |
+| 16 | function | `CustomAPIConnectionTests.setUp` |
+| 35 | function | `CustomAPIConnectionTests.payload` |
+| 48 | function | `CustomAPIConnectionTests.test_create_roundtrip_and_private_file_permissions` |
+| 61 | function | `CustomAPIConnectionTests.test_update_and_delete` |
+| 74 | function | `CustomAPIConnectionTests.test_missing_tool_capability_defaults_to_false` |
+| 83 | function | `CustomAPIConnectionTests.test_explicit_tool_capability_true_and_false_are_preserved` |
+| 91 | function | `CustomAPIConnectionTests.test_legacy_saved_profile_without_capability_fields_loads_conservatively` |
+| 111 | function | `CustomAPIConnectionTests.test_explicit_capabilities_survive_registry_reload` |
+| 119 | function | `CustomAPIConnectionTests.test_default_model_uses_first_configured_model` |
+| 125 | function | `CustomAPIConnectionTests.test_rejects_invalid_model_ids_and_defaults` |
+| 137 | function | `CustomAPIConnectionTests.test_rejects_unexpected_configuration_fields` |
+| 142 | function | `CustomAPIConnectionTests.test_rejects_non_boolean_capabilities` |
+| 148 | function | `CustomAPIConnectionTests.test_accepts_public_https_endpoint_and_normalizes_trailing_slash` |
+| 154 | function | `CustomAPIConnectionTests.test_rejects_numeric_host_spellings_and_ipv4_mapped_ipv6` |
+| 166 | function | `CustomAPIConnectionTests.test_canonicalizes_idna_hostname_and_public_ipv6` |
+| 176 | function | `CustomAPIConnectionTests.test_rejects_unsafe_or_ambiguous_endpoints` |
+| 199 | function | `CustomAPIConnectionTests.test_custom_inference_client_uses_connection_bound_dns_transport` |
+| 222 | function | `CustomAPIConnectionTests.test_custom_provider_is_available_through_normal_provider_contract` |
+| 243 | function | `CustomAPIConnectionTests.test_disabled_custom_provider_cannot_dispatch_or_discover` |
+| 257 | function | `CustomAPIConnectionTests.test_unconfigured_custom_provider_never_reads_an_environment_key` |
+| 266 | function | `CustomAPIConnectionTests.test_modelscope_is_first_class_and_discovers_account_models` |
+| 290 | class | `CustomAPICredentialValidationTests` |
+| 293 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_uses_models_route_bearer_auth_and_no_redirects` |
+| 321 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_rejects_authentication_failure` |
+| 335 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_rejects_malformed_catalog` |
+| 350 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_redirect_is_not_followed` |
+| 374 | function | `CustomAPICredentialValidationTests.test_custom_endpoint_can_be_explicitly_saved_unverified` |
+| 384 | function | `CustomAPICredentialValidationTests.test_modelscope_credential_validation_uses_access_token` |
+| 395 | function | `CustomAPICredentialValidationTests.test_frontend_model_id_parser_executes_actual_form_submission` |
 
 ### `tests/test_custom_api_transactions.py`
 
@@ -1355,6 +1423,26 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 245 | function | `CredentialTests.test_remote_removal_rejected` |
 | 255 | function | `CredentialTests.test_unknown_provider_rejected` |
 | 263 | function | `CredentialTests.test_missing_origin_rejected` |
+
+### `tests/test_provider_execution_snapshot.py`
+
+| Line | Kind | Symbol |
+|---:|---|---|
+| 13 | class | `CustomAPIExecutionSnapshotTests` |
+| 14 | function | `CustomAPIExecutionSnapshotTests.setUp` |
+| 48 | function | `CustomAPIExecutionSnapshotTests.payload` |
+| 61 | function | `CustomAPIExecutionSnapshotTests._make_client` |
+| 65 | function | `CustomAPIExecutionSnapshotTests._snapshot` |
+| 70 | function | `CustomAPIExecutionSnapshotTests.test_snapshot_binds_identity_generation_endpoint_credential_model_and_capabilities` |
+| 87 | function | `CustomAPIExecutionSnapshotTests.test_endpoint_change_after_client_construction_invalidates_snapshot` |
+| 99 | function | `CustomAPIExecutionSnapshotTests.test_credential_change_during_intent_assessment_invalidates_snapshot` |
+| 107 | function | `CustomAPIExecutionSnapshotTests.test_profile_deletion_during_execution_preparation_invalidates_snapshot` |
+| 113 | function | `CustomAPIExecutionSnapshotTests.test_image_capability_revoked_before_dispatch_invalidates_snapshot` |
+| 122 | function | `CustomAPIExecutionSnapshotTests.test_tool_capability_changed_before_dispatch_invalidates_snapshot` |
+| 131 | function | `CustomAPIExecutionSnapshotTests.test_endpoint_replacement_followed_by_reconnection_stays_stale` |
+| 146 | function | `CustomAPIExecutionSnapshotTests.test_profile_mutation_waits_until_client_and_snapshot_are_captured` |
+| 152 | function | `CustomAPIExecutionSnapshotTests.test_profile_mutation_waits_until_client_and_snapshot_are_captured.blocked_client` |
+| 159 | function | `CustomAPIExecutionSnapshotTests.test_profile_mutation_waits_until_client_and_snapshot_are_captured.mutate_profile` |
 
 ### `tests/test_provider_keychain.py`
 

@@ -37,6 +37,7 @@ My AI Agent consists of a Python FastAPI backend, a browser frontend, SQLite per
 | `app.py` | FastAPI application, REST endpoints, static hosting, file browsing and integration endpoints |
 | `chat.py` | Chat validation, provider streaming, tool orchestration and message persistence |
 | `providers.py` | Provider clients and model selection |
+
 | `tools.py` | Combines built-in and MCP tool definitions and dispatches calls |
 | `mcp_client.py` | Communicates with the MCP server over stdio |
 | `mcp_server.py` | Implements MCP tools |
@@ -49,6 +50,12 @@ My AI Agent consists of a Python FastAPI backend, a browser frontend, SQLite per
 | `backend_launcher.py` | Packaged backend and MCP server entry point |
 | `src-tauri/` | Desktop lifecycle, configuration, capabilities and icons |
 | `dist/backend` | Tracked packaged backend executable |
+
+### Custom API execution lifecycle
+
+Custom API chat turns capture one frozen execution snapshot containing the profile ID and name, in-process profile generation, endpoint, credential, selected model, model availability and declared tool/image capabilities. The registry lifecycle lock protects the complete local snapshot and client construction; it is released before any provider request. Profile creation, every successful profile edit, deletion, credential connect/reconnect and disconnect advance the lifecycle generation. A guarded OpenAI client rechecks profile identity, generation, endpoint, credential and capabilities immediately before every chat-completion request, including intent assessment and final synthesis. Responses are revalidated before tool calls are accepted. A stale snapshot fails closed with a conflict rather than combining profile revisions. Built-in providers retain their existing catalog and client-resolution path.
+
+Custom API capability declarations are conservative: omitted `supports_tools` and `supports_image` values are both false. Legacy saved records that omit either field load with that capability disabled; explicit saved true/false declarations remain intact.
 
 ## Runtime modes
 

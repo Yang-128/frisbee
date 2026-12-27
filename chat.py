@@ -53,6 +53,11 @@ from providers import (
     get_provider_client,
     get_provider_model,
     get_provider_model_capabilities,
+    get_custom_api_execution_snapshot,
+    is_custom_api_provider,
+    guard_custom_api_client,
+    assert_custom_api_execution_snapshot_current,
+    StaleProviderExecutionSnapshot,
     provider_key,
     ModelScopeDiscoveryError,
 )
@@ -296,7 +301,9 @@ def save_provider_headers(provider, model, headers):
         )
 
 
-def ai_decide_extensions(message, provider, model, available_tools, conversation_context=None):
+def ai_decide_extensions(
+    message, provider, model, available_tools, conversation_context=None, *, client=None
+):
     """Select MCP extensions using the latest message and recent conversation context."""
     extensions = []
 
@@ -330,7 +337,7 @@ def ai_decide_extensions(message, provider, model, available_tools, conversation
                 "reason": "Identify your only task list and prepare the task for approval.",
             }
 
-    client = get_provider_client(provider)
+    client = client or get_provider_client(provider)
 
     system_prompt = (
         "You are the tool-planning component of a personal AI agent. Select "
@@ -580,7 +587,20 @@ def decide_extensions(request: ExtensionDecisionRequest):
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
     try:
-        model = request.model or get_provider_model(request.provider)
+        execution_snapshot = None
+        if is_custom_api_provider(request.provider):
+            execution_snapshot = get_custom_api_execution_snapshot(
+                request.provider, request.model or None
+            )
+            if not execution_snapshot.available:
+                raise ValueError(
+                    "The selected model is not configured or available for this provider."
+                )
+            model = execution_snapshot.selected_model
+            client = guard_custom_api_client(execution_snapshot)
+        else:
+            model = request.model or get_provider_model(request.provider)
+            client = None
         available = get_all_tool_definitions()
         conversation = (
             get_conversation(request.conversation_id)
@@ -588,8 +608,10 @@ def decide_extensions(request: ExtensionDecisionRequest):
         )
         history = conversation.get("messages", []) if conversation else []
         return ai_decide_extensions(
-            message, request.provider, model, available, history
+            message, request.provider, model, available, history, client=client
         )
+    except StaleProviderExecutionSnapshot as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception as error:
@@ -781,46 +803,63 @@ def chat(request: ChatRequest):
                 status_code=409,
                 detail="The retry target or conversation changed before provider execution. Reload and retry.",
             )
+    execution_snapshot = None
     try:
-        if images:
-            from providers import get_available_models
-            available = get_available_models(
-                request.provider,
-                strict=request.provider == "modelscope",
+        if is_custom_api_provider(request.provider):
+            # The custom profile, credential, endpoint, model membership and
+            # capabilities are captured together under the lifecycle lock.
+            # Subsequent provider dispatches must reauthorize this generation.
+            execution_snapshot = get_custom_api_execution_snapshot(
+                request.provider, request.model or None
             )
-            model_info = next(
-                (item for item in available
-                 if item["id"] == (request.model or get_provider_model(request.provider))),
-                None,
-            )
-            if not model_info or not model_info.get("capabilities", {}).get("image"):
+            client = guard_custom_api_client(execution_snapshot)
+            selected_model = execution_snapshot.selected_model
+            model_capabilities = {
+                "available": execution_snapshot.available,
+                "tools": execution_snapshot.supports_tools,
+                "image": execution_snapshot.supports_image,
+            }
+            if not execution_snapshot.available:
+                raise ValueError(
+                    "The selected model is not configured or available for this provider."
+                )
+            if images and not execution_snapshot.supports_image:
                 raise HTTPException(
                     status_code=400,
-                    detail="The selected model does not support image input. Please choose a vision-capable model.",
+                    detail=(
+                        "The selected model does not support image input. "
+                        "Please choose a vision-capable model."
+                    ),
                 )
+        else:
+            # Preserve the established built-in provider discovery and client
+            # behavior. Only user-managed profiles require lifecycle snapshots.
+            if images:
+                from providers import get_available_models
+                available = get_available_models(
+                    request.provider,
+                    strict=request.provider == "modelscope",
+                )
+                model_info = next(
+                    (item for item in available
+                     if item["id"] == (request.model or get_provider_model(request.provider))),
+                    None,
+                )
+                if not model_info or not model_info.get("capabilities", {}).get("image"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="The selected model does not support image input. Please choose a vision-capable model.",
+                    )
 
-    except ModelScopeDiscoveryError as error:
-        if retry_reservation is not None:
-            retry_reservation.release()
-        raise HTTPException(
-            status_code=error.status_code,
-            detail=error.safe_message,
-        ) from None
-    except Exception:
-        if retry_reservation is not None:
-            retry_reservation.release()
-        raise
-
-    try:
-        client = get_provider_client(request.provider)
-        selected_model = request.model or get_provider_model(request.provider)
-        model_capabilities = get_provider_model_capabilities(
-            request.provider, selected_model
-        )
-        if not model_capabilities.get("available"):
-            raise ValueError(
-                "The selected model is not configured or available for this provider."
+            client = get_provider_client(request.provider)
+            selected_model = request.model or get_provider_model(request.provider)
+            model_capabilities = get_provider_model_capabilities(
+                request.provider, selected_model
             )
+            if not model_capabilities.get("available"):
+                raise ValueError(
+                    "The selected model is not configured or available for this provider."
+                )
         model_supports_tools = model_capabilities.get("tools") is True
     except ModelScopeDiscoveryError as error:
         if retry_reservation is not None:
@@ -829,6 +868,10 @@ def chat(request: ChatRequest):
             status_code=error.status_code,
             detail=error.safe_message,
         ) from None
+    except HTTPException:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise
     except ValueError as error:
         if retry_reservation is not None:
             retry_reservation.release()
@@ -860,6 +903,8 @@ def chat(request: ChatRequest):
             try:
                 intent_result = assess_intent(message, prior_history)
                 if intent_result.get("intent_type") != "clarification_answer":
+                    if execution_snapshot is not None:
+                        assert_custom_api_execution_snapshot_current(execution_snapshot)
                     intent_result = assess_intent_with_model(
                         message,
                         prior_history,
@@ -868,6 +913,8 @@ def chat(request: ChatRequest):
                         document=document,
                         has_images=bool(images),
                     )
+            except StaleProviderExecutionSnapshot as error:
+                raise HTTPException(status_code=409, detail=str(error)) from None
             except Exception as error:
                 # Assessment is advisory. Preserve the ordinary chat path on any
                 # provider, timeout, or malformed-response failure.
@@ -1467,9 +1514,13 @@ def chat(request: ChatRequest):
                         raise RuntimeError(
                             "The retry reservation expired before provider dispatch."
                         )
+                    if execution_snapshot is not None:
+                        assert_custom_api_execution_snapshot_current(execution_snapshot)
                     response = client.chat.completions.with_raw_response.create(
                         **request_args
                     )
+                except StaleProviderExecutionSnapshot:
+                    raise
                 except Exception as error:
                     error_body = getattr(error, "body", None) or {}
                     error_message = str(error).lower()
@@ -1504,6 +1555,11 @@ def chat(request: ChatRequest):
 
                 headers = response.headers
                 completion = response.parse()
+                if execution_snapshot is not None:
+                    # A profile revocation while the upstream request was in
+                    # flight invalidates its response before tool dispatch or
+                    # accepting it as the current turn's answer.
+                    assert_custom_api_execution_snapshot_current(execution_snapshot)
 
                 save_provider_headers(request.provider, selected_model, headers)
 
@@ -1533,6 +1589,8 @@ def chat(request: ChatRequest):
 
                 result = completion.choices[0].message
                 tool_calls = result.tool_calls or []
+                if tool_calls and execution_snapshot is not None:
+                    assert_custom_api_execution_snapshot_current(execution_snapshot)
                 if tool_calls and not tool_calling_supported:
                     for call in tool_calls:
                         progress(
@@ -1726,9 +1784,13 @@ def chat(request: ChatRequest):
 
                     try:
                         arguments = json.loads(task_calls[0].function.arguments)
+                        if execution_snapshot is not None:
+                            assert_custom_api_execution_snapshot_current(execution_snapshot)
                         task_proposal = prepare_google_task_proposal(
                             arguments, request.conversation_id, run_id=run_id,
                         )
+                    except StaleProviderExecutionSnapshot:
+                        raise
                     except Exception as error:
                         task_proposal = {"error": str(error)}
                     if task_proposal and not task_proposal.get("error"):
@@ -1770,6 +1832,8 @@ def chat(request: ChatRequest):
                             else:
                                 try:
                                     arguments = json.loads(call.function.arguments)
+                                    if execution_snapshot is not None:
+                                        assert_custom_api_execution_snapshot_current(execution_snapshot)
                                     output = execute_chat_tool(
                                         call.function.name,
                                         arguments,
@@ -1782,6 +1846,8 @@ def chat(request: ChatRequest):
                                         "tool_end", "completed",
                                         step_id=call.id, detail=call.function.name,
                                     )
+                                except StaleProviderExecutionSnapshot:
+                                    raise
                                 except Exception as error:
                                     output = f"Tool error: {error}"
                                     progress(
@@ -2020,12 +2086,16 @@ def chat(request: ChatRequest):
                                     )
 
                             print(f"[CALENDAR DEBUG] Preparing {len(actions)} actions.", flush=True)
+                            if execution_snapshot is not None:
+                                assert_custom_api_execution_snapshot_current(execution_snapshot)
                             calendar_proposal = create_pending_calendar_actions(
                                 actions,
                                 request.conversation_id,
                                 run_id=run_id,
                             )
                             print(f"[CALENDAR DEBUG] Proposal prepared: {len(calendar_proposal.get('pending_ids', []))} pending items.", flush=True)
+                        except StaleProviderExecutionSnapshot:
+                            raise
                         except Exception as error:
                             calendar_proposal = {"error": str(error)}
 
@@ -2034,11 +2104,15 @@ def chat(request: ChatRequest):
                             if len(gmail_calls) != 1:
                                 raise ValueError("Please prepare one email at a time.")
                             arguments = json.loads(gmail_calls[0].function.arguments)
+                            if execution_snapshot is not None:
+                                assert_custom_api_execution_snapshot_current(execution_snapshot)
                             gmail_proposal = create_pending_gmail_message(
                                 arguments,
                                 request.conversation_id,
                                 run_id=run_id,
                             )
+                        except StaleProviderExecutionSnapshot:
+                            raise
                         except Exception as error:
                             gmail_proposal = {"error": str(error)}
 
@@ -2077,6 +2151,8 @@ def chat(request: ChatRequest):
                 for call in tool_calls:
                     try:
                         arguments = json.loads(call.function.arguments)
+                        if execution_snapshot is not None:
+                            assert_custom_api_execution_snapshot_current(execution_snapshot)
                         output = execute_chat_tool(
                             call.function.name,
                             arguments,
@@ -2089,6 +2165,8 @@ def chat(request: ChatRequest):
                             "tool_end", "completed",
                             step_id=call.id, detail=call.function.name,
                         )
+                    except StaleProviderExecutionSnapshot:
+                        raise
                     except Exception as error:
                         output = f"Tool error: {error}"
                         progress(
@@ -2108,6 +2186,8 @@ def chat(request: ChatRequest):
                         raise RuntimeError(
                             "The retry reservation expired before provider dispatch."
                         )
+                    if execution_snapshot is not None:
+                        assert_custom_api_execution_snapshot_current(execution_snapshot)
                     response = client.chat.completions.with_raw_response.create(
                         model=selected_model,
                         messages=[system_message, *messages],
@@ -2144,6 +2224,10 @@ def chat(request: ChatRequest):
                     )
 
                     result = completion.choices[0].message
+                    if execution_snapshot is not None:
+                        assert_custom_api_execution_snapshot_current(execution_snapshot)
+                except StaleProviderExecutionSnapshot:
+                    raise
                 except Exception as final_error:
                     # Preserve useful tool results if the provider refuses
                     # the final synthesis request after the tool-call limit.

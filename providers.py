@@ -1,9 +1,11 @@
 import copy
 import hashlib
+import hmac
 import os
 import re
 import threading
 import time
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 
 
@@ -45,6 +47,7 @@ from openai import OpenAI
 from custom_api_connections import (
     CustomAPIConnectionError,
     LOCK as CUSTOM_API_CONNECTION_LOCK,
+    PROFILE_GENERATIONS as CUSTOM_API_CONNECTION_GENERATIONS,
     custom_api_model_records,
     get_custom_api_connection,
     list_custom_api_connections,
@@ -304,6 +307,222 @@ _model_catalog_cache_ttl_seconds = 90.0
 _model_catalog_cache_stale_seconds = 900.0
 _model_catalog_cache_max_entries = 64
 
+
+@dataclass(frozen=True)
+class CustomAPIExecutionSnapshot:
+    """Immutable authorization and dispatch inputs for one custom profile revision."""
+
+    provider_id: str
+    profile_id: str
+    profile_name: str
+    generation: int
+    endpoint: str
+    credential: str = field(repr=False)
+    selected_model: str = ""
+    available: bool = False
+    supports_tools: bool = False
+    supports_image: bool = False
+    client: object = field(default=None, repr=False, compare=False)
+
+
+class StaleProviderExecutionSnapshot(RuntimeError):
+    """The custom connection changed after this execution was authorized."""
+
+
+def is_custom_api_provider(provider_name):
+    """Return whether the provider currently resolves to a custom profile."""
+    with CUSTOM_API_CONNECTION_LOCK:
+        return get_custom_api_connection(provider_name) is not None
+
+
+def _custom_api_client_from_snapshot(endpoint, credential):
+    # Construction is local and performs no network request. The transport
+    # keeps DNS pinning, TLS hostname verification, and redirect restrictions.
+    return OpenAI(
+        api_key=credential,
+        base_url=endpoint,
+        http_client=httpx.Client(
+            transport=ValidatedHTTPTransport(),
+            follow_redirects=False,
+            trust_env=False,
+        ),
+        timeout=45.0,
+        max_retries=0,
+    )
+
+
+def get_custom_api_execution_snapshot(provider_name, model_id=None):
+    """Atomically bind custom profile, credential, model and capabilities.
+
+    The lifecycle lock is held only while reading local registry/credential
+    state and constructing the SDK client. No provider/network request occurs
+    under the lock.
+    """
+    with CUSTOM_API_CONNECTION_LOCK:
+        record = get_custom_api_connection(provider_name)
+        if record is None:
+            raise ValueError("This custom API connection was removed.")
+        if not record["enabled"]:
+            raise ValueError("This provider is disabled or removed.")
+        credential = _provider_key_unlocked(
+            provider_name,
+            {
+                "custom_api": True,
+                "api_key": None,
+                "base_url": record["base_url"],
+            },
+        )
+        if not credential:
+            raise ValueError(f"{record['name']} API key is not configured")
+
+        selected_model = model_id or record["default_model"]
+        available = selected_model in record["model_ids"]
+        supports_tools = available and record["supports_tools"] is True
+        supports_image = available and record["supports_image"] is True
+        client = _custom_api_client_from_snapshot(
+            record["base_url"], credential
+        )
+        return CustomAPIExecutionSnapshot(
+            provider_id=provider_name,
+            profile_id=record["id"],
+            profile_name=record["name"],
+            generation=CUSTOM_API_CONNECTION_GENERATIONS.get(provider_name, 0),
+            endpoint=record["base_url"],
+            credential=credential,
+            selected_model=selected_model,
+            available=available,
+            supports_tools=supports_tools,
+            supports_image=supports_image,
+            client=client,
+        )
+
+
+class _AuthorizedCallable:
+    def __init__(self, callback, authorize):
+        self._callback = callback
+        self._authorize = authorize
+
+    def __call__(self, *args, **kwargs):
+        self._authorize()
+        return self._callback(*args, **kwargs)
+
+
+class _AuthorizedRawResponse:
+    def __init__(self, raw_response, authorize):
+        self._raw_response = raw_response
+        self._authorize = authorize
+
+    @property
+    def create(self):
+        return _AuthorizedCallable(self._raw_response.create, self._authorize)
+
+    def __getattr__(self, name):
+        return getattr(self._raw_response, name)
+
+
+class _AuthorizedCompletions:
+    def __init__(self, completions, authorize):
+        self._completions = completions
+        self._authorize = authorize
+
+    @property
+    def create(self):
+        return _AuthorizedCallable(self._completions.create, self._authorize)
+
+    @property
+    def with_raw_response(self):
+        return _AuthorizedRawResponse(
+            self._completions.with_raw_response, self._authorize
+        )
+
+    def __getattr__(self, name):
+        return getattr(self._completions, name)
+
+
+class _AuthorizedChat:
+    def __init__(self, chat, authorize):
+        self._chat = chat
+        self._authorize = authorize
+
+    @property
+    def completions(self):
+        return _AuthorizedCompletions(self._chat.completions, self._authorize)
+
+    def __getattr__(self, name):
+        return getattr(self._chat, name)
+
+
+class _AuthorizedOpenAIClient:
+    """Narrow OpenAI client proxy that authorizes each completion dispatch."""
+
+    def __init__(self, client, snapshot):
+        self._client = client
+        self._snapshot = snapshot
+
+    def _authorize(self):
+        assert_custom_api_execution_snapshot_current(self._snapshot)
+
+    @property
+    def chat(self):
+        return _AuthorizedChat(self._client.chat, self._authorize)
+
+    def with_options(self, *args, **kwargs):
+        return _AuthorizedOpenAIClient(
+            self._client.with_options(*args, **kwargs), self._snapshot
+        )
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+
+def guard_custom_api_client(snapshot):
+    """Wrap a snapshot client so every chat completion is checked at dispatch."""
+    if not isinstance(snapshot, CustomAPIExecutionSnapshot):
+        raise TypeError("A custom API execution snapshot is required.")
+    return _AuthorizedOpenAIClient(snapshot.client, snapshot)
+
+
+def assert_custom_api_execution_snapshot_current(snapshot):
+    """Reauthorize a snapshot immediately before provider/tool dispatch."""
+    if not isinstance(snapshot, CustomAPIExecutionSnapshot):
+        return
+    with CUSTOM_API_CONNECTION_LOCK:
+        record = get_custom_api_connection(snapshot.provider_id)
+        if record is None or not record["enabled"]:
+            raise StaleProviderExecutionSnapshot(
+                "The custom API connection changed before dispatch. Reload and retry."
+            )
+        current_credential = _provider_key_unlocked(
+            snapshot.provider_id,
+            {
+                "custom_api": True,
+                "api_key": None,
+                "base_url": record["base_url"],
+            },
+        )
+        available = snapshot.selected_model in record["model_ids"]
+        supports_tools = available and record["supports_tools"] is True
+        supports_image = available and record["supports_image"] is True
+        current = (
+            record["id"] == snapshot.profile_id
+            and record["name"] == snapshot.profile_name
+            and record["base_url"] == snapshot.endpoint
+            and CUSTOM_API_CONNECTION_GENERATIONS.get(snapshot.provider_id, 0)
+                == snapshot.generation
+            and available is snapshot.available
+            and supports_tools is snapshot.supports_tools
+            and supports_image is snapshot.supports_image
+            and bool(current_credential)
+            and hmac.compare_digest(
+                current_credential.encode("utf-8"),
+                snapshot.credential.encode("utf-8"),
+            )
+        )
+        if not current:
+            raise StaleProviderExecutionSnapshot(
+                "The custom API connection changed before dispatch. Reload and retry."
+            )
+
 def provider_config(provider):
     """Return one normalized configuration for built-in or user-defined APIs."""
     if provider in PROVIDERS:
@@ -455,17 +674,7 @@ def get_provider_client(provider_name):
 
             # DNS policy is enforced at each TCP connection. HTTPX/HTTPcore
             # retain the original origin hostname for TLS verification/SNI.
-            return OpenAI(
-                api_key=api_key,
-                base_url=config["base_url"],
-                http_client=httpx.Client(
-                    transport=ValidatedHTTPTransport(),
-                    follow_redirects=False,
-                    trust_env=False,
-                ),
-                timeout=45.0,
-                max_retries=0,
-            )
+            return _custom_api_client_from_snapshot(config["base_url"], api_key)
 
     if not provider_enabled(provider_name):
         raise ValueError("This provider is disabled or removed.")

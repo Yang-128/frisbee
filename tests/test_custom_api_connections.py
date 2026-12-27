@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -69,6 +70,51 @@ class CustomAPIConnectionTests(unittest.TestCase):
         self.assertTrue(custom.delete_custom_api_connection(record["id"]))
         self.assertFalse(custom.delete_custom_api_connection(record["id"]))
         self.assertEqual(custom.list_custom_api_connections(), [])
+
+    def test_missing_tool_capability_defaults_to_false(self):
+        clean = custom.validate_custom_api_connection({
+            "name": "Conservative Gateway",
+            "base_url": "https://api.example.com/v1",
+            "model_ids": ["model-a"],
+        })
+        self.assertFalse(clean["supports_tools"])
+        self.assertFalse(clean["supports_image"])
+
+    def test_explicit_tool_capability_true_and_false_are_preserved(self):
+        for declared, expected in ((True, True), (False, False)):
+            with self.subTest(declared=declared):
+                clean = custom.validate_custom_api_connection(
+                    self.payload(supports_tools=declared)
+                )
+                self.assertIs(clean["supports_tools"], expected)
+
+    def test_legacy_saved_profile_without_capability_fields_loads_conservatively(self):
+        connection_id = custom.new_connection_id()
+        legacy = {
+            "id": connection_id,
+            "name": "Legacy Gateway",
+            "protocol": custom.PROTOCOL,
+            "base_url": "https://api.example.com/v1",
+            "model_ids": ["model-a"],
+            "default_model": "model-a",
+            "enabled": True,
+        }
+        custom.CONFIG_PATH.write_text(
+            json.dumps({"version": 1, "connections": [legacy]}),
+            encoding="utf-8",
+        )
+        loaded = custom.get_custom_api_connection(connection_id)
+        self.assertFalse(loaded["supports_tools"])
+        self.assertFalse(loaded["supports_image"])
+        self.assertEqual(custom.list_custom_api_connections(), [loaded])
+
+    def test_explicit_capabilities_survive_registry_reload(self):
+        record = custom.create_custom_api_connection(
+            self.payload(supports_tools=True, supports_image=True)
+        )
+        loaded = custom.get_custom_api_connection(record["id"])
+        self.assertTrue(loaded["supports_tools"])
+        self.assertTrue(loaded["supports_image"])
 
     def test_default_model_uses_first_configured_model(self):
         clean = custom.validate_custom_api_connection(
@@ -354,6 +400,10 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("static/app.js", "utf8");
+const html = fs.readFileSync("static/index.html", "utf8");
+const toolsCheckbox = html.match(/<input id="custom-api-tools" type="checkbox"([^>]*)>/);
+assert.ok(toolsCheckbox, "the custom tool capability checkbox must exist");
+assert.doesNotMatch(toolsCheckbox[1], /\bchecked\b/i, "tool calling must default to unchecked");
 
 const parserMatch = source.match(
   /^function parseCustomAPIModelIDs\(value\) \{[\s\S]*?^\}/m
@@ -373,7 +423,7 @@ const inputs = {
   "custom-api-name": {value: "Test Gateway"},
   "custom-api-base-url": {value: "https://api.example.com/v1"},
   "custom-api-default-model": {value: "org/lower-modeln-1.2:alpha"},
-  "custom-api-tools": {checked: true},
+  "custom-api-tools": {checked: false},
   "custom-api-image": {checked: false},
   "custom-api-enabled": {checked: true},
   "custom-api-key": {value: "test-key"},
@@ -425,7 +475,7 @@ assert.equal(typeof submitHandler, "function");
     calls[0].payload.model_ids.includes(calls[0].payload.default_model),
     "the selected default model must remain a member of the parsed IDs"
   );
-  assert.equal(calls[0].payload.supports_tools, true);
+  assert.equal(calls[0].payload.supports_tools, false);
   assert.equal(calls[0].payload.supports_image, false);
   assert.equal(calls[0].payload.enabled, true);
 
