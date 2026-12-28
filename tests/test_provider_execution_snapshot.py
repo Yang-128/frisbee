@@ -1029,7 +1029,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         # is active; a queued profile mutation must wait for context exit.
         import asyncio
 
-        for operation in ("parse_close", "cancel"):
+        for operation in ("parse_close", "cancel", "async_cancel"):
             with self.subTest(context_operation=operation):
                 snapshot = self._snapshot()
                 mutation_started = threading.Event()
@@ -1043,6 +1043,16 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                     RuntimeError("controlled response parse failure")
                 )
                 fake_context.close = lambda: setattr(fake_context, "closed", True)
+                if operation == "async_cancel":
+                    async def async_enter():
+                        return fake_context
+
+                    async def async_exit(*_exc_info):
+                        fake_context.exited = True
+                        return False
+
+                    fake_context.__aenter__ = async_enter
+                    fake_context.__aexit__ = async_exit
                 fake_client = SimpleNamespace(
                     chat=SimpleNamespace(
                         completions=SimpleNamespace(
@@ -1091,11 +1101,19 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                                 lambda state: state.active_executions == 1
                                 and state.waiting_mutations == 1
                             ))
-                    else:
+                    elif operation == "cancel":
                         with self.assertRaises(asyncio.CancelledError):
                             with response_context:
                                 self.assertFalse(mutation_finished.is_set())
                                 raise asyncio.CancelledError()
+                    else:
+                        async def cancel_async_context():
+                            with self.assertRaises(asyncio.CancelledError):
+                                async with response_context:
+                                    self.assertFalse(mutation_finished.is_set())
+                                    raise asyncio.CancelledError()
+
+                        asyncio.run(cancel_async_context())
                     mutation.result(timeout=5)
 
                 self.assertTrue(fake_context.exited)
