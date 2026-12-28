@@ -930,7 +930,7 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
             stored = task_approval.consume_task_proposal(card["pending_id"])
 
         self.assertTrue(task_pending_db.exists())
-        self.assertEqual(stored["proposal"]["task_title"], "Buy groceries")
+        self.assertEqual(stored["task_title"], "Buy groceries")
         self.assertEqual(stored["_conversation_id"], request.conversation_id)
 
     def test_supports_tools_false_keeps_read_only_gmail_digest(self):
