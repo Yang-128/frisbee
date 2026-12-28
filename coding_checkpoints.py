@@ -11,6 +11,39 @@ MAX_BYTES = 40_000_000
 MAX_SAVED = 12
 
 
+def verification_from_checks(checks):
+    """Return a strict, three-state interpretation of one snapshot's checks."""
+    if not isinstance(checks, dict):
+        return {"status": "unavailable", "exit_code": None}
+    exit_code = checks.get("exit_code")
+    # bool is an int subclass in Python; it is not a valid process exit code.
+    if type(exit_code) is not int:
+        return {"status": "unavailable", "exit_code": None}
+    return {"status": "passed" if exit_code == 0 else "failed",
+            "exit_code": exit_code}
+
+
+def latest_verification(history):
+    """Interpret only the latest history entry; never borrow checks from an older snapshot."""
+    latest = history[-1] if isinstance(history, list) and history else None
+    checks = latest.get("checks") if isinstance(latest, dict) else None
+    return verification_from_checks(checks)
+
+
+def validate_verification(value):
+    """Validate a server-created publication verification record."""
+    if not isinstance(value, dict) or set(value) != {"status", "exit_code"}:
+        raise CodingError("Publication verification metadata is invalid.")
+    if not isinstance(value.get("status"), str):
+        raise CodingError("Publication verification status is invalid.")
+    normalized = verification_from_checks({"exit_code": value.get("exit_code")})
+    if normalized != value:
+        raise CodingError("Publication verification metadata is inconsistent.")
+    if value.get("status") not in {"passed", "failed", "unavailable"}:
+        raise CodingError("Publication verification status is invalid.")
+    return normalized
+
+
 class CheckpointStore:
     def __init__(self, directory=None):
         if directory is None:
@@ -84,11 +117,14 @@ class CheckpointStore:
             except CodingError:
                 continue
             last = record["history"][-1] if record["history"] else {}
+            verification = latest_verification(record["history"])
             roadmap = next((item["issue_progress"] for item in reversed(record["history"])
                             if isinstance(item.get("issue_progress"), dict)), None)
             result.append({"id": record["id"], "issue": record["issue"], "revision": record["revision"],
                            "last_model": last.get("model"), "last_reason": last.get("reason"),
-                           "issue_progress": roadmap, "checks_passed": (last.get("checks") or {}).get("exit_code") == 0})
+                           "issue_progress": roadmap, "verification": verification,
+                           "verification_status": verification["status"],
+                           "checks_passed": verification["status"] == "passed"})
         return result
 
     def delete(self, identifier):

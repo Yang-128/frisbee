@@ -396,6 +396,21 @@ button {
   font-size: 11px;
 }
 
+.project-memory-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.project-memory-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .composer-tools button {
   background: transparent;
   border: 1px solid var(--border);

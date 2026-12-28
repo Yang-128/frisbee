@@ -79,6 +79,7 @@ from providers import (
     provider_config,
     all_provider_configs,
     ModelScopeDiscoveryError,
+    is_developer_only_model,
 )
 from custom_api_connections import (
     CustomAPIConnectionBusy,
@@ -130,7 +131,8 @@ from google_integrations import (
 
 load_dotenv(ENV_FILE, override=True)
 
-app = FastAPI(title="My AI Agent")
+app = FastAPI(title="Frisbee")
+app.state.hydrogen_free_surface = False
 
 
 
@@ -309,6 +311,7 @@ def read_document_content(path: str, layout: bool = False):
     from docx.opc.exceptions import PackageNotFoundError
     from pypdf.errors import PdfReadError
 
+    documents_root = Path(DOCUMENTS_ROOT).resolve()
     target = resolve_documents_path(path)
     if not target.is_file():
         raise HTTPException(status_code=404, detail="File not found.")
@@ -513,7 +516,10 @@ def check_free_models(provider: str = "openrouter"):
     if not provider_enabled(provider):
         raise HTTPException(409, "This provider is disabled or removed.")
     try:
-        models = discover_free_models(provider)
+        models = [
+            item for item in discover_free_models(provider)
+            if not is_developer_only_model(item.get("id"))
+        ]
     except ModelScopeDiscoveryError as error:
         raise HTTPException(
             error.status_code, detail=error.safe_message
