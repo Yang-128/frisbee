@@ -1133,11 +1133,11 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 655 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.FakeClient.create` |
 | 658 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.revoke_after_response` |
 | 770 | function | `CustomAPIChatSnapshotDispatchTests.test_model_proposal_persistence_rejects_deletion_endpoint_and_credential_races` |
-
 | 776 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_locally_inferred_calendar_approval` |
 | 850 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_locally_inferred_google_task_approval` |
 | 933 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_read_only_gmail_digest` |
 | 1053 | async function | `CustomAPIChatSnapshotDispatchTests._collect_streaming_response_body` |
+
 ### `tests/test_custom_api_connections.py`
 
 | Line | Kind | Symbol |

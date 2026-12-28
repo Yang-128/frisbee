@@ -987,7 +987,7 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
             choices=[SimpleNamespace(message=assistant_message)],
         )
         captured_requests = []
-        client = SimpleNamespace()
+        client = SimpleNamespace(with_options=lambda **_options: client)
         client.chat = SimpleNamespace(
             completions=SimpleNamespace(
                 with_raw_response=SimpleNamespace(
@@ -1044,7 +1044,7 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
         })
         self.assertNotIn(
             "mcp_send_gmail_message",
-            [call.args[0] for call in execute_tool.call_args_list],
+            [record.args[0] for record in execute_tool.call_args_list],
         )
         self.assertEqual(len(captured_requests), 1)
         self.assertNotIn("tools", captured_requests[0])
