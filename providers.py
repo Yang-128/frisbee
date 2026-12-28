@@ -409,12 +409,14 @@ def _is_openai_stream(value):
 
 
 class _AuthorizedStreamingResult:
-    """Retain an execution lease for the lifetime of a streamed SDK result."""
+    """Retain an execution lease for a streamed result or response context."""
 
-    def __init__(self, resource, lease):
+    def __init__(self, resource, lease, *, context_managed=False):
         self._resource = resource
         self._context_manager = resource
         self._lease = lease
+        self._context_managed = bool(context_managed)
+        self._context_entered = False
         self._released = False
         self._release_lock = threading.Lock()
 
@@ -433,6 +435,14 @@ class _AuthorizedStreamingResult:
             lease = self._lease
         lease.__exit__(*exc_info)
 
+    def _release_after_operation(self, exc_info=(None, None, None)):
+        # A with_streaming_response lease belongs to the response context.
+        # parse(), close(), and iteration must not release it before __exit__.
+        with self._release_lock:
+            context_owns_lease = self._context_managed and self._context_entered
+        if not context_owns_lease:
+            self._release_lease(exc_info)
+
     def __getattr__(self, name):
         if name == "close":
             return self.close
@@ -445,18 +455,22 @@ class _AuthorizedStreamingResult:
                 try:
                     parsed = parse(*args, **kwargs)
                 except BaseException as error:
-                    if self._resource is self._context_manager:
-                        self._release_lease((type(error), error, error.__traceback__))
+                    self._release_after_operation(
+                        (type(error), error, error.__traceback__)
+                    )
                     raise
-                if _is_openai_stream(parsed) and self._resource is self._context_manager:
-                    # Raw-response parsing can create the actual stream only
-                    # after the dispatch callback returns. Transfer lease
-                    # ownership to that stream before the raw wrapper can be
-                    # closed or collected.
-                    lease = self._transfer_lease()
-                    return _AuthorizedStreamingResult(parsed, lease)
-                if self._resource is self._context_manager:
-                    self._release_lease()
+                if _is_openai_stream(parsed):
+                    # Raw-response parsing can create the SDK stream only
+                    # after dispatch returns. Transfer ownership to that
+                    # stream unless an entered response context owns the lease.
+                    with self._release_lock:
+                        context_owns_lease = (
+                            self._context_managed and self._context_entered
+                        )
+                    if not context_owns_lease:
+                        lease = self._transfer_lease()
+                        return _AuthorizedStreamingResult(parsed, lease)
+                self._release_after_operation()
                 return parsed
 
             return parse_stream
@@ -465,40 +479,54 @@ class _AuthorizedStreamingResult:
     def __enter__(self):
         try:
             enter = getattr(self._context_manager, "__enter__", None)
-            if callable(enter):
-                entered = enter()
-                if entered is not None:
-                    self._resource = entered
+            entered = enter() if callable(enter) else None
+            if entered is not None:
+                self._resource = entered
+            with self._release_lock:
+                self._context_entered = True
             return self
         except BaseException as error:
             self._release_lease((type(error), error, error.__traceback__))
             raise
 
     def __exit__(self, exc_type, exc, traceback):
+        release_info = (exc_type, exc, traceback)
         try:
             exit_method = getattr(self._context_manager, "__exit__", None)
             return exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+        except BaseException as error:
+            release_info = (type(error), error, error.__traceback__)
+            raise
         finally:
-            self._release_lease((exc_type, exc, traceback))
+            with self._release_lock:
+                self._context_entered = False
+            self._release_lease(release_info)
 
     async def __aenter__(self):
         try:
             enter = getattr(self._context_manager, "__aenter__", None)
-            if callable(enter):
-                entered = await enter()
-                if entered is not None:
-                    self._resource = entered
+            entered = await enter() if callable(enter) else None
+            if entered is not None:
+                self._resource = entered
+            with self._release_lock:
+                self._context_entered = True
             return self
         except BaseException as error:
             self._release_lease((type(error), error, error.__traceback__))
             raise
 
     async def __aexit__(self, exc_type, exc, traceback):
+        release_info = (exc_type, exc, traceback)
         try:
             exit_method = getattr(self._context_manager, "__aexit__", None)
             return await exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+        except BaseException as error:
+            release_info = (type(error), error, error.__traceback__)
+            raise
         finally:
-            self._release_lease((exc_type, exc, traceback))
+            with self._release_lock:
+                self._context_entered = False
+            self._release_lease(release_info)
 
     def __iter__(self):
         try:
@@ -509,7 +537,7 @@ class _AuthorizedStreamingResult:
         else:
             self.close()
         finally:
-            self._release_lease()
+            self._release_after_operation()
 
     def __aiter__(self):
         async def iterate():
@@ -522,7 +550,7 @@ class _AuthorizedStreamingResult:
             else:
                 await self.aclose()
             finally:
-                self._release_lease()
+                self._release_after_operation()
         return iterate()
 
     def close(self, exc_info=(None, None, None)):
@@ -530,8 +558,13 @@ class _AuthorizedStreamingResult:
             close = getattr(self._resource, "close", None)
             if callable(close):
                 close()
-        finally:
-            self._release_lease(exc_info)
+        except BaseException as error:
+            self._release_after_operation(
+                (type(error), error, error.__traceback__)
+            )
+            raise
+        else:
+            self._release_after_operation(exc_info)
 
     async def aclose(self, exc_info=(None, None, None)):
         try:
@@ -542,13 +575,17 @@ class _AuthorizedStreamingResult:
                 sync_close = getattr(self._resource, "close", None)
                 if callable(sync_close):
                     sync_close()
-        finally:
-            self._release_lease(exc_info)
+        except BaseException as error:
+            self._release_after_operation(
+                (type(error), error, error.__traceback__)
+            )
+            raise
+        else:
+            self._release_after_operation(exc_info)
 
     def __del__(self):
         # A caller may abandon a stream without iterating or entering its
-        # response context. Once the wrapper is unreachable, release the gate
-        # accounting as a final fallback; normal paths close the SDK resource.
+        # response context. Once unreachable, release the gate as a fallback.
         try:
             self._release_lease()
         except BaseException:
@@ -577,7 +614,11 @@ class _AuthorizedCallable:
                 detach = getattr(lease, "detach_thread_ownership", None)
                 if callable(detach):
                     detach()
-                return _AuthorizedStreamingResult(result, lease)
+                return _AuthorizedStreamingResult(
+                    result,
+                    lease,
+                    context_managed=self._streaming_response,
+                )
         except BaseException as error:
             try:
                 close = getattr(result, "close", None)
