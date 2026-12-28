@@ -618,63 +618,64 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 401 | function | `_is_openai_stream` |
 | 411 | class | `_AuthorizedStreamingResult` |
 | 414 | function | `_AuthorizedStreamingResult.__init__` |
-| 421 | function | `_AuthorizedStreamingResult._transfer_lease` |
-| 428 | function | `_AuthorizedStreamingResult._release_lease` |
-| 436 | function | `_AuthorizedStreamingResult.__getattr__` |
-| 465 | function | `_AuthorizedStreamingResult.__enter__` |
-| 477 | function | `_AuthorizedStreamingResult.__exit__` |
-| 484 | async function | `_AuthorizedStreamingResult.__aenter__` |
-| 496 | async function | `_AuthorizedStreamingResult.__aexit__` |
-| 503 | function | `_AuthorizedStreamingResult.__iter__` |
-| 514 | function | `_AuthorizedStreamingResult.__aiter__` |
-| 515 | async function | `_AuthorizedStreamingResult.__aiter__.iterate` |
-| 528 | function | `_AuthorizedStreamingResult.close` |
-| 536 | async function | `_AuthorizedStreamingResult.aclose` |
-| 548 | function | `_AuthorizedStreamingResult.__del__` |
-| 558 | class | `_AuthorizedCallable` |
-| 559 | function | `_AuthorizedCallable.__init__` |
-| 564 | function | `_AuthorizedCallable.__call__` |
-| 595 | class | `_AuthorizedSDKResource` |
-| 598 | constant | `_AuthorizedSDKResource._SCALAR_TYPES` |
-| 599 | constant | `_AuthorizedSDKResource._LOCAL_METHODS` |
-| 603 | function | `_AuthorizedSDKResource.__init__` |
-| 608 | function | `_AuthorizedSDKResource.__enter__` |
-| 614 | function | `_AuthorizedSDKResource.__exit__` |
-| 618 | async function | `_AuthorizedSDKResource.__aenter__` |
-| 624 | async function | `_AuthorizedSDKResource.__aexit__` |
-| 628 | function | `_AuthorizedSDKResource.__getattr__` |
-| 661 | class | `_AuthorizedOpenAIClient` |
-| 664 | function | `_AuthorizedOpenAIClient.__init__` |
-| 669 | class | `_AuthorizedExecutionLease` |
-| 672 | function | `_AuthorizedExecutionLease.__init__` |
-| 681 | function | `_AuthorizedExecutionLease.__enter__` |
-| 694 | function | `_AuthorizedExecutionLease.detach_thread_ownership` |
-| 699 | function | `_AuthorizedExecutionLease.__exit__` |
-| 708 | function | `custom_api_execution_lease` |
-| 719 | function | `guard_custom_api_client` |
-| 726 | function | `assert_custom_api_execution_snapshot_current` |
-| 767 | function | `provider_config` |
-| 787 | function | `all_provider_configs` |
-| 797 | function | `credential_status` |
-| 846 | function | `_provider_key_unlocked` |
-| 863 | function | `provider_key` |
-| 877 | function | `provider_preference` |
-| 888 | function | `provider_enabled` |
-| 897 | function | `get_provider_client` |
-| 931 | function | `get_provider_model_capabilities` |
-| 1018 | function | `get_provider_model` |
-| 1032 | function | `is_listed_free_chat` |
-| 1044 | function | `external_free_models` |
-| 1056 | function | `openrouter_chat_models` |
-| 1114 | function | `free_chat_models` |
-| 1119 | constant | `FREE_TIER_PAGES` |
-| 1126 | function | `public_catalog` |
-| 1132 | function | `free_plan_ids` |
-| 1157 | function | `rank_models` |
-| 1161 | function | `rank_models.order` |
-| 1170 | function | `is_supported_chat_model` |
-| 1190 | function | `discover_free_models` |
-| 1226 | function | `get_available_models` |
+| 423 | function | `_AuthorizedStreamingResult._transfer_lease` |
+| 430 | function | `_AuthorizedStreamingResult._release_lease` |
+| 438 | function | `_AuthorizedStreamingResult._release_after_operation` |
+| 446 | function | `_AuthorizedStreamingResult.__getattr__` |
+| 479 | function | `_AuthorizedStreamingResult.__enter__` |
+| 492 | function | `_AuthorizedStreamingResult.__exit__` |
+| 505 | async function | `_AuthorizedStreamingResult.__aenter__` |
+| 518 | async function | `_AuthorizedStreamingResult.__aexit__` |
+| 531 | function | `_AuthorizedStreamingResult.__iter__` |
+| 542 | function | `_AuthorizedStreamingResult.__aiter__` |
+| 543 | async function | `_AuthorizedStreamingResult.__aiter__.iterate` |
+| 556 | function | `_AuthorizedStreamingResult.close` |
+| 569 | async function | `_AuthorizedStreamingResult.aclose` |
+| 586 | function | `_AuthorizedStreamingResult.__del__` |
+| 595 | class | `_AuthorizedCallable` |
+| 596 | function | `_AuthorizedCallable.__init__` |
+| 601 | function | `_AuthorizedCallable.__call__` |
+| 632 | class | `_AuthorizedSDKResource` |
+| 635 | constant | `_AuthorizedSDKResource._SCALAR_TYPES` |
+| 636 | constant | `_AuthorizedSDKResource._LOCAL_METHODS` |
+| 640 | function | `_AuthorizedSDKResource.__init__` |
+| 645 | function | `_AuthorizedSDKResource.__enter__` |
+| 651 | function | `_AuthorizedSDKResource.__exit__` |
+| 655 | async function | `_AuthorizedSDKResource.__aenter__` |
+| 661 | async function | `_AuthorizedSDKResource.__aexit__` |
+| 665 | function | `_AuthorizedSDKResource.__getattr__` |
+| 698 | class | `_AuthorizedOpenAIClient` |
+| 701 | function | `_AuthorizedOpenAIClient.__init__` |
+| 706 | class | `_AuthorizedExecutionLease` |
+| 709 | function | `_AuthorizedExecutionLease.__init__` |
+| 718 | function | `_AuthorizedExecutionLease.__enter__` |
+| 731 | function | `_AuthorizedExecutionLease.detach_thread_ownership` |
+| 736 | function | `_AuthorizedExecutionLease.__exit__` |
+| 745 | function | `custom_api_execution_lease` |
+| 756 | function | `guard_custom_api_client` |
+| 763 | function | `assert_custom_api_execution_snapshot_current` |
+| 804 | function | `provider_config` |
+| 824 | function | `all_provider_configs` |
+| 834 | function | `credential_status` |
+| 883 | function | `_provider_key_unlocked` |
+| 900 | function | `provider_key` |
+| 914 | function | `provider_preference` |
+| 925 | function | `provider_enabled` |
+| 934 | function | `get_provider_client` |
+| 968 | function | `get_provider_model_capabilities` |
+| 1055 | function | `get_provider_model` |
+| 1069 | function | `is_listed_free_chat` |
+| 1081 | function | `external_free_models` |
+| 1093 | function | `openrouter_chat_models` |
+| 1151 | function | `free_chat_models` |
+| 1156 | constant | `FREE_TIER_PAGES` |
+| 1163 | function | `public_catalog` |
+| 1169 | function | `free_plan_ids` |
+| 1194 | function | `rank_models` |
+| 1198 | function | `rank_models.order` |
+| 1207 | function | `is_supported_chat_model` |
+| 1227 | function | `discover_free_models` |
+| 1263 | function | `get_available_models` |
 
 ### `runtime.py`
 
