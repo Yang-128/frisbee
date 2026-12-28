@@ -274,9 +274,12 @@
 
 ### `tests/test_custom_api_chat_snapshot.py`
 
+- `calendar_approval`
 - `chat`
 - `custom_api_connections`
+- `gmail_approval`
 - `providers`
+- `task_approval`
 
 ### `tests/test_custom_api_connections.py`
 

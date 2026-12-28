@@ -48,6 +48,7 @@ from custom_api_connections import (
     CustomAPIConnectionError,
     LOCK as CUSTOM_API_CONNECTION_LOCK,
     PROFILE_GENERATIONS as CUSTOM_API_CONNECTION_GENERATIONS,
+    custom_api_execution_lease as _custom_api_execution_lease,
     custom_api_model_records,
     get_custom_api_connection,
     list_custom_api_connections,
@@ -397,86 +398,324 @@ def get_custom_api_execution_snapshot(provider_name, model_id=None):
         )
 
 
+def _is_openai_stream(value):
+    value_type = type(value)
+    module = getattr(value_type, "__module__", "")
+    class_name = getattr(value_type, "__name__", "").lower()
+    return module.startswith("openai") and (
+        class_name in {"stream", "asyncstream"}
+        or ("stream" in class_name and callable(getattr(value, "close", None)))
+    )
+
+
+class _AuthorizedStreamingResult:
+    """Retain an execution lease for the lifetime of a streamed SDK result."""
+
+    def __init__(self, resource, lease):
+        self._resource = resource
+        self._context_manager = resource
+        self._lease = lease
+        self._released = False
+        self._release_lock = threading.Lock()
+
+    def _transfer_lease(self):
+        with self._release_lock:
+            if self._released:
+                raise RuntimeError("The streaming execution lease was already released.")
+            self._released = True
+            return self._lease
+
+    def _release_lease(self, exc_info=(None, None, None)):
+        with self._release_lock:
+            if self._released:
+                return
+            self._released = True
+            lease = self._lease
+        lease.__exit__(*exc_info)
+
+    def __getattr__(self, name):
+        if name == "close":
+            return self.close
+        if name == "aclose":
+            return self.aclose
+        if name == "parse":
+            parse = getattr(self._resource, name)
+
+            def parse_stream(*args, **kwargs):
+                try:
+                    parsed = parse(*args, **kwargs)
+                except BaseException as error:
+                    self._release_lease((type(error), error, error.__traceback__))
+                    raise
+                if _is_openai_stream(parsed):
+                    # Raw-response parsing can create the actual stream only
+                    # after the dispatch callback returns. Transfer lease
+                    # ownership to that stream before the raw wrapper can be
+                    # closed or collected.
+                    lease = self._transfer_lease()
+                    return _AuthorizedStreamingResult(parsed, lease)
+                self._release_lease()
+                return parsed
+
+            return parse_stream
+        return getattr(self._resource, name)
+
+    def __enter__(self):
+        try:
+            enter = getattr(self._context_manager, "__enter__", None)
+            if callable(enter):
+                entered = enter()
+                if entered is not None:
+                    self._resource = entered
+            return self
+        except BaseException as error:
+            self._release_lease((type(error), error, error.__traceback__))
+            raise
+
+    def __exit__(self, exc_type, exc, traceback):
+        try:
+            exit_method = getattr(self._context_manager, "__exit__", None)
+            return exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+        finally:
+            self._release_lease((exc_type, exc, traceback))
+
+    async def __aenter__(self):
+        try:
+            enter = getattr(self._context_manager, "__aenter__", None)
+            if callable(enter):
+                entered = await enter()
+                if entered is not None:
+                    self._resource = entered
+            return self
+        except BaseException as error:
+            self._release_lease((type(error), error, error.__traceback__))
+            raise
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        try:
+            exit_method = getattr(self._context_manager, "__aexit__", None)
+            return await exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+        finally:
+            self._release_lease((exc_type, exc, traceback))
+
+    def __iter__(self):
+        try:
+            yield from self._resource
+        except BaseException as error:
+            self.close((type(error), error, error.__traceback__))
+            raise
+        else:
+            self.close()
+        finally:
+            self._release_lease()
+
+    def __aiter__(self):
+        async def iterate():
+            try:
+                async for item in self._resource:
+                    yield item
+            except BaseException as error:
+                await self.aclose((type(error), error, error.__traceback__))
+                raise
+            else:
+                await self.aclose()
+            finally:
+                self._release_lease()
+        return iterate()
+
+    def close(self, exc_info=(None, None, None)):
+        try:
+            close = getattr(self._resource, "close", None)
+            if callable(close):
+                close()
+        finally:
+            self._release_lease(exc_info)
+
+    async def aclose(self, exc_info=(None, None, None)):
+        try:
+            close = getattr(self._resource, "aclose", None)
+            if callable(close):
+                await close()
+            else:
+                sync_close = getattr(self._resource, "close", None)
+                if callable(sync_close):
+                    sync_close()
+        finally:
+            self._release_lease(exc_info)
+
+    def __del__(self):
+        # A caller may abandon a stream without iterating or entering its
+        # response context. Once the wrapper is unreachable, release the gate
+        # accounting as a final fallback; normal paths close the SDK resource.
+        try:
+            self._release_lease()
+        except BaseException:
+            pass
+
+
 class _AuthorizedCallable:
-    def __init__(self, callback, authorize):
+    def __init__(self, callback, authorize, *, streaming_response=False):
         self._callback = callback
         self._authorize = authorize
+        self._streaming_response = streaming_response
 
     def __call__(self, *args, **kwargs):
-        self._authorize()
-        return self._callback(*args, **kwargs)
+        lease = self._authorize()
+        lease.__enter__()
+        try:
+            result = self._callback(*args, **kwargs)
+        except BaseException as error:
+            lease.__exit__(type(error), error, error.__traceback__)
+            raise
+
+        try:
+            sdk_stream = _is_openai_stream(result)
+            raw_stream_request = kwargs.get("stream") is True
+            if self._streaming_response or sdk_stream or raw_stream_request:
+                detach = getattr(lease, "detach_thread_ownership", None)
+                if callable(detach):
+                    detach()
+                return _AuthorizedStreamingResult(result, lease)
+        except BaseException as error:
+            try:
+                close = getattr(result, "close", None)
+                if callable(close):
+                    close()
+            except BaseException:
+                pass
+            finally:
+                lease.__exit__(type(error), error, error.__traceback__)
+            raise
+        lease.__exit__(None, None, None)
+        return result
 
 
-class _AuthorizedRawResponse:
-    def __init__(self, raw_response, authorize):
-        self._raw_response = raw_response
+class _AuthorizedSDKResource:
+    """Recursively guard SDK resource methods, not only chat.completions."""
+
+    _SCALAR_TYPES = (str, bytes, int, float, bool, type(None), dict, list, tuple, set)
+    _LOCAL_METHODS = {
+        "close", "aclose", "__enter__", "__exit__", "__aenter__", "__aexit__",
+    }
+
+    def __init__(self, resource, authorize, *, streaming_response=False):
+        self._resource = resource
         self._authorize = authorize
+        self._streaming_response = streaming_response
 
-    @property
-    def create(self):
-        return _AuthorizedCallable(self._raw_response.create, self._authorize)
+    def __enter__(self):
+        enter = getattr(self._resource, "__enter__", None)
+        if callable(enter):
+            enter()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        exit_method = getattr(self._resource, "__exit__", None)
+        return exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+
+    async def __aenter__(self):
+        enter = getattr(self._resource, "__aenter__", None)
+        if callable(enter):
+            await enter()
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        exit_method = getattr(self._resource, "__aexit__", None)
+        return await exit_method(exc_type, exc, traceback) if callable(exit_method) else False
 
     def __getattr__(self, name):
-        return getattr(self._raw_response, name)
+        value = getattr(self._resource, name)
+        if callable(value):
+            # Closing a client is resource cleanup, not a provider dispatch; it
+            # must remain possible even after profile revocation.
+            if name in self._LOCAL_METHODS:
+                return value
+            if name == "with_options":
+                return lambda *args, **kwargs: _AuthorizedSDKResource(
+                    value(*args, **kwargs), self._authorize,
+                    streaming_response=self._streaming_response,
+                )
+            return _AuthorizedCallable(
+                value, self._authorize,
+                streaming_response=self._streaming_response,
+            )
+        if isinstance(value, self._SCALAR_TYPES):
+            return value
+        # SDK resource groups (chat, completions, models, responses, raw
+        # response and streaming response facades) are recursively wrapped.
+        # Returned response/model objects from ordinary calls are left alone.
+        module = type(value).__module__
+        if module.startswith("openai") or name in {
+            "with_raw_response", "with_streaming_response", "chat",
+            "completions", "models", "responses",
+        }:
+            return _AuthorizedSDKResource(
+                value, self._authorize,
+                streaming_response=(name == "with_streaming_response"),
+            )
+        return value
 
 
-class _AuthorizedCompletions:
-    def __init__(self, completions, authorize):
-        self._completions = completions
-        self._authorize = authorize
-
-    @property
-    def create(self):
-        return _AuthorizedCallable(self._completions.create, self._authorize)
-
-    @property
-    def with_raw_response(self):
-        return _AuthorizedRawResponse(
-            self._completions.with_raw_response, self._authorize
-        )
-
-    def __getattr__(self, name):
-        return getattr(self._completions, name)
-
-
-class _AuthorizedChat:
-    def __init__(self, chat, authorize):
-        self._chat = chat
-        self._authorize = authorize
-
-    @property
-    def completions(self):
-        return _AuthorizedCompletions(self._chat.completions, self._authorize)
-
-    def __getattr__(self, name):
-        return getattr(self._chat, name)
-
-
-class _AuthorizedOpenAIClient:
-    """Narrow OpenAI client proxy that authorizes each completion dispatch."""
+class _AuthorizedOpenAIClient(_AuthorizedSDKResource):
+    """OpenAI SDK proxy whose every callable resource method gets a lease."""
 
     def __init__(self, client, snapshot):
-        self._client = client
         self._snapshot = snapshot
+        super().__init__(client, lambda: custom_api_execution_lease(snapshot))
 
-    def _authorize(self):
-        assert_custom_api_execution_snapshot_current(self._snapshot)
 
-    @property
-    def chat(self):
-        return _AuthorizedChat(self._client.chat, self._authorize)
+class _AuthorizedExecutionLease:
+    """Lifecycle lease whose admission also validates the frozen snapshot."""
 
-    def with_options(self, *args, **kwargs):
-        return _AuthorizedOpenAIClient(
-            self._client.with_options(*args, **kwargs), self._snapshot
+    def __init__(self, snapshot):
+        self._snapshot = snapshot
+        self._lease = (
+            _custom_api_execution_lease(snapshot.provider_id)
+            if isinstance(snapshot, CustomAPIExecutionSnapshot)
+            else None
         )
+        self._entered = False
 
-    def __getattr__(self, name):
-        return getattr(self._client, name)
+    def __enter__(self):
+        if self._entered:
+            raise RuntimeError("A provider execution lease cannot be re-entered.")
+        if self._lease is not None:
+            self._lease.__enter__()
+            try:
+                assert_custom_api_execution_snapshot_current(self._snapshot)
+            except BaseException as error:
+                self._lease.__exit__(type(error), error, error.__traceback__)
+                raise
+        self._entered = True
+        return self
+
+    def detach_thread_ownership(self):
+        detach = getattr(self._lease, "detach_thread_ownership", None)
+        if callable(detach):
+            detach()
+
+    def __exit__(self, exc_type, exc, traceback):
+        if not self._entered:
+            return False
+        self._entered = False
+        if self._lease is not None:
+            return self._lease.__exit__(exc_type, exc, traceback)
+        return False
+
+
+def custom_api_execution_lease(snapshot):
+    """Admit and reauthorize one custom-profile side effect as one lease.
+
+    Mutations acquire the exclusive profile gate before the registry lock.
+    A successful admission prevents a mutation from committing until the
+    caller exits this context; if a mutation wins first, snapshot validation
+    fails before the side effect starts.
+    """
+    return _AuthorizedExecutionLease(snapshot)
 
 
 def guard_custom_api_client(snapshot):
-    """Wrap a snapshot client so every chat completion is checked at dispatch."""
+    """Wrap every SDK network-dispatch resource behind a profile lease."""
     if not isinstance(snapshot, CustomAPIExecutionSnapshot):
         raise TypeError("A custom API execution snapshot is required.")
     return _AuthorizedOpenAIClient(snapshot.client, snapshot)
@@ -653,28 +892,18 @@ def provider_enabled(provider):
     return is_enabled(provider, PROVIDERS)
 
 
-def get_provider_client(provider_name):
+def get_provider_client(provider_name, model_id=None):
     config = provider_config(provider_name)
     if config is None:
         raise ValueError("Unsupported provider")
 
     if config.get("custom_api"):
-        # Endpoint and credential must come from one profile lifecycle
-        # snapshot. Otherwise an endpoint update/reconnect between the first
-        # config read and the key read could pair a new key with an old URL.
-        with CUSTOM_API_CONNECTION_LOCK:
-            config = provider_config(provider_name)
-            if config is None or not config.get("custom_api"):
-                raise ValueError("This custom API connection was removed.")
-            if not config["custom_record"]["enabled"]:
-                raise ValueError("This provider is disabled or removed.")
-            api_key = provider_key(provider_name)
-            if not api_key:
-                raise ValueError(f"{config['name']} API key is not configured")
-
-            # DNS policy is enforced at each TCP connection. HTTPX/HTTPcore
-            # retain the original origin hostname for TLS verification/SNI.
-            return _custom_api_client_from_snapshot(config["base_url"], api_key)
+        snapshot = get_custom_api_execution_snapshot(provider_name, model_id)
+        if not snapshot.available:
+            raise ValueError(
+                "The selected model is not configured or available for this provider."
+            )
+        return guard_custom_api_client(snapshot)
 
     if not provider_enabled(provider_name):
         raise ValueError("This provider is disabled or removed.")

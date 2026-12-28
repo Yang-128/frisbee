@@ -63,10 +63,14 @@ def model_interval(provider, model):
     return 13.0
 
 
-def client_for(provider):
+def client_for(provider, model=None):
     from providers import get_provider_client
-    # Prevent implicit SDK retries (all attempts belong to our bounded stage).
-    return get_provider_client(provider).with_options(max_retries=0, timeout=45)
+    # Bind custom-profile authorization to the exact model selected for this
+    # stage, not merely the profile's default model. Prevent implicit SDK
+    # retries (all attempts belong to our bounded stage).
+    return get_provider_client(provider, model).with_options(
+        max_retries=0, timeout=45
+    )
 
 
 def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
@@ -131,10 +135,16 @@ def run_chain(number, stop, emit, selections=None, checkpoint_id=None, *,
             emit("checkpoint", {"id": identifier, "changed_paths": progress.get("changed_paths", []),
                                 "model": model, "reason": progress.get("reason")})
 
+        # Preserve the established one-argument injectable client contract;
+        # the built-in factory additionally binds this stage's exact model.
+        if client is client_for:
+            stage_client_factory = lambda: client(provider, model)
+        else:
+            stage_client_factory = lambda: client(provider)
         result = stage(number, stop, emit, source=lambda: (revision, original),
                        initial=current if history else None, handoff=history[-3:] if history else None,
                        provider=provider, model=model, interval=interval,
-                       client_factory=lambda: client(provider), checkpoint=save_stage,
+                       client_factory=stage_client_factory, checkpoint=save_stage,
                        additional_context=additional_context)
         last = result
         if result["status"] == "review":

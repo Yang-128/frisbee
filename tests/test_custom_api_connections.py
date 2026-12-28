@@ -108,13 +108,27 @@ class CustomAPIConnectionTests(unittest.TestCase):
         self.assertFalse(loaded["supports_image"])
         self.assertEqual(custom.list_custom_api_connections(), [loaded])
 
-    def test_explicit_capabilities_survive_registry_reload(self):
+    def test_explicit_capabilities_survive_create_edit_reload_and_restart(self):
         record = custom.create_custom_api_connection(
-            self.payload(supports_tools=True, supports_image=True)
+            self.payload(supports_tools=True, supports_image=False)
         )
         loaded = custom.get_custom_api_connection(record["id"])
-        self.assertTrue(loaded["supports_tools"])
-        self.assertTrue(loaded["supports_image"])
+        self.assertIs(loaded["supports_tools"], True)
+        self.assertIs(loaded["supports_image"], False)
+
+        _previous, updated = custom.update_custom_api_connection(
+            record["id"], self.payload(supports_tools=False, supports_image=True)
+        )
+        self.assertIs(updated["supports_tools"], False)
+        self.assertIs(updated["supports_image"], True)
+
+        # Registry reload and a simulated process restart both reconstruct
+        # capabilities from durable metadata, without an in-memory default.
+        custom.PROFILE_GENERATIONS.clear()
+        after_restart = custom.get_custom_api_connection(record["id"])
+        self.assertIs(after_restart["supports_tools"], False)
+        self.assertIs(after_restart["supports_image"], True)
+        self.assertEqual(custom.list_custom_api_connections(), [after_restart])
 
     def test_default_model_uses_first_configured_model(self):
         clean = custom.validate_custom_api_connection(
@@ -495,6 +509,96 @@ assert.equal(typeof submitHandler, "function");
             capture_output=True,
             text=True,
         )
+
+
+    def test_frontend_edit_and_save_preserve_explicit_capability_values(self):
+        import subprocess
+        root = Path(__file__).resolve().parents[1]
+        script = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const source = fs.readFileSync("static/app.js", "utf8");
+const parserMatch = source.match(
+  /^function parseCustomAPIModelIDs\(value\) \{[\s\S]*?^\}/m
+);
+const editMatch = source.match(
+  /^function editCustomAPIConnection\(connection\) \{[\s\S]*?^\}/m
+);
+const submitMatch = source.match(
+  /^customAPIForm\.addEventListener\("submit", async event => \{\n[\s\S]*?^\}\);/m
+);
+assert.ok(parserMatch, "the actual custom API model parser must exist");
+assert.ok(editMatch, "the actual custom API edit handler must exist");
+assert.ok(submitMatch, "the actual custom API submit handler must exist");
+
+(async () => {
+  for (const [supportsTools, supportsImage] of [[true, false], [false, true]]) {
+    const inputs = {
+      "custom-api-name": {value: ""},
+      "custom-api-base-url": {value: ""},
+      "custom-api-model-ids": {value: ""},
+      "custom-api-default-model": {value: ""},
+      "custom-api-tools": {checked: false},
+      "custom-api-image": {checked: false},
+      "custom-api-enabled": {checked: false},
+      "custom-api-key": {value: "", required: true},
+      "custom-api-key-label": {hidden: false},
+      "custom-api-unverified-label": {hidden: false},
+      "custom-api-form-heading": {textContent: ""},
+      "save-custom-api": {textContent: "", disabled: false},
+      "cancel-custom-api-edit": {hidden: true}
+    };
+    const calls = [];
+    const sandbox = {
+      document: {getElementById: id => inputs[id]},
+      customAPIId: {value: ""},
+      customAPIStatus: {textContent: ""},
+      customAPIForm: {
+        addEventListener: (_type, handler) => { sandbox.submitHandler = handler; },
+        scrollIntoView: () => {}
+      },
+      customAPIRequest: async (path, method, payload) => {
+        calls.push({path, method, payload});
+        return {id: "custom-edit-id", configured: true};
+      },
+      refreshProviderStatus: async () => {},
+      loadCustomAPIConnections: async () => {},
+      customAPIFormReset: () => {},
+      invalidateCustomAPIModelCache: () => {},
+      catalogRequest: 0
+    };
+    vm.runInNewContext(parserMatch[0], sandbox);
+    vm.runInNewContext(editMatch[0], sandbox);
+    vm.runInNewContext(submitMatch[0], sandbox);
+    sandbox.editCustomAPIConnection({
+      id: "custom-edit-id", name: "Edit Gateway",
+      base_url: "https://api.example.com/v1",
+      model_ids: ["model-a"], default_model: "model-a",
+      supports_tools: supportsTools, supports_image: supportsImage, enabled: true
+    });
+    assert.equal(inputs["custom-api-tools"].checked, supportsTools);
+    assert.equal(inputs["custom-api-image"].checked, supportsImage);
+    await sandbox.submitHandler({preventDefault: () => {}});
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].path, "/custom-edit-id");
+    assert.equal(calls[0].method, "PUT");
+    assert.equal(calls[0].payload.supports_tools, supportsTools);
+    assert.equal(calls[0].payload.supports_image, supportsImage);
+  }
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
+"""
+        result = subprocess.run(
+            ["node", "-e", script],
+            cwd=root,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

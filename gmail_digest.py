@@ -49,7 +49,7 @@ def priority_message(message):
     return bool(ACTION_PATTERN.search(text)) or bool(message.get("starred"))
 
 
-def collect_daily_digest(fetch, max_pages=4):
+def collect_daily_digest(fetch, max_pages=4, *, fatal_errors=()):
     messages = []
     seen = set()
     page_token = ""
@@ -97,7 +97,9 @@ def collect_daily_digest(fetch, max_pages=4):
 
             seen_tokens.add(page_token)
 
-        except Exception:
+        except Exception as error:
+            if fatal_errors and isinstance(error, fatal_errors):
+                raise
             break
 
     messages.sort(

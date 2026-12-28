@@ -57,6 +57,7 @@ from providers import (
     is_custom_api_provider,
     guard_custom_api_client,
     assert_custom_api_execution_snapshot_current,
+    custom_api_execution_lease,
     StaleProviderExecutionSnapshot,
     provider_key,
     ModelScopeDiscoveryError,
@@ -119,6 +120,7 @@ def execute_chat_tool(
     reference_time=None,
     provider=None,
     model=None,
+    execution_snapshot=None,
 ):
     arguments = dict(arguments)
 
@@ -164,7 +166,38 @@ def execute_chat_tool(
                 flush=True,
             )
 
-    return execute_tool(name, arguments, provider=provider, model=model)
+    with custom_api_execution_lease(execution_snapshot):
+        return execute_tool(name, arguments, provider=provider, model=model)
+
+
+def _run_side_effect_for_turn(execution_snapshot, callback, *args, **kwargs):
+    """Admit, reauthorize and retain a profile lease through one side effect."""
+    with custom_api_execution_lease(execution_snapshot):
+        return callback(*args, **kwargs)
+
+
+def _execute_tool_for_turn(execution_snapshot, name, arguments, **kwargs):
+    """Keep tool execution inside the same lifecycle lease as authorization."""
+    return _run_side_effect_for_turn(
+        execution_snapshot, execute_tool, name, arguments, **kwargs
+    )
+
+
+def _persist_approval_for_turn(execution_snapshot, writer, *args, **kwargs):
+    """Persist one approval proposal while its provider revision is admitted."""
+    return _run_side_effect_for_turn(
+        execution_snapshot, writer, *args, **kwargs
+    )
+
+
+def _execute_chat_tool_for_turn(
+    execution_snapshot, name, arguments, user_message,
+    reference_time=None, provider=None, model=None,
+):
+    return execute_chat_tool(
+        name, arguments, user_message, reference_time,
+        provider, model, execution_snapshot=execution_snapshot,
+    )
 
 
 def _redact_provider_secret(value, provider):
@@ -337,7 +370,7 @@ def ai_decide_extensions(
                 "reason": "Identify your only task list and prepare the task for approval.",
             }
 
-    client = client or get_provider_client(provider)
+    client = client or get_provider_client(provider, model)
 
     system_prompt = (
         "You are the tool-planning component of a personal AI agent. Select "
@@ -1119,7 +1152,9 @@ def chat(request: ChatRequest):
                 step_id="current-time", detail="Get current local time",
             )
             try:
-                calendar_reference_time = execute_tool("mcp_get_current_time", {})
+                calendar_reference_time = _execute_tool_for_turn(
+                    execution_snapshot, "mcp_get_current_time", {}
+                )
                 progress(
                     "tool_end", "completed",
                     step_id="current-time", detail="Get current local time",
@@ -1365,7 +1400,8 @@ def chat(request: ChatRequest):
                 try:
                     if search_terms:
                         search_query = " ".join(search_terms[:12])
-                        search_result = execute_tool(
+                        search_result = _execute_tool_for_turn(
+                            execution_snapshot,
                             "mcp_search_conversations",
                             {"query": search_query, "limit": 5},
                         )
@@ -1385,7 +1421,8 @@ def chat(request: ChatRequest):
                         histories = []
 
                         for conversation_id in conversation_ids[:2]:
-                            history = execute_tool(
+                            history = _execute_tool_for_turn(
+                                execution_snapshot,
                                 "mcp_get_conversation_history",
                                 {
                                     "conversation_id": conversation_id,
@@ -1443,14 +1480,26 @@ def chat(request: ChatRequest):
                 try:
                     timetable = weekly_school_actions(message, datetime.now(ZoneInfo("America/Vancouver")))
                     if timetable:
-                        calendar_proposal = create_pending_calendar_actions(timetable, request.conversation_id)
+                        calendar_proposal = _persist_approval_for_turn(
+                            execution_snapshot,
+                            create_pending_calendar_actions,
+                            timetable,
+                            request.conversation_id,
+                        )
                 except ValueError as error:
                     calendar_proposal = {"error": str(error)}
 
             enabled_names = {tool["function"]["name"] for tool in available_tools}
             if {"mcp_list_google_task_lists", "mcp_propose_google_task_change"} <= enabled_names:
                 try:
-                    task_proposal = prepare_only_list_create(message, request.conversation_id)
+                    task_proposal = _persist_approval_for_turn(
+                        execution_snapshot,
+                        prepare_only_list_create,
+                        message,
+                        request.conversation_id,
+                    )
+                except StaleProviderExecutionSnapshot:
+                    raise
                 except Exception as error:
                     task_proposal = {"error": str(error)}
 
@@ -1458,9 +1507,10 @@ def chat(request: ChatRequest):
 
             if is_daily_digest(message) and "mcp_search_gmail_messages" in enabled_names:
                 daily_digest = collect_daily_digest(
-                    lambda arguments: execute_tool(
-                        "mcp_search_gmail_messages", arguments
-                    )
+                    lambda arguments: _execute_tool_for_turn(
+                        execution_snapshot, "mcp_search_gmail_messages", arguments
+                    ),
+                    fatal_errors=(StaleProviderExecutionSnapshot,),
                 )
 
                 # Restrict this read-only workflow to Gmail reading tools.
@@ -1786,8 +1836,12 @@ def chat(request: ChatRequest):
                         arguments = json.loads(task_calls[0].function.arguments)
                         if execution_snapshot is not None:
                             assert_custom_api_execution_snapshot_current(execution_snapshot)
-                        task_proposal = prepare_google_task_proposal(
-                            arguments, request.conversation_id, run_id=run_id,
+                        task_proposal = _persist_approval_for_turn(
+                            execution_snapshot,
+                            prepare_google_task_proposal,
+                            arguments,
+                            request.conversation_id,
+                            run_id=run_id,
                         )
                     except StaleProviderExecutionSnapshot:
                         raise
@@ -1834,7 +1888,8 @@ def chat(request: ChatRequest):
                                     arguments = json.loads(call.function.arguments)
                                     if execution_snapshot is not None:
                                         assert_custom_api_execution_snapshot_current(execution_snapshot)
-                                    output = execute_chat_tool(
+                                    output = _execute_chat_tool_for_turn(
+                                        execution_snapshot,
                                         call.function.name,
                                         arguments,
                                         message,
@@ -1894,7 +1949,11 @@ def chat(request: ChatRequest):
                             # This keeps unchanged fields populated in the approval editor.
                             for arguments, action in actions:
                                 if action == "delete":
-                                    details = execute_tool("mcp_get_calendar_event_details", {"event_id": arguments.get("event_id")})
+                                    details = _execute_tool_for_turn(
+                                        execution_snapshot,
+                                        "mcp_get_calendar_event_details",
+                                        {"event_id": arguments.get("event_id")},
+                                    )
                                     if isinstance(details, str):
                                         details = json.loads(details)
                                     arguments["summary"] = details.get("summary") or "(Untitled event)"
@@ -1931,7 +1990,8 @@ def chat(request: ChatRequest):
                                     target_date = monday + timedelta(days=7 + target_weekday)
 
                                 event_id = str(arguments.get("event_id", "")).strip()
-                                details_raw = execute_tool(
+                                details_raw = _execute_tool_for_turn(
+                                    execution_snapshot,
                                     "mcp_get_calendar_event_details",
                                     {"event_id": event_id},
                                 )
@@ -2088,7 +2148,9 @@ def chat(request: ChatRequest):
                             print(f"[CALENDAR DEBUG] Preparing {len(actions)} actions.", flush=True)
                             if execution_snapshot is not None:
                                 assert_custom_api_execution_snapshot_current(execution_snapshot)
-                            calendar_proposal = create_pending_calendar_actions(
+                            calendar_proposal = _persist_approval_for_turn(
+                                execution_snapshot,
+                                create_pending_calendar_actions,
                                 actions,
                                 request.conversation_id,
                                 run_id=run_id,
@@ -2106,7 +2168,9 @@ def chat(request: ChatRequest):
                             arguments = json.loads(gmail_calls[0].function.arguments)
                             if execution_snapshot is not None:
                                 assert_custom_api_execution_snapshot_current(execution_snapshot)
-                            gmail_proposal = create_pending_gmail_message(
+                            gmail_proposal = _persist_approval_for_turn(
+                                execution_snapshot,
+                                create_pending_gmail_message,
                                 arguments,
                                 request.conversation_id,
                                 run_id=run_id,
@@ -2153,7 +2217,8 @@ def chat(request: ChatRequest):
                         arguments = json.loads(call.function.arguments)
                         if execution_snapshot is not None:
                             assert_custom_api_execution_snapshot_current(execution_snapshot)
-                        output = execute_chat_tool(
+                        output = _execute_chat_tool_for_turn(
+                            execution_snapshot,
                             call.function.name,
                             arguments,
                             message,

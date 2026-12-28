@@ -313,7 +313,7 @@ def run_issue(number, stop, emit, *, fetch=fetch_issue, source=committed_source,
     """Return a host-computed patch, never mutate the live checkout."""
     if client_factory is None:
         from providers import get_provider_client
-        client_factory = lambda: get_provider_client(provider)
+        client_factory = lambda: get_provider_client(provider, model)
     if usage is None:
         from storage import record_provider_request, record_usage, record_turn_usage
 

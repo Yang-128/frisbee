@@ -81,9 +81,13 @@ from providers import (
     ModelScopeDiscoveryError,
 )
 from custom_api_connections import (
+    CustomAPIConnectionBusy,
     CustomAPIConnectionError,
     CustomAPIConnectionPersistenceError,
     LOCK as CUSTOM_API_CONNECTION_LOCK,
+    advance_custom_api_connection_generation,
+    custom_api_execution_lease,
+    custom_api_profile_mutation,
     create_custom_api_connection,
     delete_custom_api_connection,
     get_custom_api_connection,
@@ -610,48 +614,91 @@ def connect_provider(provider: str, request: Request, body: dict):
             )
 
     key = body.get("key")
-    try:
-        state = validate_provider_key(
-            provider,
-            key,
-            allow_unverified=body.get("allow_unverified") is True,
-            custom_endpoint=custom_endpoint,
-        )
-    except CredentialValidationError as error:
-        raise HTTPException(error.status_code, str(error)) from None
+    if custom_connection_id is not None:
+        try:
+            # Credential validation is itself an upstream request. Admit it
+            # against the captured profile generation so endpoint/profile
+            # mutation cannot commit while the candidate key is in flight.
+            # The registry lock is used only for the local recheck and is
+            # released before validate_provider_key performs network I/O.
+            with custom_api_execution_lease(custom_connection_id):
+                with CUSTOM_API_CONNECTION_LOCK:
+                    current = provider_config(provider)
+                    current_record = (current or {}).get("custom_record") or {}
+                    if (
+                        current is None
+                        or not current.get("custom_api")
+                        or current_record.get("id") != custom_connection_id
+                        or current.get("base_url") != custom_endpoint
+                        or _CUSTOM_API_CREDENTIAL_GENERATIONS.get(
+                            custom_connection_id, 0
+                        ) != custom_generation
+                    ):
+                        raise HTTPException(
+                            409,
+                            "The custom API connection changed before credential validation. Reload and retry.",
+                        )
+                state = validate_provider_key(
+                    provider,
+                    key,
+                    allow_unverified=body.get("allow_unverified") is True,
+                    custom_endpoint=custom_endpoint,
+                )
+        except CustomAPIConnectionBusy as error:
+            raise HTTPException(409, str(error)) from None
+        except CredentialValidationError as error:
+            raise HTTPException(error.status_code, str(error)) from None
+    else:
+        try:
+            state = validate_provider_key(
+                provider,
+                key,
+                allow_unverified=body.get("allow_unverified") is True,
+            )
+        except CredentialValidationError as error:
+            raise HTTPException(error.status_code, str(error)) from None
 
     if custom_connection_id is not None:
         # A changed/deleted profile, disconnect, or competing connection
         # invalidates this result. Never commit it to a different endpoint.
-        with CUSTOM_API_CONNECTION_LOCK:
-            current = provider_config(provider)
-            current_record = (current or {}).get("custom_record") or {}
-            if (
-                current is None
-                or not current.get("custom_api")
-                or current_record.get("id") != custom_connection_id
-                or current.get("base_url") != custom_endpoint
-                or _CUSTOM_API_CREDENTIAL_GENERATIONS.get(
-                    custom_connection_id, 0
-                ) != custom_generation
-            ):
-                raise HTTPException(
-                    409,
-                    "The custom API connection changed while its credential was being validated. Reconnect and retry.",
-                )
-            if body.get("persist_key") is True:
-                try:
-                    save_saved_credential(provider, key, state)
-                except KeychainError as error:
-                    raise HTTPException(503, str(error)) from None
-                SESSION_PROVIDER_KEYS.pop(provider, None)
-                SESSION_PROVIDER_VALIDATION.pop(provider, None)
-            else:
-                SESSION_PROVIDER_KEYS[provider] = key
-                SESSION_PROVIDER_VALIDATION[provider] = state
-            _CUSTOM_API_CREDENTIAL_GENERATIONS[custom_connection_id] = (
-                custom_generation + 1
-            )
+        try:
+            with custom_api_profile_mutation(custom_connection_id):
+                with CUSTOM_API_CONNECTION_LOCK:
+                    current = provider_config(provider)
+                    current_record = (current or {}).get("custom_record") or {}
+                    if (
+                        current is None
+                        or not current.get("custom_api")
+                        or current_record.get("id") != custom_connection_id
+                        or current.get("base_url") != custom_endpoint
+                        or _CUSTOM_API_CREDENTIAL_GENERATIONS.get(
+                            custom_connection_id, 0
+                        ) != custom_generation
+                    ):
+                        raise HTTPException(
+                            409,
+                            "The custom API connection changed while its credential was being validated. Reconnect and retry.",
+                        )
+                    try:
+                        old_credential = _snapshot_custom_api_credential(provider)
+                    except KeychainError as error:
+                        raise HTTPException(503, str(error)) from None
+                    try:
+                        if body.get("persist_key") is True:
+                            save_saved_credential(provider, key, state)
+                            SESSION_PROVIDER_KEYS.pop(provider, None)
+                            SESSION_PROVIDER_VALIDATION.pop(provider, None)
+                        else:
+                            SESSION_PROVIDER_KEYS[provider] = key
+                            SESSION_PROVIDER_VALIDATION[provider] = state
+                        advance_custom_api_connection_generation(provider)
+                    except (KeychainError, CustomAPIConnectionError) as error:
+                        _rollback_custom_api_credential(provider, old_credential)
+                        if isinstance(error, KeychainError):
+                            raise HTTPException(503, str(error)) from None
+                        raise HTTPException(409, str(error)) from None
+        except CustomAPIConnectionBusy as error:
+            raise HTTPException(409, str(error)) from None
     elif body.get("persist_key") is True:
         try:
             save_saved_credential(provider, key, state)
@@ -673,26 +720,27 @@ def disconnect_provider(provider: str, request: Request):
         raise HTTPException(404, "Unsupported provider.")
 
     if config.get("custom_api"):
-        with CUSTOM_API_CONNECTION_LOCK:
-            current = provider_config(provider)
-            if current is None or not current.get("custom_api"):
-                raise HTTPException(404, "Custom API connection not found.")
-            # A disconnect invalidates any validation already in flight.
-            _CUSTOM_API_CREDENTIAL_GENERATIONS[provider] = (
-                _CUSTOM_API_CREDENTIAL_GENERATIONS.get(provider, 0) + 1
-            )
-            snapshot = None
-            try:
-                snapshot = _snapshot_custom_api_credential(provider)
-                # Clear both backends so an old Keychain key is not exposed
-                # after the active session credential is removed.
-                delete_saved_credential(provider)
-                SESSION_PROVIDER_KEYS.pop(provider, None)
-                SESSION_PROVIDER_VALIDATION.pop(provider, None)
-            except KeychainError as error:
-                if snapshot is not None:
-                    _rollback_custom_api_credential(provider, snapshot)
-                raise HTTPException(503, str(error)) from None
+        try:
+            with custom_api_profile_mutation(provider):
+                with CUSTOM_API_CONNECTION_LOCK:
+                    current = provider_config(provider)
+                    if current is None or not current.get("custom_api"):
+                        raise HTTPException(404, "Custom API connection not found.")
+                    snapshot = _snapshot_custom_api_credential(provider)
+                    try:
+                        # Clear both backends so an old Keychain key is not
+                        # exposed after the active session credential is removed.
+                        delete_saved_credential(provider)
+                        SESSION_PROVIDER_KEYS.pop(provider, None)
+                        SESSION_PROVIDER_VALIDATION.pop(provider, None)
+                        advance_custom_api_connection_generation(provider)
+                    except (KeychainError, CustomAPIConnectionError) as error:
+                        _rollback_custom_api_credential(provider, snapshot)
+                        if isinstance(error, KeychainError):
+                            raise HTTPException(503, str(error)) from None
+                        raise HTTPException(409, str(error)) from None
+        except CustomAPIConnectionBusy as error:
+            raise HTTPException(409, str(error)) from None
     elif provider in SESSION_PROVIDER_KEYS:
         SESSION_PROVIDER_KEYS.pop(provider, None)
         SESSION_PROVIDER_VALIDATION.pop(provider, None)
@@ -807,35 +855,39 @@ def create_custom_api_connection_endpoint(request: Request, body: dict):
     except CredentialValidationError as error:
         raise HTTPException(error.status_code, str(error)) from None
 
-    with CUSTOM_API_CONNECTION_LOCK:
-        try:
-            if body.get("persist_key") is True:
-                save_saved_credential(connection_id, body["key"], state)
-            else:
-                SESSION_PROVIDER_KEYS[connection_id] = body["key"]
-                SESSION_PROVIDER_VALIDATION[connection_id] = state
-            record = create_custom_api_connection(
-                {
-                    field: value for field, value in clean.items()
-                    if field != "protocol"
-                },
-                connection_id=connection_id,
-            )
-        except (KeychainError, CustomAPIConnectionError, CustomAPIConnectionPersistenceError) as error:
-            SESSION_PROVIDER_KEYS.pop(connection_id, None)
-            SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
-            try:
-                delete_saved_credential(connection_id)
-            except KeychainError:
-                raise HTTPException(
-                    503,
-                    "Connection creation failed and credential cleanup could not be confirmed.",
-                ) from None
-            if isinstance(error, CustomAPIConnectionPersistenceError):
-                raise HTTPException(503, str(error)) from None
-            if isinstance(error, KeychainError):
-                raise HTTPException(503, str(error)) from None
-            raise HTTPException(422, str(error)) from None
+    try:
+        with custom_api_profile_mutation(connection_id):
+            with CUSTOM_API_CONNECTION_LOCK:
+                try:
+                    if body.get("persist_key") is True:
+                        save_saved_credential(connection_id, body["key"], state)
+                    else:
+                        SESSION_PROVIDER_KEYS[connection_id] = body["key"]
+                        SESSION_PROVIDER_VALIDATION[connection_id] = state
+                    record = create_custom_api_connection(
+                        {
+                            field: value for field, value in clean.items()
+                            if field != "protocol"
+                        },
+                        connection_id=connection_id,
+                    )
+                except (KeychainError, CustomAPIConnectionError, CustomAPIConnectionPersistenceError) as error:
+                    SESSION_PROVIDER_KEYS.pop(connection_id, None)
+                    SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
+                    try:
+                        delete_saved_credential(connection_id)
+                    except KeychainError:
+                        raise HTTPException(
+                            503,
+                            "Connection creation failed and credential cleanup could not be confirmed.",
+                        ) from None
+                    if isinstance(error, CustomAPIConnectionPersistenceError):
+                        raise HTTPException(503, str(error)) from None
+                    if isinstance(error, KeychainError):
+                        raise HTTPException(503, str(error)) from None
+                    raise HTTPException(422, str(error)) from None
+    except CustomAPIConnectionBusy as error:
+        raise HTTPException(409, str(error)) from None
 
     return {
         **public_custom_api_connection(record),
@@ -858,33 +910,37 @@ def update_custom_api_connection_endpoint(
     except CustomAPIConnectionError as error:
         raise HTTPException(422, str(error)) from None
 
-    with CUSTOM_API_CONNECTION_LOCK:
-        existing = get_custom_api_connection(connection_id)
-        if not existing:
-            raise HTTPException(404, "Custom API connection not found.")
-        endpoint_changed = clean["base_url"] != existing["base_url"]
-        snapshot = None
-        try:
-            if endpoint_changed:
-                # Snapshot both stores before invalidating the old endpoint's
-                # credential. A failed registry commit restores the exact
-                # previous credential and association.
-                snapshot = _snapshot_custom_api_credential(connection_id)
-                delete_saved_credential(connection_id)
-                SESSION_PROVIDER_KEYS.pop(connection_id, None)
-                SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
-            _previous, updated = update_custom_api_connection(
-                connection_id,
-                {key: value for key, value in clean.items() if key != "protocol"},
-            )
-        except (CustomAPIConnectionError, CustomAPIConnectionPersistenceError, KeychainError) as error:
-            if snapshot is not None:
-                _rollback_custom_api_credential(connection_id, snapshot)
-            if isinstance(error, CustomAPIConnectionPersistenceError):
-                raise HTTPException(503, str(error)) from None
-            if isinstance(error, KeychainError):
-                raise HTTPException(503, str(error)) from None
-            raise HTTPException(422, str(error)) from None
+    try:
+        with custom_api_profile_mutation(connection_id):
+            with CUSTOM_API_CONNECTION_LOCK:
+                existing = get_custom_api_connection(connection_id)
+                if not existing:
+                    raise HTTPException(404, "Custom API connection not found.")
+                endpoint_changed = clean["base_url"] != existing["base_url"]
+                snapshot = None
+                try:
+                    if endpoint_changed:
+                        # Snapshot both stores before invalidating the old
+                        # endpoint's credential. A failed registry commit
+                        # restores the exact credential and association.
+                        snapshot = _snapshot_custom_api_credential(connection_id)
+                        delete_saved_credential(connection_id)
+                        SESSION_PROVIDER_KEYS.pop(connection_id, None)
+                        SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
+                    _previous, updated = update_custom_api_connection(
+                        connection_id,
+                        {key: value for key, value in clean.items() if key != "protocol"},
+                    )
+                except (CustomAPIConnectionError, CustomAPIConnectionPersistenceError, KeychainError) as error:
+                    if snapshot is not None:
+                        _rollback_custom_api_credential(connection_id, snapshot)
+                    if isinstance(error, CustomAPIConnectionPersistenceError):
+                        raise HTTPException(503, str(error)) from None
+                    if isinstance(error, KeychainError):
+                        raise HTTPException(503, str(error)) from None
+                    raise HTTPException(422, str(error)) from None
+    except CustomAPIConnectionBusy as error:
+        raise HTTPException(409, str(error)) from None
 
     return {
         **public_custom_api_connection(updated),
@@ -897,25 +953,29 @@ def delete_custom_api_connection_endpoint(
     connection_id: str, request: Request
 ):
     require_local_provider_request(request)
-    with CUSTOM_API_CONNECTION_LOCK:
-        existing = get_custom_api_connection(connection_id)
-        if not existing:
-            raise HTTPException(404, "Custom API connection not found.")
-        snapshot = None
-        try:
-            snapshot = _snapshot_custom_api_credential(connection_id)
-            delete_saved_credential(connection_id)
-            SESSION_PROVIDER_KEYS.pop(connection_id, None)
-            SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
-            deleted = delete_custom_api_connection(connection_id)
-        except (CustomAPIConnectionError, CustomAPIConnectionPersistenceError, KeychainError) as error:
-            if snapshot is not None:
-                _rollback_custom_api_credential(connection_id, snapshot)
-            if isinstance(error, CustomAPIConnectionPersistenceError):
-                raise HTTPException(503, str(error)) from None
-            if isinstance(error, KeychainError):
-                raise HTTPException(503, str(error)) from None
-            raise HTTPException(422, str(error)) from None
+    try:
+        with custom_api_profile_mutation(connection_id):
+            with CUSTOM_API_CONNECTION_LOCK:
+                existing = get_custom_api_connection(connection_id)
+                if not existing:
+                    raise HTTPException(404, "Custom API connection not found.")
+                snapshot = None
+                try:
+                    snapshot = _snapshot_custom_api_credential(connection_id)
+                    delete_saved_credential(connection_id)
+                    SESSION_PROVIDER_KEYS.pop(connection_id, None)
+                    SESSION_PROVIDER_VALIDATION.pop(connection_id, None)
+                    deleted = delete_custom_api_connection(connection_id)
+                except (CustomAPIConnectionError, CustomAPIConnectionPersistenceError, KeychainError) as error:
+                    if snapshot is not None:
+                        _rollback_custom_api_credential(connection_id, snapshot)
+                    if isinstance(error, CustomAPIConnectionPersistenceError):
+                        raise HTTPException(503, str(error)) from None
+                    if isinstance(error, KeychainError):
+                        raise HTTPException(503, str(error)) from None
+                    raise HTTPException(422, str(error)) from None
+    except CustomAPIConnectionBusy as error:
+        raise HTTPException(409, str(error)) from None
     return {"deleted": bool(deleted)}
 
 

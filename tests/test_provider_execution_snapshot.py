@@ -1,10 +1,16 @@
+import json
 import tempfile
 import threading
 import unittest
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import httpx
+import openai
+from openai import OpenAI
 
 import custom_api_connections as custom
 import providers
@@ -67,6 +73,13 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
             self.connection_id, "model-a"
         )
 
+    def _wait_for_lifecycle(self, predicate, timeout=5):
+        with custom._LIFECYCLE_CONDITION:
+            return custom._LIFECYCLE_CONDITION.wait_for(
+                lambda: predicate(custom._lifecycle_state(self.connection_id)),
+                timeout=timeout,
+            )
+
     def test_snapshot_binds_identity_generation_endpoint_credential_model_and_capabilities(self):
         snapshot = self._snapshot()
         self.assertEqual(snapshot.provider_id, self.connection_id)
@@ -84,6 +97,16 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         )
         providers.assert_custom_api_execution_snapshot_current(snapshot)
 
+    def test_provider_client_binds_explicit_model_instead_of_profile_default(self):
+        custom.update_custom_api_connection(
+            self.connection_id,
+            self.payload(model_ids=["model-a", "model-b"], default_model="model-a"),
+        )
+        client = providers.get_provider_client(self.connection_id, "model-b")
+        self.assertEqual(client._snapshot.selected_model, "model-b")
+        with self.assertRaises(ValueError):
+            providers.get_provider_client(self.connection_id, "model-not-configured")
+
     def test_endpoint_change_after_client_construction_invalidates_snapshot(self):
         snapshot = self._snapshot()
         custom.update_custom_api_connection(
@@ -98,9 +121,9 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
 
     def test_credential_change_during_intent_assessment_invalidates_snapshot(self):
         snapshot = self._snapshot()
-        with custom.LOCK:
+        with custom.custom_api_profile_mutation(self.connection_id):
             providers.SESSION_PROVIDER_KEYS[self.connection_id] = "credential-v2"
-            custom.PROFILE_GENERATIONS[self.connection_id] += 1
+            custom.advance_custom_api_connection_generation(self.connection_id)
         with self.assertRaises(providers.StaleProviderExecutionSnapshot):
             providers.assert_custom_api_execution_snapshot_current(snapshot)
 
@@ -118,6 +141,24 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         )
         with self.assertRaises(providers.StaleProviderExecutionSnapshot):
             providers.assert_custom_api_execution_snapshot_current(snapshot)
+
+    def test_disable_then_reenable_profile_never_revives_old_snapshot(self):
+        snapshot = self._snapshot()
+        custom.update_custom_api_connection(
+            self.connection_id, self.payload(enabled=False)
+        )
+        with self.assertRaises(providers.StaleProviderExecutionSnapshot):
+            providers.assert_custom_api_execution_snapshot_current(snapshot)
+
+        custom.update_custom_api_connection(
+            self.connection_id, self.payload(enabled=True)
+        )
+        with self.assertRaises(providers.StaleProviderExecutionSnapshot):
+            providers.assert_custom_api_execution_snapshot_current(snapshot)
+
+        reenabled = self._snapshot()
+        self.assertTrue(reenabled.available)
+        self.assertGreater(reenabled.generation, snapshot.generation)
 
     def test_tool_capability_changed_before_dispatch_invalidates_snapshot(self):
         snapshot = self._snapshot()
@@ -147,7 +188,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         client_started = threading.Event()
         release_client = threading.Event()
         mutation_started = threading.Event()
-        mutation_acquired_lock = threading.Event()
+        mutation_admitted = threading.Event()
 
         def blocked_client(endpoint, credential):
             self.client_arguments.append((endpoint, credential))
@@ -158,8 +199,8 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
 
         def mutate_profile():
             mutation_started.set()
-            with custom.LOCK:
-                mutation_acquired_lock.set()
+            with custom.custom_api_profile_mutation(self.connection_id):
+                mutation_admitted.set()
                 custom.update_custom_api_connection(
                     self.connection_id,
                     self.payload(
@@ -180,10 +221,8 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
             self.assertTrue(client_started.wait(5))
             mutation_future = executor.submit(mutate_profile)
             self.assertTrue(mutation_started.wait(5))
-            self.assertFalse(
-                mutation_acquired_lock.wait(0.1),
-                "profile mutation entered the lifecycle lock during snapshot construction",
-            )
+            self.assertTrue(mutation_admitted.wait(5))
+            self.assertFalse(mutation_future.done())
             release_client.set()
             snapshot = snapshot_future.result(timeout=5)
             mutation_future.result(timeout=5)
@@ -196,6 +235,772 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         )
         with self.assertRaises(providers.StaleProviderExecutionSnapshot):
             providers.assert_custom_api_execution_snapshot_current(snapshot)
+
+    def test_mutation_cannot_commit_between_authorization_and_sdk_callback(self):
+        """Pause after snapshot authorization but before the SDK callback."""
+        authorized = threading.Event()
+        resume_after_authorization = threading.Event()
+        callback_started = threading.Event()
+        release_callback = threading.Event()
+        mutation_started = threading.Event()
+        mutation_finished = threading.Event()
+        callback_invocations = []
+        mutation_errors = []
+
+        class FakeCompletions:
+            def create(inner_self, **arguments):
+                self.assertFalse(custom.LOCK._is_owned())
+                callback_invocations.append({
+                    "endpoint": fake_client.endpoint,
+                    "credential": fake_client.credential,
+                    "arguments": arguments,
+                })
+                callback_started.set()
+                if not release_callback.wait(5):
+                    raise AssertionError("SDK callback barrier was not released")
+                return "dispatched"
+
+        fake_client = SimpleNamespace(
+            endpoint="https://api.example.com/v1",
+            credential="credential-v1",
+            chat=SimpleNamespace(completions=FakeCompletions()),
+            with_options=lambda **_options: fake_client,
+        )
+        snapshot = self._snapshot()
+        object.__setattr__(snapshot, "client", fake_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        original_lease = providers.custom_api_execution_lease
+
+        @contextmanager
+        def pause_after_authorization(current_snapshot):
+            with original_lease(current_snapshot):
+                authorized.set()
+                if not resume_after_authorization.wait(5):
+                    raise AssertionError("authorization barrier was not released")
+                yield
+
+        def mutate():
+            mutation_started.set()
+            try:
+                with custom.custom_api_profile_mutation(self.connection_id):
+                    with custom.LOCK:
+                        providers.SESSION_PROVIDER_KEYS[self.connection_id] = (
+                            "credential-v2"
+                        )
+                        custom.advance_custom_api_connection_generation(
+                            self.connection_id
+                        )
+                mutation_finished.set()
+            except BaseException as error:
+                mutation_errors.append(error)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            with patch.object(
+                providers, "custom_api_execution_lease",
+                side_effect=pause_after_authorization,
+            ):
+                dispatch_future = executor.submit(
+                    guarded.chat.completions.create,
+                    model="model-a",
+                    messages=[{"role": "user", "content": "race"}],
+                )
+                self.assertTrue(authorized.wait(5))
+                mutation_future = executor.submit(mutate)
+                self.assertTrue(mutation_started.wait(5))
+                self.assertTrue(self._wait_for_lifecycle(
+                    lambda state: state.waiting_mutations == 1
+                ))
+                self.assertFalse(mutation_finished.is_set())
+                # This resumes the callback only after a writer is queued.
+                resume_after_authorization.set()
+                self.assertTrue(callback_started.wait(5))
+                self.assertFalse(mutation_finished.is_set())
+                release_callback.set()
+                self.assertEqual(dispatch_future.result(timeout=5), "dispatched")
+                mutation_future.result(timeout=5)
+
+        self.assertEqual(mutation_errors, [])
+        self.assertTrue(mutation_finished.is_set())
+        self.assertEqual(len(callback_invocations), 1)
+        self.assertEqual(callback_invocations[0]["endpoint"], "https://api.example.com/v1")
+        self.assertEqual(callback_invocations[0]["credential"], "credential-v1")
+        with self.assertRaises(providers.StaleProviderExecutionSnapshot):
+            with providers.custom_api_execution_lease(snapshot):
+                self.fail("stale execution lease was incorrectly admitted")
+
+    def test_mutation_wins_before_dispatch_and_obsolete_callback_is_never_invoked(self):
+        mutation_entered = threading.Event()
+        release_mutation = threading.Event()
+        dispatch_started = threading.Event()
+        callback_invocations = []
+        snapshot = self._snapshot()
+
+        class FakeCompletions:
+            def create(inner_self, **arguments):
+                callback_invocations.append(arguments)
+                return "must-not-dispatch"
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions()),
+            with_options=lambda **_options: fake_client,
+        )
+        object.__setattr__(snapshot, "client", fake_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        def mutate_first():
+            with custom.custom_api_profile_mutation(self.connection_id):
+                custom.update_custom_api_connection(
+                    self.connection_id,
+                    self.payload(base_url="https://new-api.example.net/v2"),
+                )
+                providers.SESSION_PROVIDER_KEYS[self.connection_id] = "credential-v2"
+                mutation_entered.set()
+                if not release_mutation.wait(5):
+                    raise AssertionError("mutation barrier was not released")
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            mutation_future = executor.submit(mutate_first)
+            self.assertTrue(mutation_entered.wait(5))
+
+            def dispatch():
+                dispatch_started.set()
+                return guarded.chat.completions.create(model="model-a", messages=[])
+
+            dispatch_future = executor.submit(dispatch)
+            self.assertTrue(dispatch_started.wait(5))
+            self.assertTrue(self._wait_for_lifecycle(
+                lambda state: state.waiting_executions == 1
+            ))
+            release_mutation.set()
+            mutation_future.result(timeout=5)
+            with self.assertRaises(providers.StaleProviderExecutionSnapshot):
+                dispatch_future.result(timeout=5)
+
+        self.assertEqual(callback_invocations, [])
+
+    def test_mutation_waits_for_multiple_active_dispatches_and_proceeds_after_both(self):
+        callbacks_started = [threading.Event(), threading.Event()]
+        release_callbacks = [threading.Event(), threading.Event()]
+        mutation_started = threading.Event()
+        mutation_finished = threading.Event()
+        callbacks = []
+        snapshot = self._snapshot()
+
+        class FakeCompletions:
+            def create(inner_self, **arguments):
+                index = len(callbacks)
+                callbacks.append(arguments)
+                self.assertFalse(custom.LOCK._is_owned())
+                callbacks_started[index].set()
+                if not release_callbacks[index].wait(5):
+                    raise AssertionError("callback barrier was not released")
+                return index
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions()),
+            with_options=lambda **_options: fake_client,
+        )
+        object.__setattr__(snapshot, "client", fake_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        def mutate():
+            mutation_started.set()
+            custom.update_custom_api_connection(
+                self.connection_id,
+                self.payload(supports_tools=False),
+            )
+            mutation_finished.set()
+
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            first = executor.submit(guarded.chat.completions.create, model="a")
+            second = executor.submit(
+                guarded.with_options(timeout=2).chat.completions.create,
+                model="b",
+            )
+            self.assertTrue(callbacks_started[0].wait(5))
+            self.assertTrue(callbacks_started[1].wait(5))
+            mutation = executor.submit(mutate)
+            self.assertTrue(mutation_started.wait(5))
+            self.assertTrue(self._wait_for_lifecycle(
+                lambda state: state.active_executions == 2
+                and state.waiting_mutations == 1
+            ))
+            self.assertFalse(mutation_finished.is_set())
+            release_callbacks[0].set()
+            first.result(timeout=5)
+            self.assertFalse(mutation_finished.is_set())
+            release_callbacks[1].set()
+            second.result(timeout=5)
+            mutation.result(timeout=5)
+
+        self.assertTrue(mutation_finished.is_set())
+        self.assertEqual(len(callbacks), 2)
+
+    def test_mutation_wait_is_bounded_and_gate_recovers_after_timeout(self):
+        snapshot = self._snapshot()
+        lease_entered = threading.Event()
+        release_lease = threading.Event()
+
+        def hold_execution():
+            with providers.custom_api_execution_lease(snapshot):
+                lease_entered.set()
+                if not release_lease.wait(5):
+                    raise AssertionError("execution lease barrier was not released")
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            execution = executor.submit(hold_execution)
+            self.assertTrue(lease_entered.wait(5))
+            with self.assertRaises(custom.CustomAPIConnectionBusy):
+                with custom.custom_api_profile_mutation(
+                    self.connection_id, timeout=0.05
+                ):
+                    self.fail("a mutation must not enter while a lease is active")
+            release_lease.set()
+            execution.result(timeout=5)
+
+        updated = custom.update_custom_api_connection(
+            self.connection_id, self.payload(name="Mutation after bounded wait")
+        )[1]
+        self.assertEqual(updated["name"], "Mutation after bounded wait")
+
+    def test_sdk_exception_releases_execution_lease(self):
+        snapshot = self._snapshot()
+
+        class FakeCompletions:
+            def __init__(inner_self):
+                inner_self.with_raw_response = SimpleNamespace(
+                    create=inner_self.create
+                )
+
+            def create(inner_self, **_arguments):
+                raise RuntimeError("controlled SDK failure")
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions()),
+            with_options=lambda **_options: fake_client,
+        )
+        object.__setattr__(snapshot, "client", fake_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        with self.assertRaisesRegex(RuntimeError, "controlled SDK failure"):
+            guarded.chat.completions.with_raw_response.create(model="model-a")
+
+        updated = custom.update_custom_api_connection(
+            self.connection_id, self.payload(name="Mutation after exception")
+        )[1]
+        self.assertEqual(updated["name"], "Mutation after exception")
+
+    def test_sdk_cancellation_releases_execution_lease(self):
+        import asyncio
+
+        snapshot = self._snapshot()
+
+        class FakeCompletions:
+            def create(inner_self, **_arguments):
+                raise asyncio.CancelledError()
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions()),
+            with_options=lambda **_options: fake_client,
+        )
+        object.__setattr__(snapshot, "client", fake_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        with self.assertRaises(asyncio.CancelledError):
+            guarded.chat.completions.create(model="model-a", messages=[])
+
+        updated = custom.update_custom_api_connection(
+            self.connection_id, self.payload(name="Mutation after cancellation")
+        )[1]
+        self.assertEqual(updated["name"], "Mutation after cancellation")
+
+    def test_stream_classification_exception_releases_execution_lease(self):
+        class BrokenStreamWrapper:
+            __module__ = "openai._streaming"
+
+            @property
+            def close(self):
+                raise RuntimeError("broken stream close descriptor")
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_arguments: BrokenStreamWrapper()
+                )
+            ),
+            with_options=lambda **_options: fake_client,
+        )
+        snapshot = self._snapshot()
+        object.__setattr__(snapshot, "client", fake_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        with self.assertRaisesRegex(RuntimeError, "broken stream close descriptor"):
+            guarded.chat.completions.create(
+                model="model-a", messages=[{"role": "user", "content": "test"}]
+            )
+
+        # A failed stream classification must not retain the execution lease.
+        updated = custom.update_custom_api_connection(
+            self.connection_id, self.payload(name="Mutation after stream classification failure")
+        )[1]
+        self.assertEqual(updated["name"], "Mutation after stream classification failure")
+
+    def test_streaming_sdk_result_retains_lease_until_consumed(self):
+        callback_started = threading.Event()
+        release_body = threading.Event()
+        mutation_started = threading.Event()
+        mutation_finished = threading.Event()
+        callback_inputs = []
+        snapshot = self._snapshot()
+
+        class FakeStream:
+            def __iter__(inner_self):
+                if not release_body.wait(5):
+                    raise AssertionError("stream body barrier was not released")
+                yield "chunk"
+
+            def close(inner_self):
+                return None
+
+        FakeStream.__module__ = "openai._streaming"
+
+        class FakeCompletions:
+            def create(inner_self, **arguments):
+                callback_inputs.append({
+                    "endpoint": snapshot.endpoint,
+                    "credential": snapshot.credential,
+                    "arguments": arguments,
+                })
+                callback_started.set()
+                return FakeStream()
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions()),
+            with_options=lambda **_options: fake_client,
+        )
+        object.__setattr__(snapshot, "client", fake_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        def mutate():
+            mutation_started.set()
+            custom.update_custom_api_connection(
+                self.connection_id,
+                self.payload(base_url="https://streaming-replacement.example.net/v2"),
+            )
+            mutation_finished.set()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            dispatch = executor.submit(
+                guarded.chat.completions.create,
+                model="model-a", messages=[], stream=True,
+            )
+            self.assertTrue(callback_started.wait(5))
+            stream = dispatch.result(timeout=5)
+            mutation = executor.submit(mutate)
+            self.assertTrue(mutation_started.wait(5))
+            lifecycle_ready = self._wait_for_lifecycle(
+                lambda state: state.active_executions == 1
+                and state.waiting_mutations == 1
+            )
+            self.assertTrue(lifecycle_ready)
+            self.assertFalse(mutation_finished.is_set())
+            self.assertEqual(callback_inputs[0]["endpoint"], snapshot.endpoint)
+            self.assertEqual(callback_inputs[0]["credential"], snapshot.credential)
+            release_body.set()
+            self.assertEqual(list(stream), ["chunk"])
+            mutation.result(timeout=5)
+
+        self.assertTrue(mutation_finished.is_set())
+
+    def test_raw_response_stream_transfers_lease_to_parsed_stream(self):
+        callback_started = threading.Event()
+        release_body = threading.Event()
+        mutation_started = threading.Event()
+        mutation_finished = threading.Event()
+        snapshot = self._snapshot()
+
+        class FakeStream:
+            def __iter__(inner_self):
+                if not release_body.wait(5):
+                    raise AssertionError("raw-response stream body barrier was not released")
+                yield "raw-chunk"
+
+            def close(inner_self):
+                return None
+
+        FakeStream.__module__ = "openai._streaming"
+
+        class FakeRawResponse:
+            def parse(inner_self):
+                return FakeStream()
+
+        FakeRawResponse.__module__ = "openai._response"
+
+        class FakeCompletions:
+            def create(inner_self, **arguments):
+                self.assertIs(arguments.get("stream"), True)
+                callback_started.set()
+                return FakeRawResponse()
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    with_raw_response=SimpleNamespace(create=FakeCompletions().create)
+                )
+            ),
+            with_options=lambda **_options: fake_client,
+        )
+        object.__setattr__(snapshot, "client", fake_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        def mutate():
+            mutation_started.set()
+            custom.update_custom_api_connection(
+                self.connection_id,
+                self.payload(base_url="https://raw-stream-replacement.example.net/v2"),
+            )
+            mutation_finished.set()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            response = guarded.chat.completions.with_raw_response.create(
+                model="model-a", messages=[], stream=True,
+            )
+            self.assertTrue(callback_started.is_set())
+            stream = response.parse()
+            del response
+            mutation = executor.submit(mutate)
+            self.assertTrue(mutation_started.wait(5))
+            lifecycle_ready = self._wait_for_lifecycle(
+                lambda state: state.active_executions == 1
+                and state.waiting_mutations == 1
+            )
+            self.assertTrue(lifecycle_ready)
+            self.assertFalse(mutation_finished.is_set())
+            release_body.set()
+            self.assertEqual(list(stream), ["raw-chunk"])
+            mutation.result(timeout=5)
+
+        self.assertTrue(mutation_finished.is_set())
+
+    def test_streaming_response_context_enter_failure_releases_execution_lease(self):
+        snapshot = self._snapshot()
+
+        class FailingStreamingResponseContext:
+            def __enter__(inner_self):
+                raise RuntimeError("controlled streaming context failure")
+
+            def __exit__(inner_self, *_exc_info):
+                return False
+
+        FailingStreamingResponseContext.__module__ = "openai._response"
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    with_streaming_response=SimpleNamespace(
+                        create=lambda **_arguments: FailingStreamingResponseContext()
+                    )
+                )
+            ),
+            with_options=lambda **_options: fake_client,
+        )
+        object.__setattr__(snapshot, "client", fake_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        with self.assertRaisesRegex(RuntimeError, "controlled streaming context failure"):
+            with guarded.chat.completions.with_streaming_response.create(
+                model="model-a", messages=[]
+            ):
+                self.fail("a failing streaming context must not enter")
+
+        updated = custom.update_custom_api_connection(
+            self.connection_id, self.payload(name="Mutation after stream enter failure")
+        )[1]
+        self.assertEqual(updated["name"], "Mutation after stream enter failure")
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
+    def test_actual_openai_sdk_raw_response_with_options_holds_lease_through_io(self):
+        request_started = threading.Event()
+        release_response = threading.Event()
+        mutation_started = threading.Event()
+        mutation_finished = threading.Event()
+        requests = []
+        completion_payload = {
+            "id": "chatcmpl-lifecycle-test",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "authorized"},
+                "finish_reason": "stop",
+            }],
+            "usage": {
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "total_tokens": 2,
+            },
+        }
+
+        def respond(request):
+            self.assertFalse(custom.LOCK._is_owned())
+            requests.append(request)
+            request_started.set()
+            if not release_response.wait(5):
+                raise AssertionError("mock upstream response barrier was not released")
+            return httpx.Response(200, json=completion_payload)
+
+        transport = httpx.MockTransport(respond)
+        http_client = httpx.Client(transport=transport)
+        with patch.object(
+            providers,
+            "_custom_api_client_from_snapshot",
+            side_effect=lambda endpoint, credential: OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            ),
+        ):
+            snapshot = self._snapshot()
+
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        def mutate():
+            mutation_started.set()
+            custom.update_custom_api_connection(
+                self.connection_id,
+                self.payload(base_url="https://new-api.example.net/v2"),
+            )
+            mutation_finished.set()
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                dispatch = executor.submit(
+                    guarded.with_options(timeout=10, max_retries=0)
+                    .chat.completions.with_raw_response.create,
+                    model="model-a",
+                    messages=[{"role": "user", "content": "actual SDK dispatch"}],
+                    max_tokens=16,
+                )
+                self.assertTrue(request_started.wait(5))
+                mutation = executor.submit(mutate)
+                self.assertTrue(mutation_started.wait(5))
+                self.assertTrue(self._wait_for_lifecycle(
+                    lambda state: state.waiting_mutations == 1
+                ))
+                self.assertFalse(mutation_finished.is_set())
+                release_response.set()
+                parsed = dispatch.result(timeout=5).parse()
+                mutation.result(timeout=5)
+        finally:
+            release_response.set()
+            http_client.close()
+
+        self.assertEqual(parsed.choices[0].message.content, "authorized")
+        self.assertTrue(mutation_finished.is_set())
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(
+            str(requests[0].url),
+            "https://api.example.com/v1/chat/completions",
+        )
+        self.assertEqual(requests[0].headers["authorization"], "Bearer credential-v1")
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
+    def test_actual_openai_sdk_stream_holds_lease_until_response_consumption(self):
+        request_started = threading.Event()
+        body_started = threading.Event()
+        release_body = threading.Event()
+        mutation_finished = threading.Event()
+        requests = []
+        chunk = {
+            "id": "chatcmpl-lifecycle-stream",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "delta": {"content": "streamed"},
+                "finish_reason": None,
+            }],
+        }
+
+        class ControlledByteStream(httpx.SyncByteStream):
+            def __iter__(inner_self):
+                body_started.set()
+                if not release_body.wait(5):
+                    raise AssertionError("stream body barrier was not released")
+                yield ("data: " + json.dumps(chunk) + "\n\n").encode()
+                yield b"data: [DONE]\n\n"
+
+            def close(inner_self):
+                return None
+
+        def respond(request):
+            self.assertFalse(custom.LOCK._is_owned())
+            requests.append(request)
+            request_started.set()
+            return httpx.Response(
+                200,
+                stream=ControlledByteStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        with patch.object(
+            providers,
+            "_custom_api_client_from_snapshot",
+            side_effect=lambda endpoint, credential: OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            ),
+        ):
+            snapshot = self._snapshot()
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        def mutate():
+            custom.update_custom_api_connection(
+                self.connection_id,
+                self.payload(base_url="https://stream-replacement.example.net/v2"),
+            )
+            mutation_finished.set()
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                dispatch = executor.submit(
+                    guarded.chat.completions.create,
+                    model="model-a",
+                    messages=[{"role": "user", "content": "stream"}],
+                    stream=True,
+                )
+                self.assertTrue(request_started.wait(5))
+                stream = dispatch.result(timeout=5)
+                mutation = executor.submit(mutate)
+                self.assertTrue(self._wait_for_lifecycle(
+                    lambda state: state.active_executions == 1
+                    and state.waiting_mutations == 1
+                ))
+                self.assertFalse(mutation_finished.is_set())
+                release_body.set()
+                chunks = list(stream)
+                self.assertTrue(body_started.is_set())
+                mutation.result(timeout=5)
+        finally:
+            release_body.set()
+            http_client.close()
+
+        self.assertTrue(mutation_finished.is_set())
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(
+            str(requests[0].url),
+            "https://api.example.com/v1/chat/completions",
+        )
+        self.assertEqual(requests[0].headers["authorization"], "Bearer credential-v1")
+        self.assertEqual(chunks[0].choices[0].delta.content, "streamed")
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
+    def test_actual_openai_sdk_with_streaming_response_retains_lease_until_context_exit(self):
+        request_started = threading.Event()
+        release_body = threading.Event()
+        mutation_finished = threading.Event()
+        requests = []
+        completion_payload = {
+            "id": "chatcmpl-lifecycle-context-stream",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "context streamed"},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+        class ControlledByteStream(httpx.SyncByteStream):
+            def __iter__(inner_self):
+                if not release_body.wait(5):
+                    raise AssertionError("streaming response body barrier was not released")
+                yield json.dumps(completion_payload).encode()
+
+            def close(inner_self):
+                return None
+
+        def respond(request):
+            self.assertFalse(custom.LOCK._is_owned())
+            requests.append(request)
+            request_started.set()
+            return httpx.Response(
+                200,
+                stream=ControlledByteStream(),
+                headers={"content-type": "application/json"},
+            )
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        with patch.object(
+            providers,
+            "_custom_api_client_from_snapshot",
+            side_effect=lambda endpoint, credential: OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            ),
+        ):
+            snapshot = self._snapshot()
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        def mutate():
+            custom.update_custom_api_connection(
+                self.connection_id,
+                self.payload(base_url="https://streaming-response-replacement.example.net/v2"),
+            )
+            mutation_finished.set()
+
+        parsed = None
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                response_future = executor.submit(
+                    guarded.chat.completions.with_streaming_response.create,
+                    model="model-a",
+                    messages=[{"role": "user", "content": "context stream"}],
+                )
+                self.assertTrue(request_started.wait(5))
+                response_context = response_future.result(timeout=5)
+                mutation = executor.submit(mutate)
+                self.assertTrue(self._wait_for_lifecycle(
+                    lambda state: state.active_executions == 1
+                    and state.waiting_mutations == 1
+                ))
+                self.assertFalse(mutation_finished.is_set())
+                with response_context as raw_response:
+                    release_body.set()
+                    parsed = raw_response.parse()
+                    self.assertFalse(mutation_finished.is_set())
+                mutation.result(timeout=5)
+        finally:
+            release_body.set()
+            http_client.close()
+
+        self.assertTrue(mutation_finished.is_set())
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(
+            str(requests[0].url),
+            "https://api.example.com/v1/chat/completions",
+        )
+        self.assertEqual(requests[0].headers["authorization"], "Bearer credential-v1")
+        self.assertEqual(parsed.choices[0].message.content, "context streamed")
 
 
 if __name__ == "__main__":

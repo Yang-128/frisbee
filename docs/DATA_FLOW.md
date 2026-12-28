@@ -6,16 +6,17 @@
 2. The frontend validates image/model compatibility and converts images to data URLs.
 3. It may call `POST /api/ai-decide-extensions` for tool recommendations. The user can confirm recommendations or choose tools manually.
 4. The frontend sends `POST /api/chat` with the conversation ID, message, provider, model, tools and images.
-5. `chat.py` validates the request and conversation. For a custom API profile, `providers.py` atomically captures a frozen execution snapshot (profile identity/generation, endpoint, credential, selected model, availability and tool/image capabilities) under the profile lifecycle lock; it constructs the DNS-pinned client before releasing the lock. Image admission uses that same snapshot. Built-in providers retain their existing discovery path.
-6. Before each custom API chat-completion request—including intent assessment, tool-loop requests and final synthesis—the guarded client rechecks the snapshot immediately before the SDK dispatch. No registry lock is held during network I/O. A changed/deleted/disabled profile, changed credential, or changed model capability aborts the stale execution. A returned response is revalidated before any tool call can execute.
-7. Before persisting the new turn, `intent_assessment.py` first checks for a reply to a pending single-question clarification in the existing transcript. Otherwise it makes one bounded, tool-free assessment request using the authorized provider client and model. Ordinary assessment errors remain advisory; stale custom-profile authorization errors fail closed.
-8. If a material detail is missing, `chat.py` persists the user message, any validated document content, and one assistant question, then returns plain text without creating an execution run. The document is stored with its original message but omitted from public conversation reads.
-9. If the user answers a pending clarification, the original request, accumulated answers, and any document attached to the original message are restored into the normal execution path.
-10. Conversation history is loaded from `storage.py` and converted into provider messages.
-11. Requested tools are filtered against available definitions and the current selection/permission rules.
-12. Provider output is streamed and tool calls are processed when returned.
-13. Tool execution passes through `tools.py`; MCP calls go through `mcp_client.py` to `mcp_server.py`.
-14. The backend streams text to the frontend, records assessment and generation usage, and persists the assistant response.
+5. `chat.py` validates the request and conversation. For a custom API profile, `providers.py` captures a frozen execution snapshot (profile identity/generation, endpoint, credential, selected model, availability and tool/image capabilities) under the registry lock; it constructs the DNS-pinned client before releasing the lock. Image admission uses that same snapshot. Built-in providers retain their existing discovery path.
+6. Before each custom API SDK request—including `chat.completions.create`, raw-response creation, derived `with_options()` clients, intent assessment, tool-loop requests and final synthesis—the guarded client obtains a per-profile execution lease and revalidates the snapshot. The lease remains active through the SDK callback. No lifecycle mutex or registry lock is held during network I/O. A profile mutation waits for admitted leases and prevents new admissions while committing; if mutation wins first, the stale dispatch is rejected before the SDK callback.
+7. Every chat tool execution and every pending Calendar, Google Task or Gmail proposal is separately admitted under an execution lease that covers the actual side effect or persistence. This includes locally inferred preflight proposals, not only model-issued tool calls. Responses are revalidated before their tool calls are accepted. A stale execution cannot create a proposal or execute a tool.
+8. Before persisting the new turn, `intent_assessment.py` first checks for a reply to a pending single-question clarification in the existing transcript. Otherwise it makes one bounded, tool-free assessment request using the authorized provider client and model. Ordinary assessment errors remain advisory; stale custom-profile authorization errors fail closed.
+9. If a material detail is missing, `chat.py` persists the user message, any validated document content, and one assistant question, then returns plain text without creating an execution run. The document is stored with its original message but omitted from public conversation reads.
+10. If the user answers a pending clarification, the original request, accumulated answers, and any document attached to the original message are restored into the normal execution path.
+11. Conversation history is loaded from `storage.py` and converted into provider messages.
+12. Requested tools are filtered against available definitions and the current selection/permission rules.
+13. Provider output is streamed and tool calls are processed when returned.
+14. Tool execution passes through `tools.py`; MCP calls go through `mcp_client.py` to `mcp_server.py`.
+15. The backend streams text to the frontend, records assessment and generation usage, and persists the assistant response.
 
 ## Tool execution
 

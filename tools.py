@@ -66,7 +66,7 @@ def _execute_app_tool(name, arguments, provider=None, model=None):
             instructions += f"\nTone: {arguments['tone']}"
         user_content = text
 
-    response = get_provider_client(provider).chat.completions.create(
+    response = get_provider_client(provider, model).chat.completions.create(
         model=model,
         messages=[
             {"role": "system", "content": instructions},

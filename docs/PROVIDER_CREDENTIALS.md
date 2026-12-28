@@ -46,10 +46,13 @@ option does not test connectivity or guarantee chat compatibility.
   connection boundary. They do not use a DNS preflight followed by an
   independent hostname resolution.
 - Credentials are not included in status responses.
-- For custom profiles, remote validation occurs outside the registry lock.
-  Credential commit reacquires the shared lifecycle lock and verifies the
-  profile identity, endpoint, and generation captured before validation.
-  Endpoint changes, deletion, or disconnection invalidate in-flight attempts.
+- For custom profiles, remote validation holds a read-side per-profile
+  execution lease and occurs outside the registry lock. The profile identity,
+  endpoint, and generation are rechecked after lease admission. Endpoint
+  changes, deletion, disconnection, or another credential commit wait for
+  validation to finish, then compete for the exclusive mutation lease; a
+  mutation that commits first invalidates the in-flight attempt before it can
+  save a credential.
 - Failed validation does not replace existing credentials.
 - Credentials entered through the connection form are stored in server memory by default; restarting the server clears them.
 - On macOS, users may explicitly save a credential in native Keychain instead.

@@ -117,7 +117,7 @@ Inventory entries: **144** (tracked and visible untracked files).
 | `tests/test_coding_chain.py` | Python | Automated regression tests for coding chain. | tracked |
 | `tests/test_coding_external.py` | Python | Automated regression tests for coding external. | tracked |
 | `tests/test_coding_routes.py` | Python | Automated regression tests for coding routes. | tracked |
-| `tests/test_custom_api_chat_snapshot.py` | Python | Automated regression tests for custom api chat snapshot. | untracked |
+| `tests/test_custom_api_chat_snapshot.py` | Python | Automated regression tests for custom api chat snapshot. | tracked |
 | `tests/test_custom_api_connections.py` | Python | Automated regression tests for custom api connections. | tracked |
 | `tests/test_custom_api_transactions.py` | Python | Automated regression tests for custom api transactions. | tracked |
 | `tests/test_custom_api_transport.py` | Python | Automated regression tests for custom api transport. | tracked |
@@ -133,7 +133,7 @@ Inventory entries: **144** (tracked and visible untracked files).
 | `tests/test_provider_compatibility.py` | Python | Automated regression tests for provider compatibility. | tracked |
 | `tests/test_provider_configuration.py` | Python | Automated regression tests for provider configuration. | tracked |
 | `tests/test_provider_credentials.py` | Python | Automated regression tests for provider credentials. | tracked |
-| `tests/test_provider_execution_snapshot.py` | Python | Automated regression tests for provider execution snapshot. | untracked |
+| `tests/test_provider_execution_snapshot.py` | Python | Automated regression tests for provider execution snapshot. | tracked |
 | `tests/test_provider_keychain.py` | Python | Automated regression tests for provider keychain. | tracked |
 | `tests/test_repository_index_generation.py` | Python | Automated regression tests for repository index generation. | tracked |
 | `tests/test_school_timetable.py` | Python | Automated regression tests for school timetable. | tracked |

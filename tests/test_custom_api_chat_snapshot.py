@@ -1,13 +1,19 @@
 import asyncio
+import json
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import chat
 import custom_api_connections as custom
+import calendar_approval
+import gmail_approval
+import task_approval
 import providers
 
 
@@ -166,9 +172,9 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
 
     def test_credential_change_during_intent_assessment_blocks_provider_dispatch(self):
         def rotate_credential(connection_id):
-            with custom.LOCK:
+            with custom.custom_api_profile_mutation(connection_id):
                 providers.SESSION_PROVIDER_KEYS[connection_id] = "credential-v2"
-                custom.PROFILE_GENERATIONS[connection_id] += 1
+                custom.advance_custom_api_connection_generation(connection_id)
         self._assert_stale_profile_blocks_actual_intent_dispatch(rotate_credential)
 
     def test_image_capability_revoked_during_intent_assessment_blocks_dispatch(self):
@@ -194,7 +200,7 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
 
     def test_endpoint_replacement_and_reconnection_never_dispatch_to_old_endpoint(self):
         def replace_and_reconnect(connection_id):
-            with custom.LOCK:
+            with custom.custom_api_profile_mutation(connection_id):
                 custom.update_custom_api_connection(
                     connection_id,
                     self.payload(base_url="https://new-api.example.net/v2"),
@@ -203,7 +209,156 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
                 providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
         self._assert_stale_profile_blocks_actual_intent_dispatch(replace_and_reconnect)
 
-    def _run_custom_profile_tool_response(self, *, supports_tools, revoke_before_execution=False):
+    def test_admitted_tool_or_approval_side_effect_blocks_profile_mutation_until_done(self):
+        record = custom.create_custom_api_connection(self.payload())
+        connection_id = record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "credential-v1"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+        with patch.object(
+            providers,
+            "_custom_api_client_from_snapshot",
+            return_value=SimpleNamespace(),
+        ):
+            snapshot = providers.get_custom_api_execution_snapshot(
+                connection_id, "model-a"
+            )
+
+        side_effect_started = threading.Event()
+        release_side_effect = threading.Event()
+        mutation_done = threading.Event()
+        side_effect_calls = []
+
+        def persist_or_execute(payload):
+            self.assertFalse(custom.LOCK._is_owned())
+            current = custom.get_custom_api_connection(connection_id)
+            side_effect_calls.append((current["base_url"], payload))
+            side_effect_started.set()
+            if not release_side_effect.wait(5):
+                raise AssertionError("side effect barrier was not released")
+            return {"persisted": True}
+
+        def mutate_profile():
+            custom.update_custom_api_connection(
+                connection_id,
+                self.payload(base_url="https://new-api.example.net/v2"),
+            )
+            mutation_done.set()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            side_effect_future = executor.submit(
+                chat._persist_approval_for_turn,
+                snapshot,
+                persist_or_execute,
+                "proposal-payload",
+            )
+            self.assertTrue(side_effect_started.wait(5))
+            mutation_future = executor.submit(mutate_profile)
+            self.assertTrue(
+                custom._LIFECYCLE_CONDITION.acquire(timeout=5),
+                "could not inspect lifecycle condition",
+            )
+            try:
+                self.assertTrue(
+                    custom._LIFECYCLE_CONDITION.wait_for(
+                        lambda: custom._lifecycle_state(connection_id).waiting_mutations > 0,
+                        timeout=5,
+                    ),
+                    "profile mutation did not queue behind admitted side effect",
+                )
+                self.assertFalse(mutation_done.is_set())
+                self.assertEqual(
+                    custom.get_custom_api_connection(connection_id)["base_url"],
+                    "https://old-api.example.com/v1",
+                )
+            finally:
+                custom._LIFECYCLE_CONDITION.release()
+            release_side_effect.set()
+            self.assertEqual(side_effect_future.result(timeout=5), {"persisted": True})
+            mutation_future.result(timeout=5)
+
+        self.assertTrue(mutation_done.is_set())
+        self.assertEqual(
+            side_effect_calls,
+            [("https://old-api.example.com/v1", "proposal-payload")],
+        )
+        self.assertEqual(
+            custom.get_custom_api_connection(connection_id)["base_url"],
+            "https://new-api.example.net/v2",
+        )
+
+    def test_admitted_tool_execution_blocks_profile_mutation_until_callback_returns(self):
+        record = custom.create_custom_api_connection(self.payload())
+        connection_id = record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "credential-v1"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+        with patch.object(
+            providers,
+            "_custom_api_client_from_snapshot",
+            return_value=SimpleNamespace(),
+        ):
+            snapshot = providers.get_custom_api_execution_snapshot(
+                connection_id, "model-a"
+            )
+
+        callback_started = threading.Event()
+        release_callback = threading.Event()
+        mutation_done = threading.Event()
+        callback_calls = []
+
+        def execute(_name, _arguments, **_kwargs):
+            self.assertFalse(custom.LOCK._is_owned())
+            callback_calls.append(
+                custom.get_custom_api_connection(connection_id)["base_url"]
+            )
+            callback_started.set()
+            if not release_callback.wait(5):
+                raise AssertionError("tool callback barrier was not released")
+            return "tool result"
+
+        def mutate_profile():
+            custom.update_custom_api_connection(
+                connection_id,
+                self.payload(base_url="https://tool-replacement.example.net/v2"),
+            )
+            mutation_done.set()
+
+        with (
+            patch.object(chat, "execute_tool", side_effect=execute),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            tool_future = executor.submit(
+                chat._execute_tool_for_turn,
+                snapshot,
+                "mcp_test_tool",
+                {},
+            )
+            self.assertTrue(callback_started.wait(5))
+            mutation_future = executor.submit(mutate_profile)
+            with custom._LIFECYCLE_CONDITION:
+                self.assertTrue(custom._LIFECYCLE_CONDITION.wait_for(
+                    lambda: custom._lifecycle_state(connection_id).waiting_mutations > 0,
+                    timeout=5,
+                ))
+            self.assertFalse(mutation_done.is_set())
+            self.assertEqual(
+                custom.get_custom_api_connection(connection_id)["base_url"],
+                "https://old-api.example.com/v1",
+            )
+            release_callback.set()
+            self.assertEqual(tool_future.result(timeout=5), "tool result")
+            mutation_future.result(timeout=5)
+
+        self.assertTrue(mutation_done.is_set())
+        self.assertEqual(callback_calls, ["https://old-api.example.com/v1"])
+        self.assertEqual(
+            custom.get_custom_api_connection(connection_id)["base_url"],
+            "https://tool-replacement.example.net/v2",
+        )
+
+    def _run_custom_profile_tool_response(
+        self, *, supports_tools, revoke_before_execution=False,
+        delete_before_execution=False,
+    ):
         record = custom.create_custom_api_connection(
             self.payload(supports_tools=supports_tools, supports_image=False)
         )
@@ -260,14 +415,19 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
 
         def append_event(_run_id, kind, _status, step_id=None, detail=None):
             if (
-                revoke_before_execution
+                (revoke_before_execution or delete_before_execution)
                 and kind == "tool_start"
                 and step_id == "tool-call-1"
             ):
-                custom.update_custom_api_connection(
-                    connection_id,
-                    self.payload(supports_tools=False, supports_image=False),
-                )
+                if delete_before_execution:
+                    self.assertTrue(
+                        custom.delete_custom_api_connection(connection_id)
+                    )
+                else:
+                    custom.update_custom_api_connection(
+                        connection_id,
+                        self.payload(supports_tools=False, supports_image=False),
+                    )
             return 1
 
         execute_chat_tool = Mock(return_value="unexpected execution")
@@ -335,6 +495,283 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
         self.assertIn("tools", captured[0])
         execute_tool.assert_not_called()
         self.assertIn("changed before dispatch", response_text.lower())
+
+    def test_profile_deletion_after_response_prevents_ordinary_tool_execution(self):
+        captured, execute_tool, response_text = self._run_custom_profile_tool_response(
+            supports_tools=True, delete_before_execution=True
+        )
+        self.assertEqual(len(captured), 1)
+        self.assertIn("tools", captured[0])
+        execute_tool.assert_not_called()
+        self.assertIn("changed before dispatch", response_text.lower())
+
+    def _run_preflight_revocation(self, tool_names):
+        record = custom.create_custom_api_connection(self.payload())
+        connection_id = record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "credential-v1"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+        tool_definitions = [{
+            "type": "function",
+            "function": {"name": name, "parameters": {"type": "object", "properties": {}}},
+        } for name in tool_names]
+        proposal_calendar = Mock(return_value={"pending_ids": ["calendar-pending"]})
+        proposal_task = Mock(return_value={"pending_id": "task-pending"})
+        prepare_only = Mock(return_value={"pending_id": "task-pending"})
+        execute_tool = Mock(return_value="unexpected tool execution")
+
+        def revoke_after_assessment(*_args, **_kwargs):
+            # Simulate a profile revocation after the intent assessment has
+            # completed but before the streaming preflight can persist a card.
+            custom.update_custom_api_connection(
+                connection_id,
+                self.payload(supports_tools=False, supports_image=False),
+            )
+            return {
+                "needs_clarification": False,
+                "intent_type": "direct",
+            }
+
+        request = chat.ChatRequest(
+            conversation_id="snapshot-preflight-conversation",
+            message="Create the requested calendar/task proposal.",
+            provider=connection_id,
+            model="model-a",
+        )
+        conversation = {"id": request.conversation_id, "messages": []}
+        with (
+            patch.object(
+                providers, "_custom_api_client_from_snapshot",
+                return_value=SimpleNamespace(),
+            ),
+            patch.object(chat, "get_conversation", return_value=conversation),
+            patch.object(chat, "validate_images", side_effect=lambda values: list(values)),
+            patch.object(chat, "load_preferences", return_value={"preferences": {"response_verbosity": "balanced"}}),
+            patch.object(chat, "get_all_tool_definitions", return_value=tool_definitions),
+            patch.object(chat, "select_initial_tools", return_value=(tool_definitions, "full")),
+            patch.object(chat, "execute_tool", execute_tool),
+            patch.object(chat, "weekly_school_actions", return_value=[({"summary": "School"}, "create")]),
+            patch.object(chat, "create_pending_calendar_actions", proposal_calendar),
+            patch.object(chat, "prepare_only_list_create", prepare_only),
+            patch.object(chat, "prepare_google_task_proposal", proposal_task),
+            patch.object(chat, "create_pending_gmail_message", Mock()),
+            patch.object(chat, "save_provider_headers"),
+            patch.object(chat, "append_execution_event", return_value=1),
+            patch.object(chat, "start_execution"),
+            patch.object(chat, "save_message"),
+            patch.object(chat, "record_provider_request"),
+            patch.object(chat, "record_usage"),
+            patch.object(chat, "record_turn_usage"),
+            patch.object(chat, "assess_intent", return_value={
+                "needs_clarification": False,
+                "intent_type": "direct",
+                "clarification_context": None,
+            }),
+            patch.object(chat, "assess_intent_with_model", side_effect=revoke_after_assessment),
+        ):
+            response = chat.chat(request)
+
+            async def collect():
+                return [chunk async for chunk in response.body_iterator]
+
+            asyncio.run(collect())
+
+        return proposal_calendar, prepare_only, proposal_task, execute_tool
+
+    def test_profile_revocation_before_calendar_preflight_creates_no_pending_record(self):
+        calendar, _prepare_only, _task, execute = self._run_preflight_revocation(
+            ["mcp_create_calendar_events"]
+        )
+        calendar.assert_not_called()
+        execute.assert_not_called()
+
+    def test_profile_revocation_before_google_task_preflight_creates_no_pending_record(self):
+        _calendar, prepare_only, task, execute = self._run_preflight_revocation(
+            ["mcp_list_google_task_lists", "mcp_propose_google_task_change"]
+        )
+        prepare_only.assert_not_called()
+        task.assert_not_called()
+        execute.assert_not_called()
+
+    def _run_model_proposal_race(self, proposal_kind, mutation_kind):
+        record = custom.create_custom_api_connection(self.payload())
+        connection_id = record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "credential-v1"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+
+        proposal_tools = {
+            "calendar": (
+                "mcp_create_calendar_events",
+                {"events": [{
+                    "summary": "Race test event",
+                    "start_time": "2026-12-29T10:00:00-08:00",
+                    "end_time": "2026-12-29T11:00:00-08:00",
+                }]},
+            ),
+            "task": (
+                "mcp_propose_google_task_change",
+                {"action": "create", "task_list_id": "list-1", "changes": {"title": "Race test task"}},
+            ),
+            "gmail": (
+                "mcp_send_gmail_message",
+                {"to": "recipient@example.com", "subject": "Race test", "body": "No message should be queued."},
+            ),
+        }
+        tool_name, arguments = proposal_tools[proposal_kind]
+        tool_call = SimpleNamespace(
+            id="proposal-call-1",
+            function=SimpleNamespace(
+                name=tool_name,
+                arguments=json.dumps(arguments),
+            ),
+        )
+        assistant_message = SimpleNamespace(
+            content=None,
+            tool_calls=[tool_call],
+            model_dump=lambda exclude_none: {
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "proposal-call-1",
+                    "type": "function",
+                    "function": {"name": tool_name, "arguments": json.dumps(arguments)},
+                }],
+            },
+        )
+        completion = SimpleNamespace(
+            usage=None,
+            choices=[SimpleNamespace(message=assistant_message)],
+        )
+
+        class FakeClient:
+            def __init__(self, _endpoint, _credential):
+                self.chat = SimpleNamespace(
+                    completions=SimpleNamespace(
+                        with_raw_response=SimpleNamespace(create=self.create)
+                    )
+                )
+
+            def with_options(self, **_options):
+                return self
+
+            def create(self, **_request):
+                return SimpleNamespace(headers={}, parse=lambda: completion)
+
+        def revoke_after_response(_run_id, kind, _status, step_id=None, detail=None):
+            if kind == "tool_start" and step_id == "proposal-call-1":
+                if mutation_kind == "delete":
+                    self.assertTrue(custom.delete_custom_api_connection(connection_id))
+                elif mutation_kind == "endpoint":
+                    custom.update_custom_api_connection(
+                        connection_id,
+                        self.payload(base_url="https://proposal-replacement.example.net/v2"),
+                    )
+                elif mutation_kind == "credential":
+                    with custom.custom_api_profile_mutation(connection_id):
+                        providers.SESSION_PROVIDER_KEYS[connection_id] = "credential-v2"
+                        custom.advance_custom_api_connection_generation(connection_id)
+                else:
+                    raise AssertionError("unknown mutation case")
+            return 1
+
+        tool_definitions = [{
+            "type": "function",
+            "function": {"name": tool_name, "parameters": {"type": "object", "properties": {}}},
+        }]
+        calendar_writer = Mock(return_value={"pending_ids": ["pending-calendar"]})
+        task_writer = Mock(return_value={"pending_id": "pending-task"})
+        gmail_writer = Mock(return_value={"pending_id": "pending-gmail"})
+        execute_chat_tool = Mock(return_value="unexpected execution")
+        execute_tool = Mock(return_value="LOCAL_TIME")
+        request = chat.ChatRequest(
+            conversation_id=f"proposal-race-{proposal_kind}-{mutation_kind}",
+            message={
+                "calendar": "Create this calendar event.",
+                "task": "Create a Google Task.",
+                "gmail": "Send this email.",
+            }[proposal_kind],
+            provider=connection_id,
+            model="model-a",
+        )
+        conversation = {"id": request.conversation_id, "messages": []}
+
+        calendar_pending_file = Path(self.directory.name) / (
+            f"calendar-{proposal_kind}-{mutation_kind}.json"
+        )
+        gmail_pending_file = Path(self.directory.name) / (
+            f"gmail-{proposal_kind}-{mutation_kind}.json"
+        )
+        task_pending_db = Path(self.directory.name) / (
+            f"tasks-{proposal_kind}-{mutation_kind}.sqlite3"
+        )
+        patches = [
+            patch.object(calendar_approval, "PENDING_FILE", calendar_pending_file),
+            patch.object(gmail_approval, "PENDING_FILE", gmail_pending_file),
+            patch.object(task_approval, "PENDING_DB", task_pending_db),
+            patch.object(
+                providers, "_custom_api_client_from_snapshot",
+                side_effect=lambda endpoint, credential: FakeClient(endpoint, credential),
+            ),
+            patch.object(chat, "get_conversation", return_value=conversation),
+            patch.object(chat, "validate_images", side_effect=lambda values: list(values)),
+            patch.object(chat, "load_preferences", return_value={"preferences": {"response_verbosity": "balanced"}}),
+            patch.object(chat, "get_all_tool_definitions", return_value=tool_definitions),
+            patch.object(chat, "select_initial_tools", return_value=(tool_definitions, "full")),
+            patch.object(chat, "execute_tool", execute_tool),
+            patch.object(chat, "execute_chat_tool", execute_chat_tool),
+            patch.object(chat, "weekly_school_actions", return_value=None),
+            patch.object(chat, "prepare_only_list_create", return_value=None),
+            patch.object(chat, "create_pending_calendar_actions", calendar_writer),
+            patch.object(chat, "prepare_google_task_proposal", task_writer),
+            patch.object(chat, "create_pending_gmail_message", gmail_writer),
+            patch.object(chat, "save_provider_headers"),
+            patch.object(chat, "append_execution_event", side_effect=revoke_after_response),
+            patch.object(chat, "start_execution"),
+            patch.object(chat, "save_message"),
+            patch.object(chat, "record_provider_request"),
+            patch.object(chat, "record_usage"),
+            patch.object(chat, "record_turn_usage"),
+            patch.object(chat, "assess_intent", return_value={
+                "needs_clarification": False,
+                "intent_type": "direct",
+                "clarification_context": None,
+            }),
+            patch.object(chat, "assess_intent_with_model", return_value={
+                "needs_clarification": False,
+                "intent_type": "direct",
+            }),
+        ]
+        with ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
+            response = chat.chat(request)
+
+            async def collect():
+                return [chunk async for chunk in response.body_iterator]
+
+            asyncio.run(collect())
+
+        calendar_writer.assert_not_called()
+        task_writer.assert_not_called()
+        gmail_writer.assert_not_called()
+        execute_chat_tool.assert_not_called()
+        execute_tool.assert_called_once_with("mcp_get_current_time", {})
+        self.assertFalse(
+            calendar_pending_file.exists(),
+            "a stale Calendar execution created a pending approval file",
+        )
+        self.assertFalse(
+            gmail_pending_file.exists(),
+            "a stale Gmail execution created a pending approval file",
+        )
+        self.assertFalse(
+            task_pending_db.exists(),
+            "a stale Google Task execution created a pending approval database",
+        )
+
+    def test_model_proposal_persistence_rejects_deletion_endpoint_and_credential_races(self):
+        for proposal_kind in ("calendar", "task", "gmail"):
+            for mutation_kind in ("delete", "endpoint", "credential"):
+                with self.subTest(proposal=proposal_kind, mutation=mutation_kind):
+                    self._run_model_proposal_race(proposal_kind, mutation_kind)
 
 
 if __name__ == "__main__":

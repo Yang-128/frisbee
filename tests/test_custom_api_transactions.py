@@ -103,6 +103,7 @@ class CustomAPITransactionTests(unittest.TestCase):
 
     def test_endpoint_update_registry_failure_restores_saved_and_session_credentials(self):
         connection_id = self.record["id"]
+        generation_before = custom.PROFILE_GENERATIONS[connection_id]
         providers.SESSION_PROVIDER_KEYS[connection_id] = "old-session-key"
         providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
         saved = {"key": "old-keychain-key", "state": "verified"}
@@ -128,6 +129,7 @@ class CustomAPITransactionTests(unittest.TestCase):
             custom.get_custom_api_connection(connection_id)["base_url"],
             "https://api.example.com/v1",
         )
+        self.assertEqual(custom.PROFILE_GENERATIONS[connection_id], generation_before)
 
     def test_keychain_delete_failure_keeps_endpoint_and_restores_credential_state(self):
         connection_id = self.record["id"]
@@ -173,6 +175,7 @@ class CustomAPITransactionTests(unittest.TestCase):
 
     def test_delete_registry_failure_restores_connection_credentials(self):
         connection_id = self.record["id"]
+        generation_before = custom.PROFILE_GENERATIONS[connection_id]
         providers.SESSION_PROVIDER_KEYS[connection_id] = "session-key"
         providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
         saved = {"key": "saved-key", "state": "verified"}
@@ -197,6 +200,7 @@ class CustomAPITransactionTests(unittest.TestCase):
             custom.get_custom_api_connection(connection_id)["base_url"],
             "https://api.example.com/v1",
         )
+        self.assertEqual(custom.PROFILE_GENERATIONS[connection_id], generation_before)
 
     def test_registry_temporary_creation_write_fsync_and_replace_failures_preserve_previous_file(self):
         connection_id = self.record["id"]
@@ -304,8 +308,10 @@ class CustomAPITransactionTests(unittest.TestCase):
                 self.request,
                 self.payload(base_url="https://new-endpoint.example.net/v2"),
             )
-            providers.SESSION_PROVIDER_KEYS[connection_id] = "new-endpoint-key"
-            providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+            with patch.object(app, "validate_provider_key", return_value="verified"):
+                app.connect_provider(
+                    connection_id, self.request, {"key": "new-endpoint-key"}
+                )
             release_config.set()
             future.result(timeout=5)
 
@@ -314,6 +320,227 @@ class CustomAPITransactionTests(unittest.TestCase):
             "https://new-endpoint.example.net/v2",
         )
         self.assertEqual(sdk.call_args.kwargs["api_key"], "new-endpoint-key")
+
+    def test_credential_connect_and_disconnect_wait_for_active_execution_lease(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        connection_id = self.record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "old-session-key"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+        snapshot = providers.get_custom_api_execution_snapshot(
+            connection_id, "model-a"
+        )
+        dispatch_entered = threading.Event()
+        release_dispatch = threading.Event()
+        validation_finished = threading.Event()
+        connect_finished = threading.Event()
+
+        def admitted_execution(current_snapshot, entered, release):
+            with providers.custom_api_execution_lease(current_snapshot):
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("active SDK dispatch barrier was not released")
+
+        def validate_replacement(*_args, **_kwargs):
+            validation_finished.set()
+            return "verified"
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            dispatch = executor.submit(
+                admitted_execution, snapshot, dispatch_entered, release_dispatch
+            )
+            self.assertTrue(dispatch_entered.wait(5))
+            with (
+                patch.object(app, "validate_provider_key", side_effect=validate_replacement),
+                patch.object(app, "read_saved_credential", return_value=None),
+            ):
+                connect = executor.submit(
+                    app.connect_provider,
+                    connection_id,
+                    self.request,
+                    {"key": "new-session-key"},
+                )
+                self.assertTrue(validation_finished.wait(5))
+                with custom._LIFECYCLE_CONDITION:
+                    self.assertTrue(custom._LIFECYCLE_CONDITION.wait_for(
+                        lambda: custom._lifecycle_state(connection_id).waiting_mutations == 1,
+                        timeout=5,
+                    ))
+                self.assertEqual(
+                    providers.SESSION_PROVIDER_KEYS[connection_id],
+                    "old-session-key",
+                )
+                self.assertFalse(connect.done())
+                release_dispatch.set()
+                dispatch.result(timeout=5)
+                connect.result(timeout=5)
+                connect_finished.set()
+
+        self.assertTrue(connect_finished.is_set())
+        self.assertEqual(
+            providers.SESSION_PROVIDER_KEYS[connection_id], "new-session-key"
+        )
+        with self.assertRaises(providers.StaleProviderExecutionSnapshot):
+            providers.assert_custom_api_execution_snapshot_current(snapshot)
+
+        # Keychain persistence follows the same mutation gate. The session
+        # credential is removed only after the active execution drains.
+        persisted_snapshot = providers.get_custom_api_execution_snapshot(
+            connection_id, "model-a"
+        )
+        dispatch_entered.clear()
+        release_dispatch.clear()
+        persisted = Mock()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            dispatch = executor.submit(
+                admitted_execution, persisted_snapshot,
+                dispatch_entered, release_dispatch,
+            )
+            self.assertTrue(dispatch_entered.wait(5))
+            with (
+                patch.object(app, "validate_provider_key", return_value="verified"),
+                patch.object(app, "read_saved_credential", return_value=None),
+                patch.object(app, "save_saved_credential", persisted),
+            ):
+                connect = executor.submit(
+                    app.connect_provider,
+                    connection_id,
+                    self.request,
+                    {"key": "keychain-credential", "persist_key": True},
+                )
+                with custom._LIFECYCLE_CONDITION:
+                    self.assertTrue(custom._LIFECYCLE_CONDITION.wait_for(
+                        lambda: custom._lifecycle_state(connection_id).waiting_mutations == 1,
+                        timeout=5,
+                    ))
+                self.assertIn(connection_id, providers.SESSION_PROVIDER_KEYS)
+                self.assertFalse(connect.done())
+                release_dispatch.set()
+                dispatch.result(timeout=5)
+                connect.result(timeout=5)
+
+        persisted.assert_called_once_with(
+            connection_id, "keychain-credential", "verified"
+        )
+        self.assertNotIn(connection_id, providers.SESSION_PROVIDER_KEYS)
+
+        # Disconnect cannot clear a session credential while an admitted
+        # request still holds its execution lease.
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "disconnect-session-key"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+        disconnect_snapshot = providers.get_custom_api_execution_snapshot(
+            connection_id, "model-a"
+        )
+        dispatch_entered.clear()
+        release_dispatch.clear()
+        disconnect_finished = threading.Event()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            dispatch = executor.submit(
+                admitted_execution, disconnect_snapshot,
+                dispatch_entered, release_dispatch,
+            )
+            self.assertTrue(dispatch_entered.wait(5))
+            with (
+                patch.object(app, "read_saved_credential", return_value=None),
+                patch.object(app, "delete_saved_credential"),
+            ):
+                def disconnect():
+                    result = app.disconnect_provider(connection_id, self.request)
+                    disconnect_finished.set()
+                    return result
+
+                disconnect_future = executor.submit(disconnect)
+                with custom._LIFECYCLE_CONDITION:
+                    self.assertTrue(custom._LIFECYCLE_CONDITION.wait_for(
+                        lambda: custom._lifecycle_state(connection_id).waiting_mutations == 1,
+                        timeout=5,
+                    ))
+                self.assertFalse(disconnect_finished.is_set())
+                self.assertEqual(
+                    providers.SESSION_PROVIDER_KEYS[connection_id],
+                    "disconnect-session-key",
+                )
+                release_dispatch.set()
+                dispatch.result(timeout=5)
+                disconnect_future.result(timeout=5)
+
+        self.assertTrue(disconnect_finished.is_set())
+        self.assertNotIn(connection_id, providers.SESSION_PROVIDER_KEYS)
+        self.assertNotIn(connection_id, providers.SESSION_PROVIDER_VALIDATION)
+
+    def test_disconnect_wins_before_dispatch_authorization_and_blocks_old_callback(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        connection_id = self.record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "disconnect-race-key"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+
+        class FakeCompletions:
+            def __init__(inner_self):
+                inner_self.invocations = []
+
+            def create(inner_self, **arguments):
+                inner_self.invocations.append(arguments)
+                return "must-not-dispatch"
+
+        completions = FakeCompletions()
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=completions),
+            with_options=lambda **_options: fake_client,
+        )
+        with patch.object(
+            providers, "_custom_api_client_from_snapshot", return_value=fake_client
+        ):
+            snapshot = providers.get_custom_api_execution_snapshot(
+                connection_id, "model-a"
+            )
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        deletion_started = threading.Event()
+        release_deletion = threading.Event()
+        disconnect_finished = threading.Event()
+
+        def blocked_delete(_provider):
+            deletion_started.set()
+            if not release_deletion.wait(5):
+                raise AssertionError("disconnect credential barrier was not released")
+
+        def disconnect():
+            try:
+                return app.disconnect_provider(connection_id, self.request)
+            finally:
+                disconnect_finished.set()
+
+        with (
+            patch.object(app, "read_saved_credential", return_value=None),
+            patch.object(app, "delete_saved_credential", side_effect=blocked_delete),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            disconnect_future = executor.submit(disconnect)
+            self.assertTrue(deletion_started.wait(5))
+
+            dispatch_future = executor.submit(
+                guarded.chat.completions.create,
+                model="model-a",
+                messages=[{"role": "user", "content": "dispatch after disconnect"}],
+            )
+            with custom._LIFECYCLE_CONDITION:
+                self.assertTrue(custom._LIFECYCLE_CONDITION.wait_for(
+                    lambda: custom._lifecycle_state(connection_id).waiting_executions == 1,
+                    timeout=5,
+                ))
+            self.assertFalse(disconnect_finished.is_set())
+            self.assertFalse(dispatch_future.done())
+            release_deletion.set()
+            disconnect_future.result(timeout=5)
+            with self.assertRaises(providers.StaleProviderExecutionSnapshot):
+                dispatch_future.result(timeout=5)
+
+        self.assertTrue(disconnect_finished.is_set())
+        self.assertEqual(completions.invocations, [])
+        self.assertNotIn(connection_id, providers.SESSION_PROVIDER_KEYS)
 
     def test_disconnect_keychain_failure_restores_session_and_saved_credentials(self):
         connection_id = self.record["id"]
@@ -407,81 +634,136 @@ class CustomAPITransactionTests(unittest.TestCase):
             "https://api.example.com/v1",
         )
 
-        # Endpoint replacement during paused remote authentication invalidates
-        # the stale key before it can be saved.
+        # A profile mutation cannot commit while custom credential validation
+        # is using the captured endpoint. After validation, either writer may
+        # acquire the gate first; both outcomes must leave no stale credential.
         entered = threading.Event()
         release = threading.Event()
+        mutation_finished = threading.Event()
+
         def paused_validation(*args, **kwargs):
+            self.assertFalse(custom.LOCK._is_owned())
             entered.set()
             if not release.wait(5):
                 raise AssertionError("validation barrier was not released")
             return "verified"
+
         save = Mock()
         with (
             patch.object(app, "validate_provider_key", side_effect=paused_validation),
             patch.object(app, "read_saved_credential", return_value=None),
             patch.object(app, "delete_saved_credential"),
             patch.object(app, "save_saved_credential", save),
-            ThreadPoolExecutor(max_workers=1) as executor,
+            ThreadPoolExecutor(max_workers=2) as executor,
         ):
-            future = executor.submit(
+            connect_future = executor.submit(
                 app.connect_provider, connection_id, self.request,
                 {"key": "new-key"},
             )
             self.assertTrue(entered.wait(5), "credential validation did not start")
-            app.update_custom_api_connection_endpoint(
-                connection_id, self.request,
-                self.payload(base_url="https://replacement.example.net/v2"),
+
+            def replace_endpoint():
+                try:
+                    return app.update_custom_api_connection_endpoint(
+                        connection_id, self.request,
+                        self.payload(base_url="https://replacement.example.net/v2"),
+                    )
+                finally:
+                    mutation_finished.set()
+
+            mutation_future = executor.submit(replace_endpoint)
+            with custom._LIFECYCLE_CONDITION:
+                self.assertTrue(custom._LIFECYCLE_CONDITION.wait_for(
+                    lambda: custom._lifecycle_state(connection_id).waiting_mutations == 1,
+                    timeout=5,
+                ))
+            self.assertFalse(mutation_finished.is_set())
+            self.assertEqual(
+                custom.get_custom_api_connection(connection_id)["base_url"],
+                "https://api.example.com/v1",
             )
             release.set()
-            with self.assertRaises(HTTPException) as raised:
-                future.result(timeout=5)
-        self.assertEqual(raised.exception.status_code, 409)
-        save.assert_not_called()
+            try:
+                connect_future.result(timeout=5)
+            except HTTPException as error:
+                self.assertEqual(error.status_code, 409)
+            mutation_future.result(timeout=5)
+        self.assertTrue(mutation_finished.is_set())
+        self.assertEqual(
+            custom.get_custom_api_connection(connection_id)["base_url"],
+            "https://replacement.example.net/v2",
+        )
         self.assertNotIn(connection_id, providers.SESSION_PROVIDER_KEYS)
 
-        # Deletion while validation is paused must leave no orphan credential.
+        # Deletion also waits for a validation lease and cannot leave an
+        # orphan session or Keychain credential regardless of writer order.
         entered = threading.Event()
         release = threading.Event()
+        deletion_finished = threading.Event()
+
         def paused_delete_validation(*args, **kwargs):
+            self.assertFalse(custom.LOCK._is_owned())
             entered.set()
             if not release.wait(5):
                 raise AssertionError("validation barrier was not released")
             return "verified"
+
         save = Mock()
         with (
             patch.object(app, "validate_provider_key", side_effect=paused_delete_validation),
             patch.object(app, "read_saved_credential", return_value=None),
             patch.object(app, "delete_saved_credential"),
             patch.object(app, "save_saved_credential", save),
-            ThreadPoolExecutor(max_workers=1) as executor,
+            ThreadPoolExecutor(max_workers=2) as executor,
         ):
-            future = executor.submit(
+            connect_future = executor.submit(
                 app.connect_provider, connection_id, self.request,
                 {"key": "orphan-key", "persist_key": True},
             )
             self.assertTrue(entered.wait(5), "credential validation did not start")
-            app.delete_custom_api_connection_endpoint(connection_id, self.request)
+
+            def delete_profile():
+                try:
+                    return app.delete_custom_api_connection_endpoint(
+                        connection_id, self.request
+                    )
+                finally:
+                    deletion_finished.set()
+
+            deletion_future = executor.submit(delete_profile)
+            with custom._LIFECYCLE_CONDITION:
+                self.assertTrue(custom._LIFECYCLE_CONDITION.wait_for(
+                    lambda: custom._lifecycle_state(connection_id).waiting_mutations == 1,
+                    timeout=5,
+                ))
+            self.assertFalse(deletion_finished.is_set())
+            self.assertIsNotNone(custom.get_custom_api_connection(connection_id))
             release.set()
-            with self.assertRaises(HTTPException) as raised:
-                future.result(timeout=5)
-        self.assertEqual(raised.exception.status_code, 409)
-        save.assert_not_called()
+            try:
+                connect_future.result(timeout=5)
+            except HTTPException as error:
+                self.assertEqual(error.status_code, 409)
+            deletion_future.result(timeout=5)
+        self.assertTrue(deletion_finished.is_set())
         self.assertNotIn(connection_id, providers.SESSION_PROVIDER_KEYS)
         self.assertIsNone(custom.get_custom_api_connection(connection_id))
 
-        # Disconnect invalidates an earlier connect and removes both stores.
+        # Disconnect participates in the same gate while validation is paused.
         record = custom.create_custom_api_connection(self.payload(name="Disconnect race"))
         connection_id = record["id"]
         providers.SESSION_PROVIDER_KEYS[connection_id] = "old-session-key"
         providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
         entered = threading.Event()
         release = threading.Event()
+        disconnect_finished = threading.Event()
+
         def paused_disconnect_validation(*args, **kwargs):
+            self.assertFalse(custom.LOCK._is_owned())
             entered.set()
             if not release.wait(5):
                 raise AssertionError("validation barrier was not released")
             return "verified"
+
         with (
             patch.object(app, "validate_provider_key", side_effect=paused_disconnect_validation),
             patch.object(
@@ -489,22 +771,137 @@ class CustomAPITransactionTests(unittest.TestCase):
                 return_value={"key": "old-keychain-key", "state": "verified"},
             ),
             patch.object(app, "delete_saved_credential") as delete_saved,
-            ThreadPoolExecutor(max_workers=1) as executor,
+            ThreadPoolExecutor(max_workers=2) as executor,
         ):
-            future = executor.submit(
+            connect_future = executor.submit(
                 app.connect_provider, connection_id, self.request,
                 {"key": "late-key"},
             )
             self.assertTrue(entered.wait(5), "credential validation did not start")
-            app.disconnect_provider(connection_id, self.request)
+
+            def disconnect_profile():
+                try:
+                    return app.disconnect_provider(connection_id, self.request)
+                finally:
+                    disconnect_finished.set()
+
+            disconnect_future = executor.submit(disconnect_profile)
+            with custom._LIFECYCLE_CONDITION:
+                self.assertTrue(custom._LIFECYCLE_CONDITION.wait_for(
+                    lambda: custom._lifecycle_state(connection_id).waiting_mutations == 1,
+                    timeout=5,
+                ))
+            self.assertFalse(disconnect_finished.is_set())
             release.set()
-            with self.assertRaises(HTTPException) as raised:
-                future.result(timeout=5)
-        self.assertEqual(raised.exception.status_code, 409)
+            try:
+                connect_future.result(timeout=5)
+            except HTTPException as error:
+                self.assertEqual(error.status_code, 409)
+            disconnect_future.result(timeout=5)
+        self.assertTrue(disconnect_finished.is_set())
         delete_saved.assert_called_once_with(connection_id)
         self.assertNotIn(connection_id, providers.SESSION_PROVIDER_KEYS)
         self.assertNotIn(connection_id, providers.SESSION_PROVIDER_VALIDATION)
 
+
+    def test_concurrent_credential_rotation_and_profile_deletion_never_orphan_or_dispatch(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        connection_id = self.record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "credential-v1"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+        generation_before = custom.PROFILE_GENERATIONS[connection_id]
+
+        class FakeCompletions:
+            def __init__(inner_self):
+                inner_self.invocations = []
+
+            def create(inner_self, **arguments):
+                inner_self.invocations.append(arguments)
+                return "must-not-dispatch"
+
+        completions = FakeCompletions()
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=completions),
+            with_options=lambda **_options: fake_client,
+        )
+        with patch.object(
+            providers, "_custom_api_client_from_snapshot", return_value=fake_client
+        ):
+            old_snapshot = providers.get_custom_api_execution_snapshot(
+                connection_id, "model-a"
+            )
+        guarded = providers.guard_custom_api_client(old_snapshot)
+
+        stored_credentials = {}
+        save_started = threading.Event()
+        release_save = threading.Event()
+        deletion_finished = threading.Event()
+
+        def save_credential(provider, key, state):
+            save_started.set()
+            if not release_save.wait(5):
+                raise AssertionError("credential replacement barrier was not released")
+            stored_credentials[provider] = {"key": key, "state": state}
+
+        def delete_credential(provider):
+            stored_credentials.pop(provider, None)
+
+        def delete_profile():
+            try:
+                return app.delete_custom_api_connection_endpoint(
+                    connection_id, self.request
+                )
+            finally:
+                deletion_finished.set()
+
+        with (
+            patch.object(app, "validate_provider_key", return_value="verified"),
+            patch.object(app, "read_saved_credential", side_effect=lambda provider: stored_credentials.get(provider)),
+            patch.object(app, "save_saved_credential", side_effect=save_credential),
+            patch.object(app, "delete_saved_credential", side_effect=delete_credential),
+            ThreadPoolExecutor(max_workers=3) as executor,
+        ):
+            rotation = executor.submit(
+                app.connect_provider,
+                connection_id,
+                self.request,
+                {"key": "credential-v2", "persist_key": True},
+            )
+            self.assertTrue(save_started.wait(5))
+            deletion = executor.submit(delete_profile)
+            with custom._LIFECYCLE_CONDITION:
+                self.assertTrue(custom._LIFECYCLE_CONDITION.wait_for(
+                    lambda: custom._lifecycle_state(connection_id).waiting_mutations == 1,
+                    timeout=5,
+                ))
+            dispatch = executor.submit(
+                guarded.chat.completions.create,
+                model="model-a",
+                messages=[{"role": "user", "content": "after rotation/deletion"}],
+            )
+            with custom._LIFECYCLE_CONDITION:
+                self.assertTrue(custom._LIFECYCLE_CONDITION.wait_for(
+                    lambda: custom._lifecycle_state(connection_id).waiting_executions == 1,
+                    timeout=5,
+                ))
+            self.assertFalse(deletion_finished.is_set())
+            self.assertFalse(rotation.done())
+            self.assertFalse(dispatch.done())
+            release_save.set()
+            rotation.result(timeout=5)
+            deletion.result(timeout=5)
+            with self.assertRaises(providers.StaleProviderExecutionSnapshot):
+                dispatch.result(timeout=5)
+
+        self.assertTrue(deletion_finished.is_set())
+        self.assertIsNone(custom.get_custom_api_connection(connection_id))
+        self.assertNotIn(connection_id, providers.SESSION_PROVIDER_KEYS)
+        self.assertNotIn(connection_id, providers.SESSION_PROVIDER_VALIDATION)
+        self.assertNotIn(connection_id, stored_credentials)
+        self.assertGreater(custom.PROFILE_GENERATIONS[connection_id], generation_before)
+        self.assertEqual(completions.invocations, [])
 
     def test_same_origin_custom_connection_crud_routes_and_reject_cross_origin_mutations(self):
         def request(method, origin="http://127.0.0.1:8000", client="127.0.0.1"):

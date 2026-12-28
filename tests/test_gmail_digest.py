@@ -78,6 +78,18 @@ class GmailDigestTests(unittest.TestCase):
             ensure_digest_coverage(reply, digest), reply
         )
 
+    def test_configured_fatal_authorization_errors_are_not_swallowed(self):
+        class StaleAuthorization(RuntimeError):
+            pass
+
+        with self.assertRaisesRegex(StaleAuthorization, "profile changed"):
+            collect_daily_digest(
+                lambda _args: (_ for _ in ()).throw(
+                    StaleAuthorization("profile changed")
+                ),
+                fatal_errors=(StaleAuthorization,),
+            )
+
     def test_incomplete_scan_is_disclosed(self):
         digest = collect_daily_digest(
             lambda args: {

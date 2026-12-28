@@ -61,20 +61,27 @@ unverified.
 
 Changing a custom endpoint invalidates its existing session and Keychain
 credentials so an old key is not silently reused against a different host.
-Credential validation performs remote authentication without holding the
-registry lock; before saving, Frisbee reacquires the shared lifecycle lock and
-rechecks the profile ID, endpoint, and credential-generation token. Endpoint
-changes, deletion, and disconnection advance that token, so an in-flight
-validation cannot commit against a changed or removed profile or restore a
-credential after disconnection. The update first snapshots the exact credential
-state, then invalidates the credential and atomically replaces the registry.
-If registry persistence fails, the prior endpoint and credential state are
-restored. Inference client construction also snapshots the current endpoint and
-its session/Keychain credential under the same lifecycle lock, preventing an
-endpoint update and reconnect from pairing a new key with an old URL. Deletion follows the
-same compensating transaction: a failed registry commit restores the prior
-credential. If Keychain rollback itself cannot be confirmed, the API reports
-a storage failure and requires the connection to be revalidated before use.
+Credential validation performs remote authentication under a per-profile
+execution lease, without holding the registry lock or an exclusive mutation
+lease. The captured profile ID, endpoint and generation are rechecked under
+the registry lock after lease admission; the lock is released before the
+validation request. This prevents endpoint/profile mutation from committing
+while a candidate credential is being tested. Before saving, Frisbee acquires
+the per-profile exclusive mutation lease, then the registry lock, and rechecks
+the profile ID, endpoint, and credential-generation token. Endpoint changes,
+deletion, credential replacement, and disconnection participate in that same
+gate. A mutation waits for active provider dispatches and protected tool or
+proposal operations to finish; new dispatches wait behind an admitted writer.
+Both directions use bounded waits. The update first snapshots the exact
+credential state, then invalidates the credential and atomically replaces the
+registry. If registry persistence fails, the prior endpoint and credential
+state are restored without advancing the generation. Inference requests hold
+a per-profile execution lease from final snapshot authorization through the
+SDK callback, preventing a mutation from committing in the authorization-to-
+dispatch gap. Deletion follows the same compensating transaction: a failed
+registry commit restores the prior credential. If Keychain rollback itself
+cannot be confirmed, the API reports a storage failure and requires the
+connection to be revalidated before use.
 Custom endpoint and model metadata are stored locally in an owner-only
 configuration file. API keys are never stored in that metadata file or
 included in status responses.
