@@ -971,29 +971,51 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         parsed = None
         try:
             with ThreadPoolExecutor(max_workers=2) as executor:
-                response_future = executor.submit(
-                    guarded.chat.completions.with_streaming_response.create,
+                # OpenAI SDK 3.51.0 defers the request until context entry.
+                response_context = guarded.chat.completions.with_streaming_response.create(
                     model="model-a",
                     messages=[{"role": "user", "content": "context stream"}],
                 )
-                self.assertTrue(request_started.wait(5))
-                response_context = response_future.result(timeout=5)
+                self.assertFalse(
+                    request_started.is_set(),
+                    "the HTTP callback must not run before context entry",
+                )
                 mutation = executor.submit(mutate)
                 self.assertTrue(self._wait_for_lifecycle(
                     lambda state: state.active_executions == 1
                     and state.waiting_mutations == 1
                 ))
                 self.assertFalse(mutation_finished.is_set())
+
                 with response_context as raw_response:
+                    self.assertTrue(request_started.wait(5))
+                    self.assertEqual(len(requests), 1)
+                    self.assertEqual(
+                        str(requests[0].url),
+                        "https://api.example.com/v1/chat/completions",
+                    )
+                    self.assertEqual(
+                        requests[0].headers["authorization"],
+                        "Bearer credential-v1",
+                    )
                     release_body.set()
                     parsed = raw_response.parse()
+                    # A completed parse does not end the SDK context lifetime.
                     self.assertFalse(mutation_finished.is_set())
+                    self.assertTrue(self._wait_for_lifecycle(
+                        lambda state: state.active_executions == 1
+                        and state.waiting_mutations == 1
+                    ))
                 mutation.result(timeout=5)
         finally:
             release_body.set()
             http_client.close()
 
         self.assertTrue(mutation_finished.is_set())
+        self.assertEqual(
+            custom.get_custom_api_connection(self.connection_id)["base_url"],
+            "https://streaming-response-replacement.example.net/v2",
+        )
         self.assertEqual(len(requests), 1)
         self.assertEqual(
             str(requests[0].url),

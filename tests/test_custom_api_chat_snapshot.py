@@ -773,6 +773,287 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
                 with self.subTest(proposal=proposal_kind, mutation=mutation_kind):
                     self._run_model_proposal_race(proposal_kind, mutation_kind)
 
+    def test_supports_tools_false_keeps_locally_inferred_calendar_approval(self):
+        record = custom.create_custom_api_connection(
+            self.payload(supports_tools=False, supports_image=False)
+        )
+        connection_id = record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "credential-v1"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+
+        tool_definitions = [{
+            "type": "function",
+            "function": {
+                "name": "mcp_create_calendar_events",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }]
+        request = chat.ChatRequest(
+            conversation_id="supports-tools-false-calendar",
+            message=(
+                "Put these events in my calendar: "
+                "Physics class (repeat: 09:00-10:00 Monday)."
+            ),
+            provider=connection_id,
+            model="model-a",
+        )
+        conversation = {"id": request.conversation_id, "messages": []}
+        calendar_pending_file = Path(self.directory.name) / "pending-calendar.json"
+        patches = [
+            patch.object(calendar_approval, "PENDING_FILE", calendar_pending_file),
+            patch.object(
+                providers, "_custom_api_client_from_snapshot",
+                return_value=SimpleNamespace(),
+            ),
+            patch.object(chat, "get_conversation", return_value=conversation),
+            patch.object(chat, "validate_images", side_effect=lambda values: list(values)),
+            patch.object(chat, "load_preferences", return_value={"preferences": {"response_verbosity": "balanced"}}),
+            patch.object(chat, "get_all_tool_definitions", return_value=tool_definitions),
+            patch.object(chat, "execute_tool", return_value="LOCAL_TIME"),
+            patch.object(chat, "append_execution_event", return_value=1),
+            patch.object(chat, "start_execution"),
+            patch.object(chat, "save_message"),
+            patch.object(chat, "record_provider_request"),
+            patch.object(chat, "record_usage"),
+            patch.object(chat, "record_turn_usage"),
+            patch.object(chat, "assess_intent", return_value={
+                "needs_clarification": False,
+                "intent_type": "direct",
+                "clarification_context": None,
+            }),
+            patch.object(chat, "assess_intent_with_model", return_value={
+                "needs_clarification": False,
+                "intent_type": "direct",
+            }),
+        ]
+        with ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
+            response = chat.chat(request)
+            chunks = asyncio.run(self._collect_streaming_response_body(response))
+            full_reply = b"".join(
+                chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8")
+                for chunk in chunks
+            ).decode("utf-8")
+            pending = json.loads(calendar_pending_file.read_text(encoding="utf-8"))
+
+        self.assertIn("CALENDAR_APPROVAL:", full_reply)
+        self.assertEqual(len(pending), 1)
+        saved = next(iter(pending.values()))
+        self.assertEqual(saved["conversation_id"], request.conversation_id)
+        self.assertEqual(saved["proposal"]["event"]["summary"], "Physics class")
+        self.assertEqual(
+            saved["proposal"]["event"]["recurrence"],
+            ["RRULE:FREQ=WEEKLY;BYDAY=MO"],
+        )
+
+    def test_supports_tools_false_keeps_locally_inferred_google_task_approval(self):
+        record = custom.create_custom_api_connection(
+            self.payload(supports_tools=False, supports_image=False)
+        )
+        connection_id = record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "credential-v1"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+
+        tool_definitions = [{
+            "type": "function",
+            "function": {
+                "name": name,
+                "parameters": {"type": "object", "properties": {}},
+            },
+        } for name in (
+            "mcp_list_google_task_lists",
+            "mcp_propose_google_task_change",
+        )]
+        request = chat.ChatRequest(
+            conversation_id="supports-tools-false-task",
+            message='Create a Google Task called "Buy groceries" in my only task list.',
+            provider=connection_id,
+            model="model-a",
+        )
+        conversation = {"id": request.conversation_id, "messages": []}
+        task_pending_db = Path(self.directory.name) / "pending-google-tasks.sqlite3"
+        service = Mock()
+        service.tasklists.return_value.get.return_value.execute.return_value = {
+            "id": "list-1",
+            "title": "Personal",
+        }
+        patches = [
+            patch.object(task_approval, "PENDING_DB", task_pending_db),
+            patch("google_integrations.get_tasks_service", return_value=service),
+            patch("google_integrations.list_google_task_lists", return_value=[
+                {"id": "list-1", "title": "Personal"},
+            ]),
+            patch("google_integrations.validate_google_task_change", return_value={
+                "title": "Buy groceries",
+            }),
+            patch.object(
+                providers, "_custom_api_client_from_snapshot",
+                return_value=SimpleNamespace(),
+            ),
+            patch.object(chat, "get_conversation", return_value=conversation),
+            patch.object(chat, "validate_images", side_effect=lambda values: list(values)),
+            patch.object(chat, "load_preferences", return_value={"preferences": {"response_verbosity": "balanced"}}),
+            patch.object(chat, "get_all_tool_definitions", return_value=tool_definitions),
+            patch.object(chat, "execute_tool", return_value="LOCAL_TIME"),
+            patch.object(chat, "append_execution_event", return_value=1),
+            patch.object(chat, "start_execution"),
+            patch.object(chat, "save_message"),
+            patch.object(chat, "record_provider_request"),
+            patch.object(chat, "record_usage"),
+            patch.object(chat, "record_turn_usage"),
+            patch.object(chat, "assess_intent", return_value={
+                "needs_clarification": False,
+                "intent_type": "direct",
+                "clarification_context": None,
+            }),
+            patch.object(chat, "assess_intent_with_model", return_value={
+                "needs_clarification": False,
+                "intent_type": "direct",
+            }),
+        ]
+        with ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
+            response = chat.chat(request)
+            chunks = asyncio.run(self._collect_streaming_response_body(response))
+            full_reply = b"".join(
+                chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8")
+                for chunk in chunks
+            ).decode("utf-8")
+            self.assertIn("TASK_APPROVAL:", full_reply)
+            marker = full_reply.split("<!--TASK_APPROVAL:", 1)[1].split("-->", 1)[0]
+            card = json.loads(marker)
+            stored = task_approval.consume_task_proposal(card["pending_id"])
+
+        self.assertTrue(task_pending_db.exists())
+        self.assertEqual(stored["proposal"]["task_title"], "Buy groceries")
+        self.assertEqual(stored["_conversation_id"], request.conversation_id)
+
+    def test_supports_tools_false_keeps_read_only_gmail_digest(self):
+        record = custom.create_custom_api_connection(
+            self.payload(supports_tools=False, supports_image=False)
+        )
+        connection_id = record["id"]
+        providers.SESSION_PROVIDER_KEYS[connection_id] = "credential-v1"
+        providers.SESSION_PROVIDER_VALIDATION[connection_id] = "verified"
+
+        tool_definitions = [{
+            "type": "function",
+            "function": {
+                "name": name,
+                "parameters": {"type": "object", "properties": {}},
+            },
+        } for name in (
+            "mcp_search_gmail_messages",
+            "mcp_get_gmail_message",
+            "mcp_get_gmail_thread",
+        )]
+        request = chat.ChatRequest(
+            conversation_id="supports-tools-false-gmail-digest",
+            message="Summarize new emails today.",
+            provider=connection_id,
+            model="model-a",
+        )
+        conversation = {"id": request.conversation_id, "messages": []}
+        gmail_page = json.dumps({
+            "messages": [{
+                "id": "email-1",
+                "thread_id": "thread-1",
+                "sender": "University Admissions",
+                "subject": "Scholarship deadline",
+                "date": "2026-12-28",
+                "unread": True,
+                "important": False,
+                "starred": False,
+                "categories": ["INBOX"],
+                "snippet": "Please submit the application by Friday.",
+            }],
+            "next_page_token": None,
+        })
+        execute_tool = Mock(side_effect=lambda name, arguments:
+            gmail_page if name == "mcp_search_gmail_messages" else "LOCAL_TIME"
+        )
+        assistant_message = SimpleNamespace(
+            content="I found an inbox update.",
+            tool_calls=[],
+            model_dump=lambda exclude_none: {
+                "role": "assistant",
+                "content": "I found an inbox update.",
+            },
+        )
+        completion = SimpleNamespace(
+            usage=None,
+            choices=[SimpleNamespace(message=assistant_message)],
+        )
+        captured_requests = []
+        client = SimpleNamespace()
+        client.chat = SimpleNamespace(
+            completions=SimpleNamespace(
+                with_raw_response=SimpleNamespace(
+                    create=lambda **arguments: (
+                        captured_requests.append(arguments)
+                        or SimpleNamespace(headers={}, parse=lambda: completion)
+                    )
+                )
+            )
+        )
+
+        patches = [
+            patch.object(
+                providers, "_custom_api_client_from_snapshot",
+                return_value=client,
+            ),
+            patch.object(chat, "get_conversation", return_value=conversation),
+            patch.object(chat, "validate_images", side_effect=lambda values: list(values)),
+            patch.object(chat, "load_preferences", return_value={"preferences": {"response_verbosity": "balanced"}}),
+            patch.object(chat, "get_all_tool_definitions", return_value=tool_definitions),
+            patch.object(chat, "execute_tool", execute_tool),
+            patch.object(chat, "save_provider_headers"),
+            patch.object(chat, "append_execution_event", return_value=1),
+            patch.object(chat, "start_execution"),
+            patch.object(chat, "save_message"),
+            patch.object(chat, "record_provider_request"),
+            patch.object(chat, "record_usage"),
+            patch.object(chat, "record_turn_usage"),
+            patch.object(chat, "assess_intent", return_value={
+                "needs_clarification": False,
+                "intent_type": "direct",
+                "clarification_context": None,
+            }),
+            patch.object(chat, "assess_intent_with_model", return_value={
+                "needs_clarification": False,
+                "intent_type": "direct",
+            }),
+        ]
+        with ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
+            response = chat.chat(request)
+            chunks = asyncio.run(self._collect_streaming_response_body(response))
+            full_reply = b"".join(
+                chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8")
+                for chunk in chunks
+            ).decode("utf-8")
+
+        self.assertIn("Scholarship deadline", full_reply)
+        execute_tool.assert_any_call("mcp_search_gmail_messages", {
+            "today": True,
+            "max_results": 25,
+            "page_token": "",
+        })
+        self.assertNotIn(
+            "mcp_send_gmail_message",
+            [call.args[0] for call in execute_tool.call_args_list],
+        )
+        self.assertEqual(len(captured_requests), 1)
+        self.assertNotIn("tools", captured_requests[0])
+        self.assertNotIn("tool_choice", captured_requests[0])
+
+    async def _collect_streaming_response_body(self, response):
+        return [chunk async for chunk in response.body_iterator]
+
+
 
 if __name__ == "__main__":
     unittest.main()

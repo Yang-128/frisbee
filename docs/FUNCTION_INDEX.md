@@ -621,60 +621,60 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 421 | function | `_AuthorizedStreamingResult._transfer_lease` |
 | 428 | function | `_AuthorizedStreamingResult._release_lease` |
 | 436 | function | `_AuthorizedStreamingResult.__getattr__` |
-| 463 | function | `_AuthorizedStreamingResult.__enter__` |
-| 475 | function | `_AuthorizedStreamingResult.__exit__` |
-| 482 | async function | `_AuthorizedStreamingResult.__aenter__` |
-| 494 | async function | `_AuthorizedStreamingResult.__aexit__` |
-| 501 | function | `_AuthorizedStreamingResult.__iter__` |
-| 512 | function | `_AuthorizedStreamingResult.__aiter__` |
-| 513 | async function | `_AuthorizedStreamingResult.__aiter__.iterate` |
-| 526 | function | `_AuthorizedStreamingResult.close` |
-| 534 | async function | `_AuthorizedStreamingResult.aclose` |
-| 546 | function | `_AuthorizedStreamingResult.__del__` |
-| 556 | class | `_AuthorizedCallable` |
-| 557 | function | `_AuthorizedCallable.__init__` |
-| 562 | function | `_AuthorizedCallable.__call__` |
-| 593 | class | `_AuthorizedSDKResource` |
-| 596 | constant | `_AuthorizedSDKResource._SCALAR_TYPES` |
-| 597 | constant | `_AuthorizedSDKResource._LOCAL_METHODS` |
-| 601 | function | `_AuthorizedSDKResource.__init__` |
-| 606 | function | `_AuthorizedSDKResource.__enter__` |
-| 612 | function | `_AuthorizedSDKResource.__exit__` |
-| 616 | async function | `_AuthorizedSDKResource.__aenter__` |
-| 622 | async function | `_AuthorizedSDKResource.__aexit__` |
-| 626 | function | `_AuthorizedSDKResource.__getattr__` |
-| 659 | class | `_AuthorizedOpenAIClient` |
-| 662 | function | `_AuthorizedOpenAIClient.__init__` |
-| 667 | class | `_AuthorizedExecutionLease` |
-| 670 | function | `_AuthorizedExecutionLease.__init__` |
-| 679 | function | `_AuthorizedExecutionLease.__enter__` |
-| 692 | function | `_AuthorizedExecutionLease.detach_thread_ownership` |
-| 697 | function | `_AuthorizedExecutionLease.__exit__` |
-| 706 | function | `custom_api_execution_lease` |
-| 717 | function | `guard_custom_api_client` |
-| 724 | function | `assert_custom_api_execution_snapshot_current` |
-| 765 | function | `provider_config` |
-| 785 | function | `all_provider_configs` |
-| 795 | function | `credential_status` |
-| 844 | function | `_provider_key_unlocked` |
-| 861 | function | `provider_key` |
-| 875 | function | `provider_preference` |
-| 886 | function | `provider_enabled` |
-| 895 | function | `get_provider_client` |
-| 929 | function | `get_provider_model_capabilities` |
-| 1016 | function | `get_provider_model` |
-| 1030 | function | `is_listed_free_chat` |
-| 1042 | function | `external_free_models` |
-| 1054 | function | `openrouter_chat_models` |
-| 1112 | function | `free_chat_models` |
-| 1117 | constant | `FREE_TIER_PAGES` |
-| 1124 | function | `public_catalog` |
-| 1130 | function | `free_plan_ids` |
-| 1155 | function | `rank_models` |
-| 1159 | function | `rank_models.order` |
-| 1168 | function | `is_supported_chat_model` |
-| 1188 | function | `discover_free_models` |
-| 1224 | function | `get_available_models` |
+| 465 | function | `_AuthorizedStreamingResult.__enter__` |
+| 477 | function | `_AuthorizedStreamingResult.__exit__` |
+| 484 | async function | `_AuthorizedStreamingResult.__aenter__` |
+| 496 | async function | `_AuthorizedStreamingResult.__aexit__` |
+| 503 | function | `_AuthorizedStreamingResult.__iter__` |
+| 514 | function | `_AuthorizedStreamingResult.__aiter__` |
+| 515 | async function | `_AuthorizedStreamingResult.__aiter__.iterate` |
+| 528 | function | `_AuthorizedStreamingResult.close` |
+| 536 | async function | `_AuthorizedStreamingResult.aclose` |
+| 548 | function | `_AuthorizedStreamingResult.__del__` |
+| 558 | class | `_AuthorizedCallable` |
+| 559 | function | `_AuthorizedCallable.__init__` |
+| 564 | function | `_AuthorizedCallable.__call__` |
+| 595 | class | `_AuthorizedSDKResource` |
+| 598 | constant | `_AuthorizedSDKResource._SCALAR_TYPES` |
+| 599 | constant | `_AuthorizedSDKResource._LOCAL_METHODS` |
+| 603 | function | `_AuthorizedSDKResource.__init__` |
+| 608 | function | `_AuthorizedSDKResource.__enter__` |
+| 614 | function | `_AuthorizedSDKResource.__exit__` |
+| 618 | async function | `_AuthorizedSDKResource.__aenter__` |
+| 624 | async function | `_AuthorizedSDKResource.__aexit__` |
+| 628 | function | `_AuthorizedSDKResource.__getattr__` |
+| 661 | class | `_AuthorizedOpenAIClient` |
+| 664 | function | `_AuthorizedOpenAIClient.__init__` |
+| 669 | class | `_AuthorizedExecutionLease` |
+| 672 | function | `_AuthorizedExecutionLease.__init__` |
+| 681 | function | `_AuthorizedExecutionLease.__enter__` |
+| 694 | function | `_AuthorizedExecutionLease.detach_thread_ownership` |
+| 699 | function | `_AuthorizedExecutionLease.__exit__` |
+| 708 | function | `custom_api_execution_lease` |
+| 719 | function | `guard_custom_api_client` |
+| 726 | function | `assert_custom_api_execution_snapshot_current` |
+| 767 | function | `provider_config` |
+| 787 | function | `all_provider_configs` |
+| 797 | function | `credential_status` |
+| 846 | function | `_provider_key_unlocked` |
+| 863 | function | `provider_key` |
+| 877 | function | `provider_preference` |
+| 888 | function | `provider_enabled` |
+| 897 | function | `get_provider_client` |
+| 931 | function | `get_provider_model_capabilities` |
+| 1018 | function | `get_provider_model` |
+| 1032 | function | `is_listed_free_chat` |
+| 1044 | function | `external_free_models` |
+| 1056 | function | `openrouter_chat_models` |
+| 1114 | function | `free_chat_models` |
+| 1119 | constant | `FREE_TIER_PAGES` |
+| 1126 | function | `public_catalog` |
+| 1132 | function | `free_plan_ids` |
+| 1157 | function | `rank_models` |
+| 1161 | function | `rank_models.order` |
+| 1170 | function | `is_supported_chat_model` |
+| 1190 | function | `discover_free_models` |
+| 1226 | function | `get_available_models` |
 
 ### `runtime.py`
 
@@ -1134,6 +1134,10 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 658 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.revoke_after_response` |
 | 770 | function | `CustomAPIChatSnapshotDispatchTests.test_model_proposal_persistence_rejects_deletion_endpoint_and_credential_races` |
 
+| 776 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_locally_inferred_calendar_approval` |
+| 850 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_locally_inferred_google_task_approval` |
+| 933 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_read_only_gmail_digest` |
+| 1053 | async function | `CustomAPIChatSnapshotDispatchTests._collect_streaming_response_body` |
 ### `tests/test_custom_api_connections.py`
 
 | Line | Kind | Symbol |

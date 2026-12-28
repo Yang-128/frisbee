@@ -445,16 +445,18 @@ class _AuthorizedStreamingResult:
                 try:
                     parsed = parse(*args, **kwargs)
                 except BaseException as error:
-                    self._release_lease((type(error), error, error.__traceback__))
+                    if self._resource is self._context_manager:
+                        self._release_lease((type(error), error, error.__traceback__))
                     raise
-                if _is_openai_stream(parsed):
+                if _is_openai_stream(parsed) and self._resource is self._context_manager:
                     # Raw-response parsing can create the actual stream only
                     # after the dispatch callback returns. Transfer lease
                     # ownership to that stream before the raw wrapper can be
                     # closed or collected.
                     lease = self._transfer_lease()
                     return _AuthorizedStreamingResult(parsed, lease)
-                self._release_lease()
+                if self._resource is self._context_manager:
+                    self._release_lease()
                 return parsed
 
             return parse_stream
