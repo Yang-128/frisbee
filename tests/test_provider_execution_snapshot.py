@@ -1024,6 +1024,95 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         self.assertEqual(requests[0].headers["authorization"], "Bearer credential-v1")
         self.assertEqual(parsed.choices[0].message.content, "context streamed")
 
+        # The context, rather than parse()/close(), owns this lease. Cover
+        # parse exceptions, explicit close, and cancellation while the context
+        # is active; in each case a queued profile mutation must wait for exit.
+        import asyncio
+
+        for operation in ("parse_close", "cancel"):
+            with self.subTest(context_operation=operation):
+                snapshot = self._snapshot()
+                mutation_started = threading.Event()
+                mutation_finished = threading.Event()
+
+                class ControlledResponseContext:
+                    def __init__(inner_self):
+                        inner_self.closed = False
+                        inner_self.exited = False
+
+                    def __enter__(inner_self):
+                        return inner_self
+
+                    def __exit__(inner_self, *_exc_info):
+                        inner_self.exited = True
+                        return False
+
+                    def parse(inner_self):
+                        raise RuntimeError("controlled response parse failure")
+
+                    def close(inner_self):
+                        inner_self.closed = True
+
+                fake_context = ControlledResponseContext()
+                fake_client = SimpleNamespace(
+                    chat=SimpleNamespace(
+                        completions=SimpleNamespace(
+                            with_streaming_response=SimpleNamespace(
+                                create=lambda **_arguments: fake_context
+                            )
+                        )
+                    ),
+                    with_options=lambda **_options: fake_client,
+                )
+                object.__setattr__(snapshot, "client", fake_client)
+                guarded = providers.guard_custom_api_client(snapshot)
+
+                def mutate_profile():
+                    mutation_started.set()
+                    custom.update_custom_api_connection(
+                        self.connection_id,
+                        self.payload(name=f"Mutation after {operation} context"),
+                    )
+                    mutation_finished.set()
+
+                response_context = guarded.chat.completions.with_streaming_response.create(
+                    model="model-a",
+                    messages=[{"role": "user", "content": "context lifecycle"}],
+                )
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    mutation = executor.submit(mutate_profile)
+                    self.assertTrue(mutation_started.wait(5))
+                    lifecycle_ready = self._wait_for_lifecycle(
+                        lambda state: state.active_executions == 1
+                        and state.waiting_mutations == 1
+                    )
+                    self.assertTrue(
+                        lifecycle_ready,
+                        "the mutation must reach the lifecycle gate before context work",
+                    )
+                    if operation == "parse_close":
+                        with response_context as raw_response:
+                            with self.assertRaisesRegex(
+                                RuntimeError, "controlled response parse failure"
+                            ):
+                                raw_response.parse()
+                            raw_response.close()
+                            self.assertTrue(fake_context.closed)
+                            self.assertFalse(mutation_finished.is_set())
+                            self.assertTrue(self._wait_for_lifecycle(
+                                lambda state: state.active_executions == 1
+                                and state.waiting_mutations == 1
+                            ))
+                    else:
+                        with self.assertRaises(asyncio.CancelledError):
+                            with response_context:
+                                self.assertFalse(mutation_finished.is_set())
+                                raise asyncio.CancelledError()
+                    mutation.result(timeout=5)
+
+                self.assertTrue(fake_context.exited)
+                self.assertTrue(mutation_finished.is_set())
+
 
 if __name__ == "__main__":
     unittest.main()
