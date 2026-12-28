@@ -538,7 +538,7 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
             model="model-a",
         )
         conversation = {"id": request.conversation_id, "messages": []}
-        with (
+        patches = [
             patch.object(
                 providers, "_custom_api_client_from_snapshot",
                 return_value=SimpleNamespace(),
@@ -567,7 +567,10 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
                 "clarification_context": None,
             }),
             patch.object(chat, "assess_intent_with_model", side_effect=revoke_after_assessment),
-        ):
+        ]
+        with ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
             response = chat.chat(request)
 
             async def collect():
