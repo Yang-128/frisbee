@@ -1125,19 +1125,19 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 499 | function | `CustomAPIChatSnapshotDispatchTests.test_profile_deletion_after_response_prevents_ordinary_tool_execution` |
 | 508 | function | `CustomAPIChatSnapshotDispatchTests._run_preflight_revocation` |
 | 522 | function | `CustomAPIChatSnapshotDispatchTests._run_preflight_revocation.revoke_after_assessment` |
-| 580 | function | `CustomAPIChatSnapshotDispatchTests.test_profile_revocation_before_calendar_preflight_creates_no_pending_record` |
-| 587 | function | `CustomAPIChatSnapshotDispatchTests.test_profile_revocation_before_google_task_preflight_creates_no_pending_record` |
-| 595 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race` |
-| 644 | class | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.FakeClient` |
-| 645 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.FakeClient.__init__` |
-| 652 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.FakeClient.with_options` |
-| 655 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.FakeClient.create` |
-| 658 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.revoke_after_response` |
-| 770 | function | `CustomAPIChatSnapshotDispatchTests.test_model_proposal_persistence_rejects_deletion_endpoint_and_credential_races` |
-| 776 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_locally_inferred_calendar_approval` |
-| 850 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_locally_inferred_google_task_approval` |
-| 933 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_read_only_gmail_digest` |
-| 1053 | async function | `CustomAPIChatSnapshotDispatchTests._collect_streaming_response_body` |
+| 583 | function | `CustomAPIChatSnapshotDispatchTests.test_profile_revocation_before_calendar_preflight_creates_no_pending_record` |
+| 590 | function | `CustomAPIChatSnapshotDispatchTests.test_profile_revocation_before_google_task_preflight_creates_no_pending_record` |
+| 598 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race` |
+| 647 | class | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.FakeClient` |
+| 648 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.FakeClient.__init__` |
+| 655 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.FakeClient.with_options` |
+| 658 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.FakeClient.create` |
+| 661 | function | `CustomAPIChatSnapshotDispatchTests._run_model_proposal_race.revoke_after_response` |
+| 773 | function | `CustomAPIChatSnapshotDispatchTests.test_model_proposal_persistence_rejects_deletion_endpoint_and_credential_races` |
+| 779 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_locally_inferred_calendar_approval` |
+| 853 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_locally_inferred_google_task_approval` |
+| 936 | function | `CustomAPIChatSnapshotDispatchTests.test_supports_tools_false_keeps_read_only_gmail_digest` |
+| 1056 | async function | `CustomAPIChatSnapshotDispatchTests._collect_streaming_response_body` |
 
 ### `tests/test_custom_api_connections.py`
 
