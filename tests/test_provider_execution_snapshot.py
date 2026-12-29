@@ -193,6 +193,100 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                     getattr(stream, attribute)
         stream.close()
 
+    def test_guarded_raw_response_hides_transport_and_preserves_parsed_response(self):
+        parsed = SimpleNamespace(id="completion-safe", choices=[])
+        raw_response = SimpleNamespace(
+            headers={"x-request-id": "request-safe"},
+            status_code=200,
+            request_id="request-safe",
+            http_response=object(),
+            _response=object(),
+            request=SimpleNamespace(headers={"authorization": "Bearer credential-v1"}),
+            parse=lambda: parsed,
+            close=lambda: None,
+        )
+        snapshot = self._snapshot()
+        snapshot.client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    with_raw_response=SimpleNamespace(
+                        create=lambda **_kwargs: raw_response,
+                    )
+                )
+            )
+        )
+        guarded = providers.guard_custom_api_client(snapshot)
+        response = guarded.chat.completions.with_raw_response.create(
+            model="model-a", messages=[]
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["x-request-id"], "request-safe")
+        self.assertEqual(response.request_id, "request-safe")
+        for attribute in (
+            "http_response", "_response", "request", "_resource", "_lease",
+            "_release", "__dict__",
+        ):
+            with self.subTest(attribute=attribute):
+                with self.assertRaises(AttributeError):
+                    getattr(response, attribute)
+
+        self.assertIs(response.parse(), parsed)
+        custom.update_custom_api_connection(
+            self.connection_id, self.payload(name="Mutation after raw parse")
+        )
+
+    def test_parsed_stream_does_not_release_entered_streaming_response_context_lease(self):
+        class FakeOpenAIStream:
+            __module__ = "openai._streaming"
+
+            def __iter__(self):
+                yield "chunk"
+
+            def close(self):
+                return None
+
+        class FakeStreamingResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc_info):
+                return False
+
+            def parse(self):
+                return FakeOpenAIStream()
+
+            def close(self):
+                return None
+
+        snapshot = self._snapshot()
+        snapshot.client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    with_streaming_response=SimpleNamespace(
+                        create=lambda **_kwargs: FakeStreamingResponse()
+                    )
+                )
+            )
+        )
+        guarded = providers.guard_custom_api_client(snapshot)
+        with guarded.chat.completions.with_streaming_response.create(
+            model="model-a", messages=[]
+        ) as response:
+            stream = response.parse()
+            self.assertEqual(list(stream), ["chunk"])
+            self.assertTrue(self._wait_for_lifecycle(
+                lambda state: state.active_executions == 1
+            ))
+
+        self.assertTrue(self._wait_for_lifecycle(
+            lambda state: state.active_executions == 0
+        ))
+        custom.update_custom_api_connection(
+            self.connection_id,
+            self.payload(name="Mutation after response context exit"),
+        )
+
     def test_endpoint_change_after_client_construction_invalidates_snapshot(self):
         snapshot = self._snapshot()
         custom.update_custom_api_connection(

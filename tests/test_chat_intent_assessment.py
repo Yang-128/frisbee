@@ -52,7 +52,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
 
     def _common_patches(self):
         return (
-            patch.object(chat, "get_conversation", return_value=self.conversation),
+            patch.object(chat, "get_chat_conversation", return_value=self.conversation),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client", return_value=object()),
             patch.object(chat, "save_message"),
@@ -72,7 +72,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             model="gemini-4-hydrogen",
         )
         with (
-            patch.object(chat, "get_conversation", return_value=self.conversation),
+            patch.object(chat, "get_chat_conversation", return_value=self.conversation),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client") as get_client,
         ):
@@ -287,7 +287,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             document_path="essays/draft.txt",
         )
         with (
-            patch.object(chat, "get_conversation", return_value=self.conversation),
+            patch.object(chat, "get_chat_conversation", return_value=self.conversation),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client", return_value=object()),
             patch.object(chat, "save_message") as save,
@@ -347,7 +347,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             "answers": ["Academic."],
         }
         with (
-            patch.object(chat, "get_conversation", side_effect=[before_answer, with_document]) as get,
+            patch.object(chat, "get_chat_conversation", side_effect=[before_answer, with_document]) as get,
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client", return_value=object()),
             patch.object(chat, "save_message"),
@@ -365,7 +365,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertEqual(response.media_type, "text/plain")
         start.assert_called_once()
         model_assessment.assert_not_called()
-        self.assertEqual(get.call_args_list[1].kwargs, {"include_documents": True})
+        self.assertEqual(get.call_args_list[1].kwargs, {"project_key": None, "include_documents": True})
         build.assert_called_once_with(with_document)
         execution_messages = chat._build_execution_messages(with_document)
         self.assertIn("The original essay content.", execution_messages[0]["content"])
@@ -373,7 +373,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
 
     def test_assessment_usage_is_recorded_for_clarification_turn(self):
         with (
-            patch.object(chat, "get_conversation", return_value=self.conversation),
+            patch.object(chat, "get_chat_conversation", return_value=self.conversation),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client", return_value=object()),
             patch.object(chat, "save_message"),
@@ -477,7 +477,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             patch.object(
                 chat, "get_conversation_for_retry", return_value=initial_conversation
             ) as get_project,
-            patch.object(chat, "get_conversation") as get_conversation,
+            patch.object(chat, "get_chat_conversation") as get_conversation,
             patch.object(chat, "validate_images", return_value=[]),
             patch(
                 "providers.get_available_models",
@@ -659,7 +659,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                             chat, "execute_chat_tool", return_value="retrieved tool result",
                         ))
                     stack.enter_context(patch.object(
-                        chat, "get_conversation", wraps=storage.get_conversation,
+                        chat, "get_chat_conversation", wraps=storage.get_chat_conversation,
                     ))
                     stack.enter_context(patch.object(
                         chat, "get_latest_user_message",
@@ -790,7 +790,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                             },
                         ))
                         stack.enter_context(patch.object(
-                            chat, "get_conversation", return_value=self.conversation
+                            chat, "get_chat_conversation", return_value=self.conversation
                         ))
                         stack.enter_context(patch.object(
                             chat, "validate_images", return_value=[]
@@ -886,7 +886,7 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 return_value={"available": True, "tools": False, "image": False},
             ))
             stack.enter_context(patch.object(
-                chat, "get_conversation", return_value=self.conversation
+                chat, "get_chat_conversation", return_value=self.conversation
             ))
             stack.enter_context(patch.object(
                 chat, "validate_images", return_value=[]
@@ -958,9 +958,9 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                 )
 
                 with ExitStack() as stack:
-                    get_project = stack.enter_context(patch.object(
-                        chat, "get_project_conversation",
-                        wraps=storage.get_project_conversation,
+                    get_scoped = stack.enter_context(patch.object(
+                        chat, "get_chat_conversation",
+                        wraps=storage.get_chat_conversation,
                     ))
                     get_full = stack.enter_context(patch.object(chat, "get_conversation"))
                     stack.enter_context(patch.object(chat, "validate_images", return_value=[]))
@@ -1002,14 +1002,14 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
                     str(captured["arguments"].get("tools", [])),
                 )
                 get_full.assert_not_called()
-                self.assertEqual(get_project.call_count, 2)
+                self.assertEqual(get_scoped.call_count, 2)
                 self.assertEqual(
-                    get_project.call_args_list[0].kwargs,
-                    {"include_documents": False},
+                    get_scoped.call_args_list[0].kwargs,
+                    {"project_key": "frisbee", "include_documents": False},
                 )
                 self.assertEqual(
-                    get_project.call_args_list[1].kwargs,
-                    {"include_documents": True},
+                    get_scoped.call_args_list[1].kwargs,
+                    {"project_key": "frisbee", "include_documents": True},
                 )
                 for assessment in (deterministic, model_assessment):
                     history = assessment.call_args.args[1]

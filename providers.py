@@ -427,6 +427,15 @@ def _is_openai_stream(value):
     )
 
 
+class _NoOpProviderLease:
+    """Sentinel lease used when an entered response context owns the real lease."""
+
+    __slots__ = ()
+
+    def __exit__(self, exc_type=None, exc=None, traceback=None):
+        return False
+
+
 class _AuthorizedStreamingParse:
     """Protected parse callable retaining an already admitted response lease."""
 
@@ -455,6 +464,20 @@ class _AuthorizedStreamingParse:
             )
             raise
         if _is_openai_stream(parsed):
+            lock = object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__release_lock"
+            )
+            with lock:
+                context_owns_lease = (
+                    object.__getattribute__(
+                        owner, "_AuthorizedStreamingResult__context_managed"
+                    )
+                    and object.__getattribute__(
+                        owner, "_AuthorizedStreamingResult__context_entered"
+                    )
+                )
+            if context_owns_lease:
+                return _AuthorizedStreamingResult(parsed, _NoOpProviderLease())
             lease = type(owner)._transfer_lease(owner)
             return _AuthorizedStreamingResult(parsed, lease)
         type(owner)._release_after_operation(owner)
@@ -529,6 +552,10 @@ class _AuthorizedStreamingResult:
         resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
         if name == "parse":
             return _AuthorizedStreamingParse(self, getattr(resource, name))
+        if name not in {"headers", "status_code", "request_id"}:
+            raise AttributeError(
+                f"Streaming response attribute {name!r} is not exposed."
+            )
         return getattr(resource, name)
 
     def __enter__(self):
@@ -899,7 +926,7 @@ class _AuthorizedSDKResource:
                 f"SDK attribute {name!r} is not part of the guarded resource interface."
             )
         module = type(value).__module__
-        is_sdk_resource = module.startswith("openai.resources")
+        is_sdk_resource = module.startswith("openai")
         # SimpleNamespace is accepted only for deterministic fake SDK resource trees.
         is_test_resource = module == "types" and type(value).__name__ == "SimpleNamespace"
         if not (is_sdk_resource or is_test_resource):

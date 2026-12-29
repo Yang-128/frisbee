@@ -14,7 +14,7 @@ class DeveloperOnlyModelBoundaryTests(unittest.TestCase):
             model="gemini-4-hydrogen",
         )
         with (
-            patch.object(chat, "get_conversation", return_value={"messages": []}),
+            patch.object(chat, "get_chat_conversation", return_value={"messages": []}),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client") as provider_client,
         ):
@@ -31,7 +31,7 @@ class DeveloperOnlyModelBoundaryTests(unittest.TestCase):
             model="models/gemini-4-hydrogen",
         )
         with (
-            patch.object(chat, "get_conversation", return_value={"messages": []}),
+            patch.object(chat, "get_chat_conversation", return_value={"messages": []}),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client") as provider_client,
         ):
@@ -48,7 +48,7 @@ class DeveloperOnlyModelBoundaryTests(unittest.TestCase):
             model="google/gemini-4-hydrogen",
         )
         with (
-            patch.object(chat, "get_conversation", return_value={"messages": []}),
+            patch.object(chat, "get_chat_conversation", return_value={"messages": []}),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client") as provider_client,
             patch.object(chat, "assess_intent_with_model") as intent_assessment,
@@ -67,7 +67,7 @@ class DeveloperOnlyModelBoundaryTests(unittest.TestCase):
             model="models/google/gemini-4-hydrogen:free",
         )
         with (
-            patch.object(chat, "get_conversation", return_value={"messages": []}),
+            patch.object(chat, "get_chat_conversation", return_value={"messages": []}),
             patch.object(chat, "validate_images", return_value=[]),
             patch.object(chat, "get_provider_client") as provider_client,
         ):
@@ -91,7 +91,7 @@ class DeveloperOnlyModelBoundaryTests(unittest.TestCase):
                     provider=provider, model=model,
                 )
                 with (
-                    patch.object(chat, "get_conversation", return_value={"messages": []}),
+                    patch.object(chat, "get_chat_conversation", return_value={"messages": []}),
                     patch.object(chat, "validate_images", return_value=[]),
                     patch.object(chat, "get_provider_client") as provider_client,
                 ):
