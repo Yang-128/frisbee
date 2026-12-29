@@ -841,33 +841,52 @@ class _AuthorizedStreamingResult:
 
     async def __aenter__(self):
         context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
+        entered = None
+        failure = None
+        control_exception = None
         try:
             enter = getattr(context_manager, "__aenter__", None)
             entered = await enter() if callable(enter) else None
-            if entered is not None:
-                object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
-            lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
-            with lock:
-                object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
-            return self
         except BaseException as error:
-            type(self)._release_lease(self, (type(error), error, error.__traceback__))
-            raise
+            if _is_control_exception(error):
+                control_exception = type(error)
+            else:
+                failure = _safe_sdk_error_info(error)
+        if control_exception is not None or failure is not None:
+            type(self)._release_lease(self)
+            if control_exception is not None:
+                _raise_control_exception(control_exception)
+            _raise_sanitized_sdk_error(failure)
+        if entered is not None:
+            object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
+        return self
 
     async def __aexit__(self, exc_type, exc, traceback):
         context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
-        release_info = (exc_type, exc, traceback)
+        failure = None
+        control_exception = None
+        result = False
         try:
             exit_method = getattr(context_manager, "__aexit__", None)
-            return await exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+            result = await exit_method(exc_type, exc, traceback) if callable(exit_method) else False
         except BaseException as error:
-            release_info = (type(error), error, error.__traceback__)
-            raise
+            if _is_control_exception(error):
+                control_exception = type(error)
+            else:
+                failure = _safe_sdk_error_info(error)
         finally:
             lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
             with lock:
                 object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
-            type(self)._release_lease(self, release_info)
+            type(self)._release_lease(self)
+        if control_exception is not None:
+            _raise_control_exception(control_exception)
+        if failure is not None:
+            _raise_sanitized_sdk_error(failure)
+        return result
 
     def __iter__(self):
         resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
@@ -943,18 +962,28 @@ class _AuthorizedStreamingResult:
 
     def close(self, exc_info=(None, None, None)):
         resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+        failure = None
+        control_exception = None
         try:
             close = getattr(resource, "close", None)
             if callable(close):
                 close()
         except BaseException as error:
-            type(self)._release_after_operation(self, (type(error), error, error.__traceback__))
-            raise
-        else:
-            type(self)._release_after_operation(self, exc_info)
+            if _is_control_exception(error):
+                control_exception = type(error)
+            else:
+                failure = _safe_sdk_error_info(error)
+        finally:
+            type(self)._release_after_operation(self)
+        if control_exception is not None:
+            _raise_control_exception(control_exception)
+        if failure is not None:
+            _raise_sanitized_sdk_error(failure)
 
     async def aclose(self, exc_info=(None, None, None)):
         resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+        failure = None
+        control_exception = None
         try:
             close = getattr(resource, "aclose", None)
             if callable(close):
@@ -964,10 +993,16 @@ class _AuthorizedStreamingResult:
                 if callable(sync_close):
                     sync_close()
         except BaseException as error:
-            type(self)._release_after_operation(self, (type(error), error, error.__traceback__))
-            raise
-        else:
-            type(self)._release_after_operation(self, exc_info)
+            if _is_control_exception(error):
+                control_exception = type(error)
+            else:
+                failure = _safe_sdk_error_info(error)
+        finally:
+            type(self)._release_after_operation(self)
+        if control_exception is not None:
+            _raise_control_exception(control_exception)
+        if failure is not None:
+            _raise_sanitized_sdk_error(failure)
 
     def __del__(self):
         try:
@@ -1074,12 +1109,23 @@ class _AuthorizedRawResponse:
 
     def close(self):
         resource = object.__getattribute__(self, "_AuthorizedRawResponse__resource")
+        failure = None
+        control_exception = None
         try:
             close = getattr(resource, "close", None)
             if callable(close):
                 close()
+        except BaseException as error:
+            if _is_control_exception(error):
+                control_exception = type(error)
+            else:
+                failure = _safe_sdk_error_info(error)
         finally:
             type(self)._release(self)
+        if control_exception is not None:
+            _raise_control_exception(control_exception)
+        if failure is not None:
+            _raise_sanitized_sdk_error(failure)
 
     def __del__(self):
         try:
