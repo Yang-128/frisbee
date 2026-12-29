@@ -420,11 +420,9 @@ def get_custom_api_execution_snapshot(provider_name, model_id=None):
 
 def _is_openai_stream(value):
     value_type = type(value)
-    module = getattr(value_type, "__module__", "")
-    class_name = getattr(value_type, "__name__", "").lower()
-    return module.startswith("openai") and (
-        class_name in {"stream", "asyncstream"}
-        or ("stream" in class_name and callable(getattr(value, "close", None)))
+    return (
+        value_type.__module__ == "openai._streaming"
+        and value_type.__name__ in {"Stream", "AsyncStream"}
     )
 
 class UnsupportedCustomAPIResponseError(TypeError):

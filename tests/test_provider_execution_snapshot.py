@@ -222,6 +222,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
     def test_stream_wrapper_hides_raw_stream_and_lease_internals(self):
         class FakeOpenAIStream:
             __module__ = "openai._streaming"
+            __name__ = "Stream"
 
             def close(self):
                 return None
@@ -301,6 +302,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
     def test_parsed_stream_does_not_release_entered_streaming_response_context_lease(self):
         class FakeOpenAIStream:
             __module__ = "openai._streaming"
+            __name__ = "Stream"
 
             def __iter__(self):
                 yield "chunk"
@@ -777,7 +779,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         object.__setattr__(snapshot, "client", fake_client)
         guarded = providers.guard_custom_api_client(snapshot)
 
-        with self.assertRaises(providers.CustomAPIRequestError):
+        with self.assertRaises(providers.UnsupportedCustomAPIResponseError):
             guarded.chat.completions.create(
                 model="model-a", messages=[{"role": "user", "content": "test"}]
             )
@@ -806,6 +808,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                 return None
 
         FakeStream.__module__ = "openai._streaming"
+        FakeStream.__name__ = "Stream"
 
         class FakeCompletions:
             def create(inner_self, **arguments):
@@ -872,6 +875,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                 return None
 
         FakeStream.__module__ = "openai._streaming"
+        FakeStream.__name__ = "Stream"
 
         class FakeRawResponse:
             def parse(inner_self):
