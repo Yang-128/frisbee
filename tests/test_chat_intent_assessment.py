@@ -183,6 +183,34 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 403)
         get_client.assert_not_called()
 
+    def test_retry_rejects_unrecognized_persisted_scope_before_provider_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "unknown-retry-api.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "UNRECOGNIZED_RETRY_SCOPE",
+                    project_key="frisbee",
+                )
+                with storage.connect() as db:
+                    db.execute(
+                        "UPDATE messages SET project_key = ? WHERE conversation_id = ?",
+                        ("another-project", conversation_id),
+                    )
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message="Edited retry text.",
+                    provider="groq",
+                    model="selected-model",
+                    retry_without_saving=True,
+                )
+                with patch.object(chat, "get_provider_client") as get_client:
+                    with self.assertRaises(HTTPException) as caught:
+                        chat.chat(request)
+        self.assertEqual(caught.exception.status_code, 403)
+        self.assertEqual(caught.exception.detail, "Unsupported project scope.")
+        get_client.assert_not_called()
+
     def test_retry_rejects_a_different_document_attachment_for_matching_text(self):
         cases = [
             (

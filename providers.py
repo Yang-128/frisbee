@@ -788,6 +788,14 @@ class _AuthorizedCallable:
         local = object.__getattribute__(self, "_AuthorizedCallable__local")
         if local:
             return callback(*args, **kwargs)
+        if derived_resource:
+            # The custom endpoint, API credential and validated HTTP transport
+            # are immutable parts of the execution snapshot. Only per-call
+            # timeout/retry policy may be derived from the guarded SDK client.
+            if args or set(kwargs) - {"timeout", "max_retries"}:
+                raise TypeError(
+                    "Custom API client options may only change timeout and max_retries."
+                )
 
         lease = authorize()
         lease.__enter__()
@@ -925,12 +933,10 @@ class _AuthorizedSDKResource:
             raise AttributeError(
                 f"SDK attribute {name!r} is not part of the guarded resource interface."
             )
-        module = type(value).__module__
-        is_sdk_resource = module.startswith("openai")
-        # SimpleNamespace is accepted only for deterministic fake SDK resource trees.
-        is_test_resource = module == "types" and type(value).__name__ == "SimpleNamespace"
-        if not (is_sdk_resource or is_test_resource):
-            raise AttributeError(f"SDK attribute {name!r} is not a guarded OpenAI resource.")
+        # The child name is a fixed public SDK resource path segment. Recurse
+        # into a guard regardless of concrete resource class; never return the
+        # raw child. This preserves SDK-compatible facades while denying
+        # non-allowlisted scalar and internal attributes at every level.
         return _AuthorizedSDKResource(
             value, authorize,
             streaming_response=(name == "with_streaming_response"),

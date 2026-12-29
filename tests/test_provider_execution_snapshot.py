@@ -116,13 +116,13 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
     def test_guarded_client_denies_credentials_and_raw_transport_access(self):
         snapshot = self._snapshot()
         raw_transport = object()
-        snapshot.client = SimpleNamespace(
+        object.__setattr__(snapshot, "client", SimpleNamespace(
             api_key="credential-v1",
             http_client=raw_transport,
             _client=raw_transport,
             endpoint=snapshot.endpoint,
             credential=snapshot.credential,
-        )
+        ))
         guarded = providers.guard_custom_api_client(snapshot)
 
         for attribute in (
@@ -146,9 +146,9 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                 )
             ),
         )
-        snapshot.client = SimpleNamespace(
+        object.__setattr__(snapshot, "client", SimpleNamespace(
             with_options=lambda **_kwargs: derived_client,
-        )
+        ))
         guarded = providers.guard_custom_api_client(snapshot)
         derived = guarded.with_options(timeout=5)
 
@@ -165,6 +165,39 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
             derived.chat.completions.create(model="model-a", messages=[])
         self.assertEqual(dispatches, [])
 
+    def test_with_options_cannot_replace_snapshot_credential_endpoint_or_transport(self):
+        snapshot = self._snapshot()
+        derived_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_kwargs: "authorized",
+                )
+            )
+        )
+        derive = Mock(return_value=derived_client)
+        object.__setattr__(snapshot, "client", SimpleNamespace(with_options=derive))
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        forbidden = {
+            "api_key": "attacker-key",
+            "base_url": "https://attacker.example/",
+            "http_client": object(),
+            "default_headers": {"Authorization": "Bearer attacker-key"},
+            "extra_headers": {"Authorization": "Bearer attacker-key"},
+        }
+        for option, value in forbidden.items():
+            with self.subTest(option=option):
+                with self.assertRaises(TypeError):
+                    guarded.with_options(**{option: value})
+        derive.assert_not_called()
+
+        derived = guarded.with_options(timeout=4.0, max_retries=0)
+        derive.assert_called_once_with(timeout=4.0, max_retries=0)
+        self.assertEqual(
+            derived.chat.completions.create(model="model-a", messages=[]),
+            "authorized",
+        )
+
     def test_stream_wrapper_hides_raw_stream_and_lease_internals(self):
         class FakeOpenAIStream:
             __module__ = "openai._streaming"
@@ -173,13 +206,13 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                 return None
 
         snapshot = self._snapshot()
-        snapshot.client = SimpleNamespace(
+        object.__setattr__(snapshot, "client", SimpleNamespace(
             chat=SimpleNamespace(
                 completions=SimpleNamespace(
                     create=lambda **_kwargs: FakeOpenAIStream()
                 )
             )
-        )
+        ))
         guarded = providers.guard_custom_api_client(snapshot)
         stream = guarded.chat.completions.create(
             model="model-a", messages=[], stream=True
@@ -206,7 +239,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
             close=lambda: None,
         )
         snapshot = self._snapshot()
-        snapshot.client = SimpleNamespace(
+        object.__setattr__(snapshot, "client", SimpleNamespace(
             chat=SimpleNamespace(
                 completions=SimpleNamespace(
                     with_raw_response=SimpleNamespace(
@@ -214,7 +247,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                     )
                 )
             )
-        )
+        ))
         guarded = providers.guard_custom_api_client(snapshot)
         response = guarded.chat.completions.with_raw_response.create(
             model="model-a", messages=[]
@@ -260,7 +293,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                 return None
 
         snapshot = self._snapshot()
-        snapshot.client = SimpleNamespace(
+        object.__setattr__(snapshot, "client", SimpleNamespace(
             chat=SimpleNamespace(
                 completions=SimpleNamespace(
                     with_streaming_response=SimpleNamespace(
@@ -268,7 +301,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                     )
                 )
             )
-        )
+        ))
         guarded = providers.guard_custom_api_client(snapshot)
         with guarded.chat.completions.with_streaming_response.create(
             model="model-a", messages=[]

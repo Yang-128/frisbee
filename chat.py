@@ -727,6 +727,8 @@ def chat(request: ChatRequest):
             )
         except ProjectScopeRequiredError as error:
             raise HTTPException(status_code=403, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=403, detail="Unsupported project scope.") from error
         except StoredMessageContentError as error:
             raise HTTPException(
                 status_code=409,
@@ -772,6 +774,8 @@ def chat(request: ChatRequest):
             )
         except ProjectScopeRequiredError as error:
             raise HTTPException(status_code=403, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=403, detail="Unsupported project scope.") from error
         except StoredMessageContentError as error:
             raise HTTPException(
                 status_code=409,
@@ -869,6 +873,8 @@ def chat(request: ChatRequest):
             )
         except ProjectScopeRequiredError as error:
             raise HTTPException(status_code=403, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=403, detail="Unsupported project scope.") from error
         if retry_reservation is None:
             raise HTTPException(
                 status_code=409,

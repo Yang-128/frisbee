@@ -224,6 +224,56 @@ class StorageProjectMemoryTests(unittest.TestCase):
                         expected_conversation=snapshot,
                     )
 
+    def test_project_scoped_retry_excludes_personal_messages_and_attachments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "project-retry.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "PERSONAL_RETRY_SENTINEL",
+                    images=["PERSONAL_RETRY_IMAGE"],
+                    document={"path": "personal.txt", "content": "PERSONAL_RETRY_DOCUMENT"},
+                )
+                storage.save_message(
+                    conversation_id, "user", "PROJECT_RETRY_SENTINEL",
+                    images=["PROJECT_RETRY_IMAGE"],
+                    document={"path": "project.txt", "content": "PROJECT_RETRY_DOCUMENT"},
+                    project_key="frisbee",
+                )
+                target = storage.get_latest_user_message(conversation_id)
+                transcript = storage.get_conversation_for_retry(
+                    conversation_id, target["id"], project_key="frisbee"
+                )
+        rendered = repr(transcript)
+        self.assertIn("PROJECT_RETRY_SENTINEL", rendered)
+        self.assertIn("PROJECT_RETRY_IMAGE", rendered)
+        self.assertIn("PROJECT_RETRY_DOCUMENT", rendered)
+        self.assertNotIn("PERSONAL_RETRY_SENTINEL", rendered)
+        self.assertNotIn("PERSONAL_RETRY_IMAGE", rendered)
+        self.assertNotIn("PERSONAL_RETRY_DOCUMENT", rendered)
+
+    def test_retry_rejects_unrecognized_persisted_project_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "unknown-retry-scope.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "UNRECOGNIZED_SCOPE_SENTINEL",
+                    project_key="frisbee",
+                )
+                with storage.connect() as db:
+                    db.execute(
+                        "UPDATE messages SET project_key = ? WHERE conversation_id = ?",
+                        ("another-project", conversation_id),
+                    )
+                target = storage.get_latest_user_message(conversation_id)
+                self.assertEqual(target["content"], "UNRECOGNIZED_SCOPE_SENTINEL")
+                self.assertEqual(target["project_key"], "another-project")
+                with self.assertRaises(ValueError):
+                    storage.get_conversation_for_retry(
+                        conversation_id, target["id"], project_key="another-project"
+                    )
+
     def test_project_memory_projection_returns_only_scoped_text_columns(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "memory.sqlite3"
