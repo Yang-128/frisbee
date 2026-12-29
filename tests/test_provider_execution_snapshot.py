@@ -1615,6 +1615,31 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
             _ = guarded.realtime
         realtime_connect.assert_not_called()
 
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
+    def test_actual_sdk_realtime_resource_is_denied_before_manager_creation(self):
+        requests = []
+        http_client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: (
+                    requests.append(request)
+                    or httpx.Response(200, json={})
+                )
+            )
+        )
+        snapshot = self._actual_sdk_snapshot(http_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        try:
+            with self.assertRaises(AttributeError):
+                _ = guarded.realtime
+            with self.assertRaises(AttributeError):
+                guarded.realtime.connect(model="model-a")
+        finally:
+            http_client.close()
+        self.assertEqual(requests, [])
+
     def test_ordinary_resource_attributes_do_not_expose_the_sdk_client(self):
         snapshot = self._snapshot()
         original_client = SimpleNamespace(

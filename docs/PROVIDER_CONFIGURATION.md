@@ -97,9 +97,11 @@ rejects HTTPX request/response targets before invoking the SDK.
 Binary file-content wrappers, cursor pages/pagination, Realtime WebSocket
 managers, unknown SDK helper objects and async SDK awaitables are not exposed.
 Those operations fail closed rather than returning an SDK object that may hold
-the original client or transport. `with_options(timeout=..., max_retries=...)`
-remains supported; replacing credentials, endpoints, HTTP clients, headers or
-transports is not.
+the original client or transport. The SDK's asynchronous deferred response
+manager is rejected and its un-awaited request coroutine is closed before
+context entry, so it cannot dispatch through a separate async transport.
+`with_options(timeout=..., max_retries=...)` remains supported; replacing
+credentials, endpoints, HTTP clients, headers or transports is not.
 
 This guard is an application-layer control for callers that use the supported
 application interface. It is not process isolation: arbitrary Python code in
