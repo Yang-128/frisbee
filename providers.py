@@ -1092,9 +1092,23 @@ class _AuthorizedStreamingResult:
 
     def __del__(self):
         try:
-            type(self)._release_lease(self)
+            resource = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__resource"
+            )
+            close = getattr(resource, "close", None)
+            if callable(close):
+                result = close()
+                if asyncio.iscoroutine(result):
+                    result.close()
         except BaseException:
             pass
+        finally:
+            try:
+                type(self)._release_lease(self)
+            except BaseException:
+                pass
+
+
 
 
 class _AuthorizedRawResponse:
@@ -1196,6 +1210,7 @@ class _AuthorizedRawResponse:
             raise UnsupportedCustomAPIResponseError(
                 "The custom API response parser returned an unsupported object."
             )
+        _close_sdk_response(resource)
         type(self)._release(self)
         return parsed
 
@@ -1223,9 +1238,19 @@ class _AuthorizedRawResponse:
 
     def __del__(self):
         try:
-            type(self)._release(self)
+            resource = object.__getattribute__(
+                self, "_AuthorizedRawResponse__resource"
+            )
+            _close_sdk_response(resource)
         except BaseException:
             pass
+        finally:
+            try:
+                type(self)._release(self)
+            except BaseException:
+                pass
+
+
 
 
 class _AuthorizedCallable:
