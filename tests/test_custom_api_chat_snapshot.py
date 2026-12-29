@@ -643,22 +643,29 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
                 arguments=json.dumps(arguments),
             ),
         )
-        assistant_message = SimpleNamespace(
-            content=None,
-            tool_calls=[tool_call],
-            model_dump=lambda exclude_none: {
-                "role": "assistant",
-                "tool_calls": [{
-                    "id": "proposal-call-1",
-                    "type": "function",
-                    "function": {"name": tool_name, "arguments": json.dumps(arguments)},
-                }],
-            },
-        )
-        completion = SimpleNamespace(
-            usage=None,
-            choices=[SimpleNamespace(message=assistant_message)],
-        )
+        completion = ChatCompletion.model_validate({
+            "id": "chatcmpl-proposal-race-test",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "proposal-call-1",
+                        "type": "function",
+                        "function": {
+                            "name": tool_name,
+                            "arguments": json.dumps(arguments),
+                        },
+                    }],
+                },
+            }],
+            "usage": None,
+        })
 
         class FakeClient:
             def __init__(self, _endpoint, _credential):
@@ -672,7 +679,17 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
                 return self
 
             def create(self, **_request):
-                return SimpleNamespace(headers={}, parse=lambda: completion)
+                class FakeLegacyAPIResponse:
+                    headers = {}
+                    status_code = 200
+                    request_id = "request-proposal-race"
+
+                    def parse(inner_self):
+                        return completion
+
+                FakeLegacyAPIResponse.__module__ = "openai._legacy_response"
+                FakeLegacyAPIResponse.__name__ = "LegacyAPIResponse"
+                return FakeLegacyAPIResponse()
 
         def revoke_after_response(_run_id, kind, _status, step_id=None, detail=None):
             if kind == "tool_start" and step_id == "proposal-call-1":
