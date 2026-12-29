@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 import openai
-from openai import OpenAI
+from openai import AsyncOpenAI, OpenAI
 
 import custom_api_connections as custom
 import providers
@@ -72,6 +72,20 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         return providers.get_custom_api_execution_snapshot(
             self.connection_id, "model-a"
         )
+
+    def _actual_sdk_snapshot(self, http_client):
+        with patch.object(
+            providers,
+            "_custom_api_client_from_snapshot",
+            side_effect=lambda endpoint, credential: OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            ),
+        ):
+            return self._snapshot()
 
     def _wait_for_lifecycle(self, predicate, timeout=5):
         with custom._LIFECYCLE_CONDITION:
@@ -234,17 +248,25 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         stream.close()
 
     def test_guarded_raw_response_hides_transport_and_preserves_parsed_response(self):
-        parsed = SimpleNamespace(id="completion-safe", choices=[])
-        raw_response = SimpleNamespace(
-            headers={"x-request-id": "request-safe"},
-            status_code=200,
-            request_id="request-safe",
-            http_response=object(),
-            _response=object(),
-            request=SimpleNamespace(headers={"authorization": "Bearer credential-v1"}),
-            parse=lambda: parsed,
-            close=lambda: None,
-        )
+        parsed = {"id": "completion-safe", "choices": []}
+
+        class FakeLegacyAPIResponse:
+            headers = {"x-request-id": "request-safe"}
+            status_code = 200
+            request_id = "request-safe"
+            http_response = object()
+            _response = object()
+            request = SimpleNamespace(headers={"authorization": "Bearer credential-v1"})
+
+            def parse(self):
+                return parsed
+
+            def close(self):
+                return None
+
+        FakeLegacyAPIResponse.__module__ = "openai._legacy_response"
+        FakeLegacyAPIResponse.__name__ = "LegacyAPIResponse"
+        raw_response = FakeLegacyAPIResponse()
         snapshot = self._snapshot()
         object.__setattr__(snapshot, "client", SimpleNamespace(
             chat=SimpleNamespace(
@@ -701,7 +723,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         )
         object.__setattr__(snapshot, "client", fake_client)
         guarded = providers.guard_custom_api_client(snapshot)
-        with self.assertRaisesRegex(RuntimeError, "controlled SDK failure"):
+        with self.assertRaises(providers.CustomAPIRequestError):
             guarded.chat.completions.with_raw_response.create(model="model-a")
 
         updated = custom.update_custom_api_connection(
@@ -752,7 +774,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         object.__setattr__(snapshot, "client", fake_client)
         guarded = providers.guard_custom_api_client(snapshot)
 
-        with self.assertRaisesRegex(RuntimeError, "broken stream close descriptor"):
+        with self.assertRaises(providers.CustomAPIRequestError):
             guarded.chat.completions.create(
                 model="model-a", messages=[{"role": "user", "content": "test"}]
             )
@@ -852,7 +874,8 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
             def parse(inner_self):
                 return FakeStream()
 
-        FakeRawResponse.__module__ = "openai._response"
+        FakeRawResponse.__module__ = "openai._legacy_response"
+        FakeRawResponse.__name__ = "LegacyAPIResponse"
 
         class FakeCompletions:
             def create(inner_self, **arguments):
@@ -911,6 +934,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                 return False
 
         FailingStreamingResponseContext.__module__ = "openai._response"
+        FailingStreamingResponseContext.__name__ = "APIResponse"
         fake_client = SimpleNamespace(
             chat=SimpleNamespace(
                 completions=SimpleNamespace(
@@ -1310,9 +1334,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                     )
                     if operation == "parse_close":
                         with response_context as raw_response:
-                            with self.assertRaisesRegex(
-                                RuntimeError, "controlled response parse failure"
-                            ):
+                            with self.assertRaises(providers.CustomAPIRequestError):
                                 raw_response.parse()
                             raw_response.close()
                             self.assertTrue(fake_context.closed)
@@ -1339,6 +1361,301 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                 self.assertTrue(fake_context.exited)
                 self.assertTrue(mutation_finished.is_set())
 
+
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
+    def test_actual_sdk_raw_response_parse_rejects_httpx_response_target(self):
+        payload = {
+            "id": "chatcmpl-raw-target",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "safe"},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+        requests = []
+        http_client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: (
+                    requests.append(request)
+                    or httpx.Response(200, json=payload, headers={"x-request-id": "req-raw"})
+                )
+            )
+        )
+        snapshot = self._actual_sdk_snapshot(http_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        try:
+            raw = guarded.chat.completions.with_raw_response.create(
+                model="model-a",
+                messages=[{"role": "user", "content": "raw parse target"}],
+            )
+            self.assertEqual(raw.status_code, 200)
+            self.assertEqual(raw.request_id, "req-raw")
+            self.assertEqual(raw.headers["x-request-id"], "req-raw")
+            response_type = openai._legacy_response.httpx2.Response
+            with self.assertRaisesRegex(TypeError, "Raw HTTP"):
+                raw.parse(to=response_type)
+            for attribute in ("http_response", "request", "response", "http_request"):
+                with self.subTest(attribute=attribute):
+                    with self.assertRaises(AttributeError):
+                        getattr(raw, attribute)
+        finally:
+            http_client.close()
+        self.assertEqual(len(requests), 1)
+        custom.update_custom_api_connection(
+            self.connection_id, self.payload(name="Mutation after denied raw parse")
+        )
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
+    def test_actual_sdk_streaming_response_parse_rejects_httpx_response_target(self):
+        payload = {
+            "id": "chatcmpl-streaming-raw-target",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "safe"},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+        requests = []
+        http_client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: (
+                    requests.append(request)
+                    or httpx.Response(200, json=payload, headers={"x-request-id": "req-stream"})
+                )
+            )
+        )
+        snapshot = self._actual_sdk_snapshot(http_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        try:
+            context = guarded.chat.completions.with_streaming_response.create(
+                model="model-a",
+                messages=[{"role": "user", "content": "streaming parse target"}],
+            )
+            with context as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.request_id, "req-stream")
+                self.assertEqual(response.headers["x-request-id"], "req-stream")
+                with self.assertRaisesRegex(TypeError, "Raw HTTP"):
+                    response.parse(to=openai._response.httpx2.Response)
+                for attribute in ("http_response", "request", "response", "http_request"):
+                    with self.subTest(attribute=attribute):
+                        with self.assertRaises(AttributeError):
+                            getattr(response, attribute)
+        finally:
+            http_client.close()
+        self.assertEqual(len(requests), 1)
+        custom.update_custom_api_connection(
+            self.connection_id, self.payload(name="Mutation after denied stream parse")
+        )
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
+    def test_actual_sdk_binary_file_response_is_not_returned(self):
+        requests = []
+        http_client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: (
+                    requests.append(request)
+                    or httpx.Response(
+                        200,
+                        content=b"private-binary-content",
+                        headers={"content-type": "application/octet-stream"},
+                    )
+                )
+            )
+        )
+        snapshot = self._actual_sdk_snapshot(http_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        try:
+            with self.assertRaises(providers.UnsupportedCustomAPIResponseError):
+                guarded.files.content("file-private")
+        finally:
+            http_client.close()
+        self.assertEqual(len(requests), 1)
+        self.assertNotIn("authorization", {})
+        custom.update_custom_api_connection(
+            self.connection_id, self.payload(name="Mutation after denied binary response")
+        )
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
+    def test_actual_sdk_cursor_page_is_not_returned_or_reusable(self):
+        requests = []
+        http_client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: (
+                    requests.append(request)
+                    or httpx.Response(
+                        200,
+                        json={"object": "list", "data": [], "has_more": True},
+                    )
+                )
+            )
+        )
+        snapshot = self._actual_sdk_snapshot(http_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        try:
+            with self.assertRaises(providers.UnsupportedCustomAPIResponseError):
+                guarded.files.list(limit=1)
+        finally:
+            http_client.close()
+        self.assertEqual(len(requests), 1)
+        custom.update_custom_api_connection(
+            self.connection_id, self.payload(name="Mutation after denied page")
+        )
+        with self.assertRaises(providers.StaleProviderExecutionSnapshot):
+            guarded.files.list(limit=1)
+        self.assertEqual(len(requests), 1)
+
+    def test_realtime_resource_is_not_part_of_custom_sdk_interface(self):
+        snapshot = self._snapshot()
+        realtime_connect = Mock()
+        client = SimpleNamespace(realtime=SimpleNamespace(connect=realtime_connect))
+        object.__setattr__(snapshot, "client", client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        with self.assertRaises(AttributeError):
+            _ = guarded.realtime
+        realtime_connect.assert_not_called()
+
+    def test_ordinary_resource_attributes_do_not_expose_the_sdk_client(self):
+        snapshot = self._snapshot()
+        original_client = SimpleNamespace(
+            api_key="credential-v1",
+            http_client=object(),
+            chat=SimpleNamespace(completions=SimpleNamespace(create=Mock())),
+        )
+        object.__setattr__(snapshot, "client", original_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        for expression in ("_client", "client", "api_key", "http_client", "request", "send"):
+            with self.subTest(expression=expression):
+                with self.assertRaises(AttributeError):
+                    getattr(guarded, expression)
+        with self.assertRaises(AttributeError):
+            getattr(guarded.chat, "_client")
+
+    def test_documented_same_process_reflection_limit_is_reproducible(self):
+        snapshot = self._snapshot()
+        original_client = SimpleNamespace(api_key="credential-v1")
+        object.__setattr__(snapshot, "client", original_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        # This is an explicit threat-model test, not an accepted security path:
+        # arbitrary Python in this interpreter can bypass ordinary attribute
+        # guards. The supported boundary assumes callers cannot execute such
+        # reflection against application objects.
+        recovered = object.__getattribute__(
+            guarded, "_AuthorizedSDKResource__resource"
+        )
+        self.assertIs(recovered, original_client)
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
+    def test_actual_sdk_error_does_not_retain_credential_bearing_http_objects(self):
+        requests = []
+        http_client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: (
+                    requests.append(request)
+                    or httpx.Response(
+                        401,
+                        json={"error": {"message": "credential-v1 must not escape"}},
+                    )
+                )
+            )
+        )
+        snapshot = self._actual_sdk_snapshot(http_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        try:
+            with self.assertRaises(providers.CustomAPIRequestError) as captured:
+                guarded.chat.completions.create(
+                    model="model-a",
+                    messages=[{"role": "user", "content": "trigger sanitized API error"}],
+                )
+        finally:
+            http_client.close()
+        error = captured.exception
+        self.assertNotIn("credential-v1", str(error))
+        self.assertFalse(hasattr(error, "request"))
+        self.assertFalse(hasattr(error, "response"))
+        self.assertIsNone(error.__context__)
+        self.assertIsNone(error.__cause__)
+        self.assertEqual(error.status_code, 401)
+        self.assertEqual(len(requests), 1)
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
+    def test_async_openai_client_is_not_an_exposed_dispatch_surface(self):
+        requests = []
+        async_http_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: (
+                    requests.append(request)
+                    or httpx.Response(200, json={"data": []})
+                )
+            )
+        )
+        async_client = AsyncOpenAI(
+            api_key="credential-v1",
+            base_url="https://api.example.com/v1",
+            http_client=async_http_client,
+            max_retries=0,
+        )
+        snapshot = self._snapshot()
+        object.__setattr__(snapshot, "client", async_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        try:
+            with self.assertRaises(providers.UnsupportedCustomAPIResponseError):
+                guarded.chat.completions.create(
+                    model="model-a",
+                    messages=[{"role": "user", "content": "async is not exposed"}],
+                )
+            with self.assertRaises(providers.UnsupportedCustomAPIResponseError):
+                guarded.chat.completions.with_raw_response.create(
+                    model="model-a",
+                    messages=[{"role": "user", "content": "async raw is not exposed"}],
+                )
+        finally:
+            import asyncio
+            asyncio.run(async_client.close())
+        self.assertEqual(requests, [])
+
+    def test_safe_nested_models_and_detached_response_values_remain_supported(self):
+        class SafeModel(openai.BaseModel):
+            label: str
+            count: int
+
+        self.assertTrue(providers._is_supported_sdk_value(
+            SafeModel(label="safe", count=3)
+        ))
+        self.assertTrue(providers._is_supported_sdk_value(
+            {"label": "safe", "items": [1, "two", None]}
+        ))
+        self.assertFalse(providers._is_supported_sdk_value(
+            {"nested": httpx.Response(200, headers={"authorization": "Bearer secret"})}
+        ))
 
 if __name__ == "__main__":
     unittest.main()
