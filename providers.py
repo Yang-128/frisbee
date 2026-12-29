@@ -588,7 +588,14 @@ def _copy_response_headers(resource):
 
 
 def _close_sdk_response(value):
-    """Close a known HTTP response without exposing it to the caller."""
+    """Close known deferred or HTTP response objects without exposing them."""
+    if asyncio.iscoroutine(value):
+        try:
+            value.close()
+        except BaseException:
+            pass
+        return
+
     response = None
     value_type = type(value)
     if isinstance(value, httpx.Response):
@@ -606,7 +613,11 @@ def _close_sdk_response(value):
             response = object.__getattribute__(value, "http_response")
         except BaseException:
             response = None
-    if isinstance(response, httpx.Response):
+
+    if isinstance(response, httpx.Response) or (
+        type(response).__name__ == "Response"
+        and type(response).__module__.startswith("httpx")
+    ):
         try:
             response.close()
         except BaseException:
