@@ -444,10 +444,7 @@ def _is_openai_api_response(value):
     value_type = type(value)
     return (
         value_type.__module__ in {"openai._legacy_response", "openai._response"}
-        and (
-            value_type.__name__ in {"LegacyAPIResponse", "APIResponse", "AsyncAPIResponse"}
-            or value_type.__name__.endswith("APIResponse")
-        )
+        and value_type.__name__.endswith("APIResponse")
     )
 
 
@@ -456,17 +453,16 @@ def _is_openai_page(value):
     if not value_type.__module__.startswith("openai"):
         return False
     name = value_type.__name__.lower()
-    if "page" in name or "paginator" in name:
-        return True
-    # SDK page classes retain their originating client and deferred request
-    # helpers. This also catches generated/custom page subclasses.
-    return callable(getattr(value, "get_next_page", None)) or callable(
-        getattr(value, "iter_pages", None)
+    return (
+        "page" in name
+        or "paginator" in name
+        or callable(getattr(value, "get_next_page", None))
+        or callable(getattr(value, "iter_pages", None))
     )
 
 
 def _is_supported_sdk_value(value, active=None, depth=0):
-    """Allow detached response data only; client-bearing SDK types fail closed."""
+    """Allow detached data values; client-bearing SDK objects fail closed."""
     if depth > 40:
         return False
     value_type = type(value)
@@ -474,10 +470,14 @@ def _is_supported_sdk_value(value, active=None, depth=0):
         return True
     if isinstance(value, (httpx.Response, httpx.Request)):
         return False
-    if value_type.__module__ == "openai._legacy_response" and value_type.__name__ == "HttpxBinaryResponseContent":
+    if (
+        value_type.__module__ == "openai._legacy_response"
+        and value_type.__name__ == "HttpxBinaryResponseContent"
+    ):
         return False
     if _is_openai_api_response(value) or _is_openai_page(value):
         return False
+
     if value_type in (list, tuple):
         active = active if active is not None else set()
         marker = id(value)
@@ -488,6 +488,7 @@ def _is_supported_sdk_value(value, active=None, depth=0):
             return all(_is_supported_sdk_value(item, active, depth + 1) for item in value)
         finally:
             active.remove(marker)
+
     if value_type is dict:
         active = active if active is not None else set()
         marker = id(value)
@@ -502,6 +503,7 @@ def _is_supported_sdk_value(value, active=None, depth=0):
             )
         finally:
             active.remove(marker)
+
     if isinstance(value, OpenAIBaseModel):
         active = active if active is not None else set()
         marker = id(value)
@@ -509,14 +511,12 @@ def _is_supported_sdk_value(value, active=None, depth=0):
             return False
         active.add(marker)
         try:
-            data = vars(value)
             if not all(
                 isinstance(key, str)
                 and _is_supported_sdk_value(item, active, depth + 1)
-                for key, item in data.items()
+                for key, item in vars(value).items()
             ):
                 return False
-            # Pydantic v2 stores private attributes and extras separately.
             private = getattr(value, "__pydantic_private__", None)
             extra = getattr(value, "__pydantic_extra__", None)
             if private is not None and not _is_supported_sdk_value(private, active, depth + 1):
@@ -528,36 +528,38 @@ def _is_supported_sdk_value(value, active=None, depth=0):
             return False
         finally:
             active.remove(marker)
+
     return False
 
 
 def _safe_sdk_error_info(error):
-    """Copy non-sensitive error metadata without retaining the exception object."""
+    """Copy safe metadata without retaining the SDK exception or its response."""
     status_code = None
     try:
-        candidate = getattr(error, "status_code", None)
-        if type(candidate) is int:
-            status_code = candidate
+        value = getattr(error, "status_code", None)
+        if type(value) is int:
+            status_code = value
     except BaseException:
         pass
     return (type(error).__name__, status_code)
 
 
 def _raise_sanitized_sdk_error(info):
-    """Raise after the SDK exception handler has ended so no response is chained."""
+    """Raise after the original error handler ended; do not chain SDK state."""
     error_type, status_code = info
     raise CustomAPIRequestError(error_type, status_code) from None
 
 
 def _is_control_exception(error):
-    return isinstance(
-        error,
-        (asyncio.CancelledError, KeyboardInterrupt, SystemExit, GeneratorExit),
-    )
+    return isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit, GeneratorExit))
+
+
+def _raise_control_exception(error_type):
+    raise error_type()
 
 
 def _validate_safe_parse_target(args, kwargs):
-    """Reject parse targets that can return an HTTP capability or unknown object."""
+    """Reject parse targets that can expose an HTTP request/response capability."""
     if args or set(kwargs) - {"to"}:
         raise TypeError("Custom API response parsing accepts only a safe parse target.")
     target = kwargs.get("to")
@@ -567,21 +569,17 @@ def _validate_safe_parse_target(args, kwargs):
         raise TypeError("Custom API response parsing requires a supported type target.")
     if target.__name__ in {"Response", "Request"} and target.__module__.startswith("httpx"):
         raise TypeError("Raw HTTP request and response parse targets are not exposed.")
-    try:
-        if issubclass(target, (httpx.Response, httpx.Request)):
-            raise TypeError("Raw HTTP request and response parse targets are not exposed.")
-        if target in (dict, list, str, int, float):
-            return
-        if issubclass(target, OpenAIBaseModel):
-            return
-    except TypeError as error:
-        if "not exposed" in str(error):
-            raise
+    if issubclass(target, (httpx.Response, httpx.Request)):
+        raise TypeError("Raw HTTP request and response parse targets are not exposed.")
+    if target in (dict, list, str, int, float):
+        return
+    if issubclass(target, OpenAIBaseModel):
+        return
     raise TypeError("Custom API response parsing supports only detached data-model targets.")
 
 
 def _copy_response_headers(resource):
-    """Copy response headers into detached string data."""
+    """Return detached header values, not an HTTPX headers/request/response object."""
     try:
         headers = getattr(resource, "headers")
         return {str(key): str(value) for key, value in headers.items()}
@@ -590,7 +588,7 @@ def _copy_response_headers(resource):
 
 
 def _close_sdk_response(value):
-    """Close a known raw HTTP response without ever returning it to the caller."""
+    """Close a known HTTP response without exposing it to the caller."""
     response = None
     value_type = type(value)
     if isinstance(value, httpx.Response):
@@ -642,6 +640,453 @@ class _AuthorizedStreamingParse:
         return object.__getattribute__(self, name)
 
     def __call__(self, *args, **kwargs):
+        owner = object.__getattribute__(self, "_AuthorizedStreamingParse__owner")
+        callback = object.__getattribute__(self, "_AuthorizedStreamingParse__callback")
+        try:
+            _validate_safe_parse_target(args, kwargs)
+        except TypeError:
+            resource = object.__getattribute__(owner, "_AuthorizedStreamingResult__resource")
+            _close_sdk_response(resource)
+            type(owner)._release_after_operation(owner)
+            raise
+
+        failure = None
+        control_exception = None
+        try:
+            parsed = callback(*args, **kwargs)
+        except BaseException as error:
+            if _is_control_exception(error):
+                control_exception = type(error)
+            else:
+                failure = _safe_sdk_error_info(error)
+            _close_sdk_response(
+                object.__getattribute__(owner, "_AuthorizedStreamingResult__resource")
+            )
+            type(owner)._release_after_operation(owner)
+
+        if control_exception is not None:
+            _raise_control_exception(control_exception)
+        if failure is not None:
+            _raise_sanitized_sdk_error(failure)
+
+        if _is_openai_stream(parsed):
+            lock = object.__getattribute__(owner, "_AuthorizedStreamingResult__release_lock")
+            with lock:
+                context_owns_lease = (
+                    object.__getattribute__(owner, "_AuthorizedStreamingResult__context_managed")
+                    and object.__getattribute__(owner, "_AuthorizedStreamingResult__context_entered")
+                )
+            if context_owns_lease:
+                return _AuthorizedStreamingResult(parsed, _NoOpProviderLease())
+            lease = type(owner)._transfer_lease(owner)
+            return _AuthorizedStreamingResult(parsed, lease)
+
+        if not _is_supported_sdk_value(parsed):
+            _close_sdk_response(parsed)
+            type(owner)._release_after_operation(owner)
+            raise UnsupportedCustomAPIResponseError(
+                "The custom API response parser returned an unsupported object."
+            )
+        type(owner)._release_after_operation(owner)
+        return parsed
+
+
+
+
+class _AuthorizedStreamingResult:
+    """Lease-owning stream/response wrapper with no raw SDK object accessor."""
+
+    __slots__ = (
+        "_AuthorizedStreamingResult__resource",
+        "_AuthorizedStreamingResult__context_manager",
+        "_AuthorizedStreamingResult__lease",
+        "_AuthorizedStreamingResult__context_managed",
+        "_AuthorizedStreamingResult__context_entered",
+        "_AuthorizedStreamingResult__released",
+        "_AuthorizedStreamingResult__release_lock",
+    )
+
+    def __init__(self, resource, lease, *, context_managed=False):
+        object.__setattr__(self, "_AuthorizedStreamingResult__resource", resource)
+        object.__setattr__(self, "_AuthorizedStreamingResult__context_manager", resource)
+        object.__setattr__(self, "_AuthorizedStreamingResult__lease", lease)
+        object.__setattr__(self, "_AuthorizedStreamingResult__context_managed", bool(context_managed))
+        object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+        object.__setattr__(self, "_AuthorizedStreamingResult__released", False)
+        object.__setattr__(self, "_AuthorizedStreamingResult__release_lock", threading.Lock())
+
+    def __getattribute__(self, name):
+        if name.startswith("_") and name not in {
+            "__class__", "__enter__", "__exit__", "__aenter__", "__aexit__",
+            "__iter__", "__aiter__", "__repr__", "__str__",
+        }:
+            raise AttributeError("Internal streaming response state is not exposed.")
+        return object.__getattribute__(self, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith("_"):
+            raise AttributeError("Internal streaming response state is immutable.")
+        object.__setattr__(self, name, value)
+
+    def _transfer_lease(self):
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            if object.__getattribute__(self, "_AuthorizedStreamingResult__released"):
+                raise RuntimeError("The streaming execution lease was already released.")
+            object.__setattr__(self, "_AuthorizedStreamingResult__released", True)
+            return object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
+
+    def _release_lease(self, exc_info=(None, None, None)):
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            if object.__getattribute__(self, "_AuthorizedStreamingResult__released"):
+                return
+            object.__setattr__(self, "_AuthorizedStreamingResult__released", True)
+            lease = object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
+        lease.__exit__(*exc_info)
+
+    def _release_after_operation(self, exc_info=(None, None, None)):
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            context_owns_lease = (
+                object.__getattribute__(self, "_AuthorizedStreamingResult__context_managed")
+                and object.__getattribute__(self, "_AuthorizedStreamingResult__context_entered")
+            )
+        if not context_owns_lease:
+            type(self)._release_lease(self, exc_info)
+
+    def __getattr__(self, name):
+        if not isinstance(name, str) or name.startswith("_"):
+            raise AttributeError("Private response attributes are not exposed.")
+        resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+        if name == "parse":
+            return _AuthorizedStreamingParse(self, getattr(resource, name))
+        if name == "headers":
+            return _copy_response_headers(resource)
+        if name == "status_code":
+            value = getattr(resource, name)
+            if type(value) is not int:
+                raise AttributeError("Streaming response status is unavailable.")
+            return value
+        if name == "request_id":
+            value = getattr(resource, name)
+            if value is not None and not isinstance(value, str):
+                raise AttributeError("Streaming response request ID is unavailable.")
+            return value
+        raise AttributeError(
+            f"Streaming response attribute {name!r} is not exposed."
+        )
+
+
+
+    def __enter__(self):
+        context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
+        try:
+            enter = getattr(context_manager, "__enter__", None)
+            entered = enter() if callable(enter) else None
+            if entered is not None:
+                object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
+            lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+            with lock:
+                object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
+            return self
+        except BaseException as error:
+            type(self)._release_lease(self, (type(error), error, error.__traceback__))
+            raise
+
+    def __exit__(self, exc_type, exc, traceback):
+        context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
+        release_info = (exc_type, exc, traceback)
+        try:
+            exit_method = getattr(context_manager, "__exit__", None)
+            return exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+        except BaseException as error:
+            release_info = (type(error), error, error.__traceback__)
+            raise
+        finally:
+            lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+            with lock:
+                object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+            type(self)._release_lease(self, release_info)
+
+    async def __aenter__(self):
+        context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
+        try:
+            enter = getattr(context_manager, "__aenter__", None)
+            entered = await enter() if callable(enter) else None
+            if entered is not None:
+                object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
+            lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+            with lock:
+                object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
+            return self
+        except BaseException as error:
+            type(self)._release_lease(self, (type(error), error, error.__traceback__))
+            raise
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
+        release_info = (exc_type, exc, traceback)
+        try:
+            exit_method = getattr(context_manager, "__aexit__", None)
+            return await exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+        except BaseException as error:
+            release_info = (type(error), error, error.__traceback__)
+            raise
+        finally:
+            lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+            with lock:
+                object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+            type(self)._release_lease(self, release_info)
+
+    def __iter__(self):
+        resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+        failure = None
+        control_exception = None
+        try:
+            for item in resource:
+                if not _is_supported_sdk_value(item):
+                    raise UnsupportedCustomAPIResponseError(
+                        "The custom API stream yielded an unsupported object."
+                    )
+                yield item
+        except UnsupportedCustomAPIResponseError:
+            raise
+        except BaseException as error:
+            if _is_control_exception(error):
+                control_exception = type(error)
+            else:
+                failure = _safe_sdk_error_info(error)
+        finally:
+            try:
+                close = getattr(resource, "close", None)
+                if callable(close):
+                    close()
+            except BaseException:
+                pass
+            type(self)._release_after_operation(self)
+        if control_exception is not None:
+            _raise_control_exception(control_exception)
+        if failure is not None:
+            _raise_sanitized_sdk_error(failure)
+
+
+
+    def __aiter__(self):
+        async def iterate():
+            resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+            failure = None
+            control_exception = None
+            try:
+                async for item in resource:
+                    if not _is_supported_sdk_value(item):
+                        raise UnsupportedCustomAPIResponseError(
+                            "The custom API stream yielded an unsupported object."
+                        )
+                    yield item
+            except UnsupportedCustomAPIResponseError:
+                raise
+            except BaseException as error:
+                if _is_control_exception(error):
+                    control_exception = type(error)
+                else:
+                    failure = _safe_sdk_error_info(error)
+            finally:
+                try:
+                    close = getattr(resource, "aclose", None)
+                    if callable(close):
+                        await close()
+                    else:
+                        sync_close = getattr(resource, "close", None)
+                        if callable(sync_close):
+                            sync_close()
+                except BaseException:
+                    pass
+                type(self)._release_after_operation(self)
+            if control_exception is not None:
+                _raise_control_exception(control_exception)
+            if failure is not None:
+                _raise_sanitized_sdk_error(failure)
+        return iterate()
+
+
+
+    def close(self, exc_info=(None, None, None)):
+        resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+        try:
+            close = getattr(resource, "close", None)
+            if callable(close):
+                close()
+        except BaseException as error:
+            type(self)._release_after_operation(self, (type(error), error, error.__traceback__))
+            raise
+        else:
+            type(self)._release_after_operation(self, exc_info)
+
+    async def aclose(self, exc_info=(None, None, None)):
+        resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+        try:
+            close = getattr(resource, "aclose", None)
+            if callable(close):
+                await close()
+            else:
+                sync_close = getattr(resource, "close", None)
+                if callable(sync_close):
+                    sync_close()
+        except BaseException as error:
+            type(self)._release_after_operation(self, (type(error), error, error.__traceback__))
+            raise
+        else:
+            type(self)._release_after_operation(self, exc_info)
+
+    def __del__(self):
+        try:
+            type(self)._release_lease(self)
+        except BaseException:
+            pass
+
+
+class _AuthorizedRawResponse:
+    """Safe parsed-response facade; never returns the SDK APIResponse/client."""
+
+    __slots__ = (
+        "_AuthorizedRawResponse__resource",
+        "_AuthorizedRawResponse__lease",
+        "_AuthorizedRawResponse__released",
+        "_AuthorizedRawResponse__release_lock",
+    )
+    _SAFE_FIELDS = frozenset({"headers", "status_code", "request_id"})
+
+    def __init__(self, resource, lease):
+        object.__setattr__(self, "_AuthorizedRawResponse__resource", resource)
+        object.__setattr__(self, "_AuthorizedRawResponse__lease", lease)
+        object.__setattr__(self, "_AuthorizedRawResponse__released", False)
+        object.__setattr__(self, "_AuthorizedRawResponse__release_lock", threading.Lock())
+
+    def __getattribute__(self, name):
+        if name.startswith("_") and name not in {"__class__", "__repr__", "__str__"}:
+            raise AttributeError("Internal raw-response state is not exposed.")
+        return object.__getattribute__(self, name)
+
+    def __getattr__(self, name):
+        resource = object.__getattribute__(self, "_AuthorizedRawResponse__resource")
+        if name == "headers":
+            return _copy_response_headers(resource)
+        if name == "status_code":
+            value = getattr(resource, name)
+            if type(value) is not int:
+                raise AttributeError("Raw response status is unavailable.")
+            return value
+        if name == "request_id":
+            value = getattr(resource, name)
+            if value is not None and not isinstance(value, str):
+                raise AttributeError("Raw response request ID is unavailable.")
+            return value
+        raise AttributeError(f"Raw response attribute {name!r} is not exposed.")
+
+
+
+    def _release(self, exc_info=(None, None, None)):
+        lock = object.__getattribute__(self, "_AuthorizedRawResponse__release_lock")
+        with lock:
+            if object.__getattribute__(self, "_AuthorizedRawResponse__released"):
+                return
+            object.__setattr__(self, "_AuthorizedRawResponse__released", True)
+            lease = object.__getattribute__(self, "_AuthorizedRawResponse__lease")
+        lease.__exit__(*exc_info)
+
+    def parse(self, *args, **kwargs):
+        resource = object.__getattribute__(self, "_AuthorizedRawResponse__resource")
+        try:
+            _validate_safe_parse_target(args, kwargs)
+        except TypeError:
+            _close_sdk_response(resource)
+            type(self)._release(self)
+            raise
+
+        failure = None
+        control_exception = None
+        try:
+            parsed = resource.parse(*args, **kwargs)
+        except BaseException as error:
+            if _is_control_exception(error):
+                control_exception = type(error)
+            else:
+                failure = _safe_sdk_error_info(error)
+            _close_sdk_response(resource)
+            type(self)._release(self)
+
+        if control_exception is not None:
+            _raise_control_exception(control_exception)
+        if failure is not None:
+            _raise_sanitized_sdk_error(failure)
+
+        if _is_openai_stream(parsed):
+            lock = object.__getattribute__(self, "_AuthorizedRawResponse__release_lock")
+            with lock:
+                if object.__getattribute__(self, "_AuthorizedRawResponse__released"):
+                    raise RuntimeError("The raw-response execution lease was already released.")
+                object.__setattr__(self, "_AuthorizedRawResponse__released", True)
+                lease = object.__getattribute__(self, "_AuthorizedRawResponse__lease")
+            return _AuthorizedStreamingResult(parsed, lease)
+
+        if not _is_supported_sdk_value(parsed):
+            _close_sdk_response(parsed)
+            _close_sdk_response(resource)
+            type(self)._release(self)
+            raise UnsupportedCustomAPIResponseError(
+                "The custom API response parser returned an unsupported object."
+            )
+        type(self)._release(self)
+        return parsed
+
+
+
+    def close(self):
+        resource = object.__getattribute__(self, "_AuthorizedRawResponse__resource")
+        try:
+            close = getattr(resource, "close", None)
+            if callable(close):
+                close()
+        finally:
+            type(self)._release(self)
+
+    def __del__(self):
+        try:
+            type(self)._release(self)
+        except BaseException:
+            pass
+
+
+class _AuthorizedCallable:
+    """Callable SDK operation with lifecycle admission and hidden bound method."""
+
+    __slots__ = (
+        "_AuthorizedCallable__callback",
+        "_AuthorizedCallable__authorize",
+        "_AuthorizedCallable__streaming_response",
+        "_AuthorizedCallable__raw_response",
+        "_AuthorizedCallable__derived_resource",
+        "_AuthorizedCallable__local",
+    )
+
+    def __init__(
+        self, callback, authorize, *, streaming_response=False,
+        raw_response=False, derived_resource=False, local=False,
+    ):
+        object.__setattr__(self, "_AuthorizedCallable__callback", callback)
+        object.__setattr__(self, "_AuthorizedCallable__authorize", authorize)
+        object.__setattr__(self, "_AuthorizedCallable__streaming_response", streaming_response)
+        object.__setattr__(self, "_AuthorizedCallable__raw_response", raw_response)
+        object.__setattr__(self, "_AuthorizedCallable__derived_resource", derived_resource)
+        object.__setattr__(self, "_AuthorizedCallable__local", local)
+
+    def __getattribute__(self, name):
+        if name.startswith("_") and name not in {"__class__", "__call__", "__repr__", "__str__"}:
+            raise AttributeError("Internal provider operation state is not exposed.")
+        return object.__getattribute__(self, name)
+
+    def __call__(self, *args, **kwargs):
         callback = object.__getattribute__(self, "_AuthorizedCallable__callback")
         authorize = object.__getattribute__(self, "_AuthorizedCallable__authorize")
         streaming_response = object.__getattribute__(self, "_AuthorizedCallable__streaming_response")
@@ -650,11 +1095,10 @@ class _AuthorizedStreamingParse:
         local = object.__getattribute__(self, "_AuthorizedCallable__local")
         if local:
             return callback(*args, **kwargs)
-        if derived_resource:
-            if args or set(kwargs) - {"timeout", "max_retries"}:
-                raise TypeError(
-                    "Custom API client options may only change timeout and max_retries."
-                )
+        if derived_resource and (args or set(kwargs) - {"timeout", "max_retries"}):
+            raise TypeError(
+                "Custom API client options may only change timeout and max_retries."
+            )
 
         lease = authorize()
         lease.__enter__()
@@ -670,7 +1114,7 @@ class _AuthorizedStreamingParse:
 
         if control_exception is not None:
             lease.__exit__(None, None, None)
-            raise control_exception()
+            _raise_control_exception(control_exception)
         if failure is not None:
             lease.__exit__(None, None, None)
             _raise_sanitized_sdk_error(failure)
@@ -731,6 +1175,8 @@ class _AuthorizedStreamingParse:
 
         lease.__exit__(None, None, None)
         return result
+
+
 
 
 
