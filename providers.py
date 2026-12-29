@@ -646,10 +646,34 @@ def _close_sdk_response(value):
 class _NoOpProviderLease:
     """Sentinel lease used when an entered response context owns the real lease."""
 
-    __slots__ = ()
+    __slots__ = ("_NoOpProviderLease__owner",)
+
+    def __init__(self, owner):
+        object.__setattr__(self, "_NoOpProviderLease__owner", owner)
+
+    def assert_active(self):
+        owner = object.__getattribute__(self, "_NoOpProviderLease__owner")
+        lock = object.__getattribute__(
+            owner, "_AuthorizedStreamingResult__release_lock"
+        )
+        with lock:
+            active = (
+                object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__context_entered"
+                )
+                and not object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__released"
+                )
+            )
+        if not active:
+            raise RuntimeError(
+                "The streaming response context has ended; its stream is no longer usable."
+            )
 
     def __exit__(self, exc_type=None, exc=None, traceback=None):
         return False
+
+
 
 
 class _AuthorizedStreamingParse:
@@ -672,6 +696,7 @@ class _AuthorizedStreamingParse:
     def __call__(self, *args, **kwargs):
         owner = object.__getattribute__(self, "_AuthorizedStreamingParse__owner")
         callback = object.__getattribute__(self, "_AuthorizedStreamingParse__callback")
+        type(owner)._ensure_active(owner)
         try:
             _validate_safe_parse_target(args, kwargs)
         except TypeError:
@@ -707,7 +732,7 @@ class _AuthorizedStreamingParse:
                     and object.__getattribute__(owner, "_AuthorizedStreamingResult__context_entered")
                 )
             if context_owns_lease:
-                return _AuthorizedStreamingResult(parsed, _NoOpProviderLease())
+                return _AuthorizedStreamingResult(parsed, _NoOpProviderLease(owner))
             lease = type(owner)._transfer_lease(owner)
             return _AuthorizedStreamingResult(parsed, lease)
 
@@ -775,6 +800,20 @@ class _AuthorizedStreamingResult:
             lease = object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
         lease.__exit__(*exc_info)
 
+    def _ensure_active(self):
+        lease = object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
+        checker = getattr(lease, "assert_active", None)
+        if callable(checker):
+            checker()
+            return
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            released = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__released"
+            )
+        if released:
+            raise RuntimeError("The streaming execution lease has already been released.")
+
     def _release_after_operation(self, exc_info=(None, None, None)):
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
@@ -810,7 +849,22 @@ class _AuthorizedStreamingResult:
 
 
     def __enter__(self):
-        context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            if (
+                object.__getattribute__(self, "_AuthorizedStreamingResult__released")
+                or object.__getattribute__(self, "_AuthorizedStreamingResult__context_entered")
+            ):
+                raise RuntimeError(
+                    "The streaming response context cannot be entered more than once."
+                )
+            # Reserve the one-shot entry before invoking the SDK's deferred
+            # request callback. A failed entry must never be retryable.
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
+
+        context_manager = object.__getattribute__(
+            self, "_AuthorizedStreamingResult__context_manager"
+        )
         entered = None
         failure = None
         control_exception = None
@@ -822,16 +876,17 @@ class _AuthorizedStreamingResult:
                 control_exception = type(error)
             else:
                 failure = _safe_sdk_error_info(error)
+
         if control_exception is not None or failure is not None:
+            with lock:
+                object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
             type(self)._release_lease(self)
             if control_exception is not None:
                 _raise_control_exception(control_exception)
             _raise_sanitized_sdk_error(failure)
+
         if entered is not None:
             object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
-        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
-        with lock:
-            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
         return self
 
     def __exit__(self, exc_type, exc, traceback):
@@ -859,7 +914,20 @@ class _AuthorizedStreamingResult:
         return result
 
     async def __aenter__(self):
-        context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            if (
+                object.__getattribute__(self, "_AuthorizedStreamingResult__released")
+                or object.__getattribute__(self, "_AuthorizedStreamingResult__context_entered")
+            ):
+                raise RuntimeError(
+                    "The streaming response context cannot be entered more than once."
+                )
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
+
+        context_manager = object.__getattribute__(
+            self, "_AuthorizedStreamingResult__context_manager"
+        )
         entered = None
         failure = None
         control_exception = None
@@ -871,16 +939,17 @@ class _AuthorizedStreamingResult:
                 control_exception = type(error)
             else:
                 failure = _safe_sdk_error_info(error)
+
         if control_exception is not None or failure is not None:
+            with lock:
+                object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
             type(self)._release_lease(self)
             if control_exception is not None:
                 _raise_control_exception(control_exception)
             _raise_sanitized_sdk_error(failure)
+
         if entered is not None:
             object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
-        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
-        with lock:
-            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
         return self
 
     async def __aexit__(self, exc_type, exc, traceback):
@@ -908,6 +977,7 @@ class _AuthorizedStreamingResult:
         return result
 
     def __iter__(self):
+        type(self)._ensure_active(self)
         resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
         failure = None
         control_exception = None
@@ -938,10 +1008,9 @@ class _AuthorizedStreamingResult:
         if failure is not None:
             _raise_sanitized_sdk_error(failure)
 
-
-
     def __aiter__(self):
         async def iterate():
+            type(self)._ensure_active(self)
             resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
             failure = None
             control_exception = None
@@ -976,8 +1045,6 @@ class _AuthorizedStreamingResult:
             if failure is not None:
                 _raise_sanitized_sdk_error(failure)
         return iterate()
-
-
 
     def close(self, exc_info=(None, None, None)):
         resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
@@ -1070,6 +1137,13 @@ class _AuthorizedRawResponse:
 
 
 
+    def _ensure_active(self):
+        lock = object.__getattribute__(self, "_AuthorizedRawResponse__release_lock")
+        with lock:
+            released = object.__getattribute__(self, "_AuthorizedRawResponse__released")
+        if released:
+            raise RuntimeError("The raw-response execution lease has already been released.")
+
     def _release(self, exc_info=(None, None, None)):
         lock = object.__getattribute__(self, "_AuthorizedRawResponse__release_lock")
         with lock:
@@ -1080,6 +1154,7 @@ class _AuthorizedRawResponse:
         lease.__exit__(*exc_info)
 
     def parse(self, *args, **kwargs):
+        type(self)._ensure_active(self)
         resource = object.__getattribute__(self, "_AuthorizedRawResponse__resource")
         try:
             _validate_safe_parse_target(args, kwargs)
