@@ -1357,8 +1357,10 @@ class _AuthorizedCallable:
         if kwargs.get("stream") is True:
             _close_sdk_response(result)
             lease.__exit__(None, None, None)
+            result_type = type(result)
             raise UnsupportedCustomAPIResponseError(
-                "The SDK did not return a recognized streaming response."
+                "The SDK did not return a recognized streaming response "
+                f"({result_type.__module__}.{result_type.__qualname__})."
             )
 
         if not _is_supported_sdk_value(result):
