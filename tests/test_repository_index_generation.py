@@ -28,6 +28,7 @@ class RepositoryIndexGenerationTests(unittest.TestCase):
             (root / "src" / "main.py").write_text("value = 1\n", encoding="utf-8")
             (root / "docs" / "guide.md").write_text("guide\n", encoding="utf-8")
             (root / ".env").write_text("TOKEN=not-for-index\n", encoding="utf-8")
+            (root / "api_debug.log").write_text("runtime diagnostic data\n", encoding="utf-8")
             (root / "node_modules" / "library.js").write_text("secret\n", encoding="utf-8")
             (external / "only-via-directory-link.py").write_text("secret = True\n", encoding="utf-8")
             (root / "src" / "file-link.py").symlink_to(root / "src" / "main.py")
@@ -54,6 +55,7 @@ class RepositoryIndexGenerationTests(unittest.TestCase):
                 self.assertNotIn("src/directory-link", inventoried)
                 self.assertNotIn("src/directory-link/only-via-directory-link.py", inventoried)
                 self.assertNotIn(".env", inventoried)
+                self.assertNotIn("api_debug.log", inventoried)
                 self.assertNotIn("node_modules/library.js", inventoried)
 
     def test_python_test_method_is_attributed_to_its_actual_class(self):

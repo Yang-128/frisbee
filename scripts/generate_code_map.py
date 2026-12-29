@@ -18,7 +18,7 @@ EXCLUDED_PARTS = {
     "gen", ".pytest_cache", ".mypy_cache",
 }
 EXCLUDED_NAMES = {
-    ".env", "conversations.db", "google_calendar_token.json",
+    ".env", "api_debug.log", "conversations.db", "google_calendar_token.json",
     "google_oauth_state.json", "pending_calendar_events.json",
     "pending_gmail_messages.json", ".DS_Store",
 }

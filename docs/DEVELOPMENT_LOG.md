@@ -1,3 +1,11 @@
+## 2026-12-28 — Exclude runtime chat diagnostics from no-Git source indexes
+
+- The production Coding worker runs the repository index generator from a commit-pinned source archive without `.git` metadata. A chat regression writes `api_debug.log` during the full in-image test suite; the no-Git snapshot enumerator previously misclassified that runtime diagnostic as source code and failed the repository-index purpose test.
+- Added `api_debug.log` to the generated-index exclusion set and extended the no-Git snapshot fixture to prove runtime logs are excluded. Git-backed developer inventory remains based on tracked files.
+- Validation will be rerun on both Python versions and both worker-image architectures; the previous exact-head AMD64 image test identified this no-Git inventory defect.
+
+---
+
 ## 2026-12-28 — PR #173 integration security remediation
 
 - Restricted derived `with_options()` to `timeout` and `max_retries`; attempts to override the profile endpoint, API key, HTTP client or authorization headers are rejected before the SDK derives another client.
