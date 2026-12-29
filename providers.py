@@ -444,16 +444,12 @@ def _is_openai_api_response(value):
     value_type = type(value)
     if (
         value_type.__module__ == "openai._response"
-        and value_type.__name__ in {
-            "ResponseContextManager", "AsyncResponseContextManager",
-        }
+        and value_type.__name__ == "ResponseContextManager"
     ):
         return True
     return (
         value_type.__module__ in {"openai._legacy_response", "openai._response"}
-        and value_type.__name__ in {
-            "LegacyAPIResponse", "APIResponse", "AsyncAPIResponse",
-        }
+        and value_type.__name__ in {"LegacyAPIResponse", "APIResponse"}
     )
 
 
@@ -601,6 +597,19 @@ def _copy_response_headers(resource):
 
 def _close_sdk_response(value):
     """Close known deferred or HTTP response objects without exposing them."""
+    value_type = type(value)
+    if (
+        value_type.__module__ == "openai._response"
+        and value_type.__name__ == "AsyncResponseContextManager"
+    ):
+        try:
+            pending = object.__getattribute__(value, "_api_request")
+            if asyncio.iscoroutine(pending):
+                pending.close()
+        except BaseException:
+            pass
+        return
+
     if asyncio.iscoroutine(value):
         try:
             value.close()

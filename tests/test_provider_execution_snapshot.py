@@ -1648,6 +1648,11 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                     model="model-a",
                     messages=[{"role": "user", "content": "async raw is not exposed"}],
                 )
+            with self.assertRaises(providers.UnsupportedCustomAPIResponseError):
+                guarded.chat.completions.with_streaming_response.create(
+                    model="model-a",
+                    messages=[{"role": "user", "content": "async deferred context is not exposed"}],
+                )
         finally:
             import asyncio
             asyncio.run(async_client.close())
