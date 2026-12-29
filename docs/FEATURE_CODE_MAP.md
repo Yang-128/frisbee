@@ -62,28 +62,28 @@
 - **L159** Rolling usage event table/query: `ON usage_events(created_at);`
 - **L161** Rolling usage event table/query: `CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model`
 - **L162** Rolling usage event table/query: `ON usage_events(provider, model, created_at);`
-- **L1270** Daily quota persistence: `def record_usage(`
-- **L1292** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L1304** Daily quota table/query: `usage_daily.requests_limit`
-- **L1308** Daily quota table/query: `usage_daily.requests_remaining`
-- **L1312** Daily quota table/query: `usage_daily.requests_reset`
-- **L1316** Daily quota table/query: `usage_daily.tokens_limit`
-- **L1318** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
-- **L1322** Daily quota table/query: `usage_daily.next_replenishment_at`
-- **L1333** Rolling request event persistence: `def record_provider_request(`
-- **L1347** Rolling usage event table/query: `INSERT INTO usage_events (`
-- **L1367** Daily quota table/query: `FROM usage_daily`
-- **L1377** Daily quota table/query: `INSERT INTO usage_daily (`
-- **L1396** Daily and rolling usage aggregation: `def get_daily_usage():`
-- **L1421** Daily quota table/query: `FROM usage_daily AS u`
-- **L1439** Rolling usage event table/query: `FROM usage_events`
-- **L1446** Rolling usage event table/query: `FROM usage_events`
-- **L1458** Rolling usage event table/query: `FROM usage_events`
-- **L1636** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
-- **L1642** Turn statistics table/query: `INSERT INTO usage_turns (`
-- **L1653** Turn statistics aggregation: `def get_turn_usage():`
-- **L1674** Rolling usage event table/query: `FROM usage_events`
-- **L1689** Turn statistics table/query: `FROM usage_turns AS t`
+- **L1335** Daily quota persistence: `def record_usage(`
+- **L1357** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1369** Daily quota table/query: `usage_daily.requests_limit`
+- **L1373** Daily quota table/query: `usage_daily.requests_remaining`
+- **L1377** Daily quota table/query: `usage_daily.requests_reset`
+- **L1381** Daily quota table/query: `usage_daily.tokens_limit`
+- **L1383** Daily quota table/query: `tokens_used = usage_daily.tokens_used + excluded.tokens_used,`
+- **L1387** Daily quota table/query: `usage_daily.next_replenishment_at`
+- **L1398** Rolling request event persistence: `def record_provider_request(`
+- **L1412** Rolling usage event table/query: `INSERT INTO usage_events (`
+- **L1432** Daily quota table/query: `FROM usage_daily`
+- **L1442** Daily quota table/query: `INSERT INTO usage_daily (`
+- **L1461** Daily and rolling usage aggregation: `def get_daily_usage():`
+- **L1486** Daily quota table/query: `FROM usage_daily AS u`
+- **L1504** Rolling usage event table/query: `FROM usage_events`
+- **L1511** Rolling usage event table/query: `FROM usage_events`
+- **L1523** Rolling usage event table/query: `FROM usage_events`
+- **L1701** Turn usage persistence: `def record_turn_usage(provider, model, input_tokens, output_tokens):`
+- **L1707** Turn statistics table/query: `INSERT INTO usage_turns (`
+- **L1718** Turn statistics aggregation: `def get_turn_usage():`
+- **L1739** Rolling usage event table/query: `FROM usage_events`
+- **L1754** Turn statistics table/query: `FROM usage_turns AS t`
 
 ### Usage styling — `static/style.css`
 
@@ -175,12 +175,12 @@
 
 ### Hydrogen quota ledger and dispatch boundary — `storage.py`
 
-- **L2238** Snapshot-bound quota ledger schema: `HYDROGEN_QUOTA_SCHEMA_VERSION = 2`
-- **L2247** Atomic schema migration for evidence-bound reservations: `def _ensure_hydrogen_free_quota_schema(db):`
-- **L2415** Reservation fingerprint and earliest-expiry persistence: `def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",`
-- **L2494** Post-BEGIN IMMEDIATE evidence gate and durable dispatch marker: `def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,`
-- **L2589** Provider-reported/unknown usage settlement: `def settle_hydrogen_free_request(event_id, input_tokens):`
-- **L2626** Undispatched-reservation-only release: `def release_hydrogen_free_request(event_id):`
+- **L2303** Snapshot-bound quota ledger schema: `HYDROGEN_QUOTA_SCHEMA_VERSION = 2`
+- **L2312** Atomic schema migration for evidence-bound reservations: `def _ensure_hydrogen_free_quota_schema(db):`
+- **L2480** Reservation fingerprint and earliest-expiry persistence: `def reserve_hydrogen_free_request(project_id, *, model_id="gemini-4-hydrogen",`
+- **L2559** Post-BEGIN IMMEDIATE evidence gate and durable dispatch marker: `def dispatch_hydrogen_free_request(event_id, *, rpm_limit=None,`
+- **L2654** Provider-reported/unknown usage settlement: `def settle_hydrogen_free_request(event_id, input_tokens):`
+- **L2691** Undispatched-reservation-only release: `def release_hydrogen_free_request(event_id):`
 
 ### Coding route authorization and data boundary — `coding_routes.py`
 
@@ -198,8 +198,8 @@
 
 ### Normal Chat exclusion — `chat.py`
 
-- **L624** Extension-assessment server-side Hydrogen denial: `def decide_extensions(request: ExtensionDecisionRequest):`
-- **L683** Normal Chat server-side Hydrogen denial: `def chat(request: ChatRequest):`
+- **L625** Extension-assessment server-side Hydrogen denial: `def decide_extensions(request: ExtensionDecisionRequest):`
+- **L685** Normal Chat server-side Hydrogen denial: `def chat(request: ChatRequest):`
 
 ## Gemini 4 Hydrogen Standard Free Tier
 
