@@ -442,6 +442,10 @@ class CustomAPIRequestError(RuntimeError):
 
 def _is_openai_api_response(value):
     value_type = type(value)
+    if value_type.__module__ == "openai._legacy_response" and value_type.__name__ in {
+        "ResponseContextManager", "AsyncResponseContextManager",
+    }:
+        return True
     return (
         value_type.__module__ in {"openai._legacy_response", "openai._response"}
         and value_type.__name__.endswith("APIResponse")
