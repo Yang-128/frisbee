@@ -993,26 +993,43 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
         execute_tool = Mock(side_effect=lambda name, arguments:
             gmail_page if name == "mcp_search_gmail_messages" else "LOCAL_TIME"
         )
-        assistant_message = SimpleNamespace(
-            content="I found an inbox update.",
-            tool_calls=[],
-            model_dump=lambda exclude_none: {
-                "role": "assistant",
-                "content": "I found an inbox update.",
-            },
-        )
-        completion = SimpleNamespace(
-            usage=None,
-            choices=[SimpleNamespace(message=assistant_message)],
-        )
+        completion = ChatCompletion.model_validate({
+            "id": "chatcmpl-gmail-digest-test",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": "I found an inbox update.",
+                },
+            }],
+            "usage": None,
+        })
         captured_requests = []
+
+        def _make_legacy_response(parsed):
+            class FakeLegacyAPIResponse:
+                headers = {}
+                status_code = 200
+                request_id = "request-gmail-digest"
+
+                def parse(inner_self):
+                    return parsed
+
+            FakeLegacyAPIResponse.__module__ = "openai._legacy_response"
+            FakeLegacyAPIResponse.__name__ = "LegacyAPIResponse"
+            return FakeLegacyAPIResponse()
+
         client = SimpleNamespace(with_options=lambda **_options: client)
         client.chat = SimpleNamespace(
             completions=SimpleNamespace(
                 with_raw_response=SimpleNamespace(
                     create=lambda **arguments: (
                         captured_requests.append(arguments)
-                        or SimpleNamespace(headers={}, parse=lambda: completion)
+                        or _make_legacy_response(completion)
                     )
                 )
             )
