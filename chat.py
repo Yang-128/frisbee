@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from storage import (
     get_conversation,
+    get_chat_conversation,
     get_extension_assessment_conversation,
     ProjectScopeRequiredError,
     get_latest_user_message,
@@ -627,10 +628,20 @@ def decide_extensions(request: ExtensionDecisionRequest):
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
     try:
+        # Resolve the selected identity from local provider configuration before
+        # constructing a custom SDK client. This does not perform catalogue
+        # discovery or provider network activity.
+        model = request.model or get_provider_model(request.provider)
+        if is_developer_only_model(model):
+            raise HTTPException(
+                status_code=403,
+                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
+            )
+
         execution_snapshot = None
         if is_custom_api_provider(request.provider):
             execution_snapshot = get_custom_api_execution_snapshot(
-                request.provider, request.model or None
+                request.provider, model
             )
             if not execution_snapshot.available:
                 raise ValueError(
@@ -639,16 +650,7 @@ def decide_extensions(request: ExtensionDecisionRequest):
             model = execution_snapshot.selected_model
             client = guard_custom_api_client(execution_snapshot)
         else:
-            model = request.model or get_provider_model(request.provider)
             client = None
-
-        # Developer-only models must never enter ordinary extension assessment,
-        # including when the provider is a user-managed custom connection.
-        if is_developer_only_model(model):
-            raise HTTPException(
-                status_code=403,
-                detail="Gemini 4 Hydrogen is restricted to the eligible developer Coding Mode surface.",
-            )
 
         conversation = (
             get_extension_assessment_conversation(
@@ -723,6 +725,8 @@ def chat(request: ChatRequest):
                 retry_target_id,
                 project_key=execution_project_key_for_turn,
             )
+        except ProjectScopeRequiredError as error:
+            raise HTTPException(status_code=403, detail=str(error)) from error
         except StoredMessageContentError as error:
             raise HTTPException(
                 status_code=409,
@@ -759,21 +763,15 @@ def chat(request: ChatRequest):
                     status_code=409,
                     detail="The retry target changed before execution. Reload and retry.",
                 )
-    elif execution_project_key_for_turn:
-        try:
-            conversation = get_project_conversation(
-                request.conversation_id,
-                execution_project_key_for_turn,
-                include_documents=request.retry_without_saving,
-            )
-        except StoredMessageContentError as error:
-            raise HTTPException(
-                status_code=409,
-                detail="The persisted project transcript contains invalid or unreadable content. Reload the conversation before continuing.",
-            ) from error
     else:
         try:
-            conversation = get_conversation(request.conversation_id)
+            conversation = get_chat_conversation(
+                request.conversation_id,
+                project_key=execution_project_key_for_turn,
+                include_documents=request.retry_without_saving,
+            )
+        except ProjectScopeRequiredError as error:
+            raise HTTPException(status_code=403, detail=str(error)) from error
         except StoredMessageContentError as error:
             raise HTTPException(
                 status_code=409,
@@ -862,12 +860,15 @@ def chat(request: ChatRequest):
     # capability discovery can itself create provider clients or make
     # catalogue requests, so stale retries must be rejected before it.
     if request.retry_without_saving:
-        retry_reservation = reserve_retry_snapshot(
-            request.conversation_id,
-            retry_target_id,
-            project_key=execution_project_key_for_turn,
-            expected_conversation=conversation,
-        )
+        try:
+            retry_reservation = reserve_retry_snapshot(
+                request.conversation_id,
+                retry_target_id,
+                project_key=execution_project_key_for_turn,
+                expected_conversation=conversation,
+            )
+        except ProjectScopeRequiredError as error:
+            raise HTTPException(status_code=403, detail=str(error)) from error
         if retry_reservation is None:
             raise HTTPException(
                 status_code=409,
@@ -1110,23 +1111,24 @@ def chat(request: ChatRequest):
             retry_turn["document"] = document
             if not retry_matches_persisted_turn:
                 retry_turn["project_key"] = None
-        elif execution_project_key_for_turn:
-            updated = get_project_conversation(
-                request.conversation_id,
-                execution_project_key_for_turn,
-                include_documents=True,
-            )
         else:
-            # Load private attachment metadata only for execution. Public
-            # conversation reads deliberately omit document contents.
-            updated = get_conversation(
-                request.conversation_id, include_documents=True
+            # Load private attachment metadata only for the authorized scope.
+            # Scope verification and transcript selection share one SQLite
+            # snapshot, including this post-user-save execution reload.
+            updated = get_chat_conversation(
+                request.conversation_id,
+                project_key=execution_project_key_for_turn,
+                include_documents=True,
             )
 
         if not updated:
             raise HTTPException(status_code=404, detail="Conversation not found")
         messages = _build_execution_messages(updated)
 
+    except ProjectScopeRequiredError as error:
+        if retry_reservation is not None:
+            retry_reservation.release()
+        raise HTTPException(status_code=403, detail=str(error)) from error
     except BaseException:
         if retry_reservation is not None:
             retry_reservation.release()

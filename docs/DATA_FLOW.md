@@ -198,3 +198,12 @@ For matching retries, the handler performs a second atomic snapshot check before
 
 
 Provider continuation tokens are treated as opaque local resume handles: they are stored only in the owner-only checkpoint, validated separately, and never sent as task text or rendered in browser activity.
+
+
+## Custom API resource authorization and project-scoped chat
+
+- A custom API execution snapshot binds the profile revision, endpoint, selected model, capabilities and credential. The guarded SDK exposes allowlisted OpenAI resource groups and guarded callable operations; credential scalars, private SDK client handles, arbitrary internal objects and HTTP transport clients are not part of the exposed resource interface.
+- `with_options()` returns another guarded resource bound to the original snapshot. Each SDK operation obtains a lifecycle execution lease and validates that snapshot before dispatch. The lease spans raw-response and streaming-response I/O; profile mutations wait for admitted operations to release, and stale snapshots fail before their callback is invoked. Cleanup methods do not expose their bound SDK method.
+- Raw-response mode wraps the SDK APIResponse object and exposes only response metadata plus a protected `parse()` operation. A parsed stream inherits the existing lease; ordinary parsed response models retain their original response interfaces.
+- Ordinary chat uses `storage.get_chat_conversation()`. Scope verification and transcript selection share one SQLite read snapshot. An unscoped request is rejected when any project association exists in the conversation; a `frisbee` request selects only `project_key='frisbee'` rows, including their images and documents. A retry derives scope from the persisted target, and the retry reader plus `BEGIN IMMEDIATE` reservation recheck enforce the same rule before provider execution.
+- These controls prevent application-level scope mixing. They do not provide process isolation against intentionally hostile Python code using low-level reflection or direct access to module globals. External-provider and transport behavior remains covered by offline mocks unless an explicitly recorded live test says otherwise.

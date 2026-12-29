@@ -135,6 +135,54 @@ class ChatIntentAssessmentIntegrationTests(unittest.TestCase):
             ("assistant", "Which section should I focus on?\nOptions: Introduction / Conclusion"),
         )
 
+    def test_unscoped_ordinary_chat_rejects_mixed_project_history_before_provider_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "mixed-chat-api.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "PERSONAL_CHAT_HISTORY_SENTINEL"
+                )
+                storage.save_message(
+                    conversation_id, "user", "PROJECT_CHAT_HISTORY_SENTINEL",
+                    project_key="frisbee",
+                )
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message="Continue this conversation.",
+                    provider="groq",
+                    model="selected-model",
+                )
+                with patch.object(chat, "get_provider_client") as get_client:
+                    with self.assertRaises(HTTPException) as caught:
+                        chat.chat(request)
+        self.assertEqual(caught.exception.status_code, 403)
+        get_client.assert_not_called()
+
+    def test_unscoped_edited_retry_rejects_personal_target_in_mixed_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "mixed-retry-api.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", "PERSONAL_OLD")
+                storage.save_message(
+                    conversation_id, "user", "PROJECT_ASSOCIATED",
+                    project_key="frisbee",
+                )
+                storage.save_message(conversation_id, "user", "PERSONAL_LATEST")
+                request = chat.ChatRequest(
+                    conversation_id=conversation_id,
+                    message="Edited personal retry text.",
+                    provider="groq",
+                    model="selected-model",
+                    retry_without_saving=True,
+                )
+                with patch.object(chat, "get_provider_client") as get_client:
+                    with self.assertRaises(HTTPException) as caught:
+                        chat.chat(request)
+        self.assertEqual(caught.exception.status_code, 403)
+        get_client.assert_not_called()
+
     def test_retry_rejects_a_different_document_attachment_for_matching_text(self):
         cases = [
             (

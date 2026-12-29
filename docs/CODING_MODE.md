@@ -277,3 +277,10 @@ The pre-remediation flow above records the finding's original data path. The cur
 The authorization registry and route lock are process-local, consistent with this local single-listener service. They are not a distributed multi-worker authorization store. Live GitHub, macOS Keychain, Docker and authorized Hydrogen Free Tier API smoke checks remain separate from offline regression evidence.
 
 The regression matrix is implemented primarily in `tests/test_coding_routes.py` and `tests/test_github_coding.py`, with frontend response-guard assertions in `tests/test_project_memory_ui.py` and developer-only model and Free Tier memory/data-boundary assertions in their focused suites.
+
+
+## Integrated custom API and project-memory security boundaries
+
+Custom API inference is accessed through an allowlisted SDK resource proxy. The proxy does not expose API-key properties, internal client handles or HTTP transports. Derived `with_options()` clients remain tied to the same execution snapshot. Raw-response mode wraps the SDK APIResponse, exposes only response metadata and protected parsing, and transfers an admitted lease to a returned stream. Streaming wrappers hide internal resource and lease state. This remains an in-process application boundary, not protection against hostile Python reflection.
+
+Ordinary chat loads history through a scope-aware SQLite snapshot. Requests without a project key are rejected when any project-associated message exists in the conversation. A `frisbee` request includes only messages with that exact project key, including images and documents. Retries inherit scope from the persisted target and recheck unscoped authorization inside the retry reservation transaction.

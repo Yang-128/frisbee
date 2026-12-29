@@ -135,6 +135,95 @@ class StorageProjectMemoryTests(unittest.TestCase):
         self.assertNotIn("PERSONAL_IMAGE_SENTINEL", str(scoped))
         self.assertNotIn("PERSONAL_DOCUMENT_SENTINEL", str(scoped))
 
+    def test_unscoped_chat_loader_rejects_mixed_scope_before_loading_attachments(self):
+        from storage import ProjectScopeRequiredError
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "mixed-chat.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "PERSONAL_CHAT_SENTINEL",
+                    images=["PERSONAL_IMAGE_SENTINEL"],
+                    document={"path": "personal.txt", "content": "PERSONAL_DOCUMENT_SENTINEL"},
+                )
+                storage.save_message(
+                    conversation_id, "user", "PROJECT_CHAT_SENTINEL",
+                    images=["PROJECT_IMAGE_SENTINEL"],
+                    document={"path": "project.txt", "content": "PROJECT_DOCUMENT_SENTINEL"},
+                    project_key="frisbee",
+                )
+                with self.assertRaises(ProjectScopeRequiredError):
+                    storage.get_chat_conversation(conversation_id, include_documents=True)
+
+    def test_project_chat_loader_excludes_personal_text_images_and_documents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "scoped-chat.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(
+                    conversation_id, "user", "PERSONAL_CHAT_BODY_SENTINEL",
+                    images=["PERSONAL_CHAT_IMAGE_SENTINEL"],
+                    document={"path": "personal.txt", "content": "PERSONAL_CHAT_DOCUMENT_SENTINEL"},
+                )
+                storage.save_message(
+                    conversation_id, "user", "PROJECT_CHAT_BODY_SENTINEL",
+                    images=["PROJECT_CHAT_IMAGE_SENTINEL"],
+                    document={"path": "project.txt", "content": "PROJECT_CHAT_DOCUMENT_SENTINEL"},
+                    project_key="frisbee",
+                )
+                scoped = storage.get_chat_conversation(
+                    conversation_id, project_key="frisbee", include_documents=True
+                )
+        rendered = repr(scoped)
+        self.assertIn("PROJECT_CHAT_BODY_SENTINEL", rendered)
+        self.assertIn("PROJECT_CHAT_IMAGE_SENTINEL", rendered)
+        self.assertIn("PROJECT_CHAT_DOCUMENT_SENTINEL", rendered)
+        self.assertNotIn("PERSONAL_CHAT_BODY_SENTINEL", rendered)
+        self.assertNotIn("PERSONAL_CHAT_IMAGE_SENTINEL", rendered)
+        self.assertNotIn("PERSONAL_CHAT_DOCUMENT_SENTINEL", rendered)
+
+    def test_unscoped_retry_rejects_mixed_conversation_even_for_personal_target(self):
+        from storage import ProjectScopeRequiredError
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "mixed-retry.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", "PERSONAL_OLD")
+                storage.save_message(
+                    conversation_id, "user", "PROJECT_MIDDLE", project_key="frisbee"
+                )
+                storage.save_message(conversation_id, "user", "PERSONAL_LATEST")
+                latest = storage.get_latest_user_message(conversation_id)
+                self.assertIsNone(latest["project_key"])
+                with self.assertRaises(ProjectScopeRequiredError):
+                    storage.get_conversation_for_retry(
+                        conversation_id, latest["id"], project_key=None
+                    )
+
+    def test_retry_reservation_rechecks_unscoped_project_associations(self):
+        from storage import ProjectScopeRequiredError
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(storage, "DB_PATH", Path(directory) / "retry-scope-race.sqlite3"):
+                storage.init_db()
+                conversation_id = storage.create_conversation()
+                storage.save_message(conversation_id, "user", "PERSONAL_LATEST")
+                target = storage.get_latest_user_message(conversation_id)
+                snapshot = storage.get_conversation_for_retry(
+                    conversation_id, target["id"], project_key=None
+                )
+                storage.save_message(
+                    conversation_id, "user", "PROJECT_INSERTED_AFTER_READ",
+                    project_key="frisbee",
+                )
+                with self.assertRaises(ProjectScopeRequiredError):
+                    storage.reserve_retry_snapshot(
+                        conversation_id, target["id"], project_key=None,
+                        expected_conversation=snapshot,
+                    )
+
     def test_project_memory_projection_returns_only_scoped_text_columns(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "memory.sqlite3"

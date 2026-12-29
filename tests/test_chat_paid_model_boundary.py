@@ -116,6 +116,64 @@ class DeveloperOnlyModelBoundaryTests(unittest.TestCase):
         definitions.assert_not_called()
         assessment.assert_not_called()
 
+    def test_custom_default_hydrogen_is_rejected_before_snapshot_or_client_creation(self):
+        request = chat.ExtensionDecisionRequest(
+            message="Choose tools",
+            provider="custom-test",
+        )
+        with (
+            patch.object(chat, "is_custom_api_provider", return_value=True),
+            patch.object(chat, "get_provider_model", return_value="models/gemini-4-hydrogen"),
+            patch.object(chat, "get_custom_api_execution_snapshot") as snapshot,
+            patch.object(chat, "get_all_tool_definitions") as definitions,
+        ):
+            with self.assertRaises(HTTPException) as caught:
+                chat.decide_extensions(request)
+        self.assertEqual(caught.exception.status_code, 403)
+        snapshot.assert_not_called()
+        definitions.assert_not_called()
+
+    def test_custom_explicit_hydrogen_alias_is_rejected_before_snapshot(self):
+        request = chat.ExtensionDecisionRequest(
+            message="Choose tools",
+            provider="custom-test",
+            model="google/gemini-4-hydrogen:free",
+        )
+        with (
+            patch.object(chat, "is_custom_api_provider", return_value=True),
+            patch.object(chat, "get_provider_model", return_value="supported-default"),
+            patch.object(chat, "get_custom_api_execution_snapshot") as snapshot,
+        ):
+            with self.assertRaises(HTTPException) as caught:
+                chat.decide_extensions(request)
+        self.assertEqual(caught.exception.status_code, 403)
+        snapshot.assert_not_called()
+
+    def test_custom_explicit_supported_model_overrides_hydrogen_default(self):
+        request = chat.ExtensionDecisionRequest(
+            message="Choose tools",
+            provider="custom-test",
+            model="supported-explicit-model",
+        )
+        snapshot_value = type("Snapshot", (), {
+            "available": True,
+            "selected_model": "supported-explicit-model",
+        })()
+        with (
+            patch.object(chat, "is_custom_api_provider", return_value=True),
+            patch.object(chat, "get_provider_model", return_value="gemini-4-hydrogen"),
+            patch.object(
+                chat, "get_custom_api_execution_snapshot", return_value=snapshot_value
+            ) as snapshot,
+            patch.object(chat, "guard_custom_api_client", return_value=object()),
+            patch.object(chat, "get_all_tool_definitions", return_value=[]),
+            patch.object(chat, "ai_decide_extensions", return_value={"ok": True}) as assess,
+        ):
+            result = chat.decide_extensions(request)
+        snapshot.assert_called_once_with("custom-test", "supported-explicit-model")
+        self.assertEqual(assess.call_args.args[2], "supported-explicit-model")
+        self.assertEqual(result, {"ok": True})
+
     def test_extension_assessment_rejects_hydrogen_without_provider_call(self):
         request = chat.ExtensionDecisionRequest(
             message="Find the right tool",

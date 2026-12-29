@@ -702,6 +702,75 @@ def _decode_message_attachments(item, *, include_documents=True):
     return item
 
 
+def _assert_personal_conversation_scope(db, conversation_id):
+    """Reject unscoped access when any project-associated row exists."""
+    associated = db.execute(
+        """SELECT 1 FROM messages
+           WHERE conversation_id = ? AND project_key IS NOT NULL
+           LIMIT 1""",
+        (conversation_id,),
+    ).fetchone()
+    if associated:
+        raise ProjectScopeRequiredError(
+            "Project-associated conversation history requires an explicit project_key."
+        )
+
+
+def get_chat_conversation(
+    conversation_id, *, project_key=None, include_documents=False,
+):
+    """Load chat history within one verified SQLite scope snapshot.
+
+    Unscoped access is valid only when no project-associated row exists.
+    An explicit project key selects only rows associated with that exact
+    project; personal rows and messages from other scopes are excluded.
+    """
+    if project_key not in (None, PROJECT_MEMORY_KEY):
+        raise ValueError("Unsupported project scope.")
+
+    with connect() as db:
+        db.execute("BEGIN")
+        conversation = db.execute(
+            "SELECT id FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone()
+        if not conversation:
+            return None
+
+        if project_key is None:
+            _assert_personal_conversation_scope(db, conversation_id)
+            scope_clause = "conversation_id = ? AND project_key IS NULL"
+            scope_parameters = (conversation_id,)
+        else:
+            scope_clause = "conversation_id = ? AND project_key = ?"
+            scope_parameters = (conversation_id, project_key)
+
+        metadata = db.execute(
+            f"""SELECT id, typeof(content) AS content_storage_class,
+                       typeof(content_bytes) AS mirror_storage_class
+                FROM messages WHERE {scope_clause} ORDER BY id""",
+            scope_parameters,
+        ).fetchall()
+        _validate_message_metadata_rows(db, metadata)
+
+        columns = "role, content, images"
+        if include_documents:
+            columns += ", document"
+        rows = db.execute(
+            f"SELECT {columns} FROM messages WHERE {scope_clause} ORDER BY id",
+            scope_parameters,
+        ).fetchall()
+
+    return {
+        "id": conversation["id"],
+        "messages": [
+            _decode_message_attachments(
+                dict(row), include_documents=include_documents
+            )
+            for row in rows
+        ],
+    }
+
+
 def get_conversation(
     conversation_id, *, include_documents=False, include_project_metadata=False
 ):
@@ -773,7 +842,8 @@ def _retry_message_rows(db, conversation_id, project_key):
         return db.execute(
             """SELECT id, typeof(content) AS content_storage_class,
                       typeof(content_bytes) AS mirror_storage_class
-               FROM messages WHERE conversation_id = ? ORDER BY id""",
+               FROM messages WHERE conversation_id = ? AND project_key IS NULL
+               ORDER BY id""",
             (conversation_id,),
         ).fetchall()
     return db.execute(
@@ -789,7 +859,8 @@ def _retry_body_rows(db, conversation_id, project_key):
     if project_key is None:
         rows = db.execute(
             """SELECT id, role, content, images, document, project_key
-               FROM messages WHERE conversation_id = ? ORDER BY id""",
+               FROM messages WHERE conversation_id = ? AND project_key IS NULL
+               ORDER BY id""",
             (conversation_id,),
         ).fetchall()
     else:
@@ -844,6 +915,8 @@ def get_conversation_for_retry(conversation_id, target_message_id, *, project_ke
             "SELECT COALESCE(MAX(id), 0) AS max_id FROM messages WHERE conversation_id = ?",
             (conversation_id,),
         ).fetchone()
+        if project_key is None:
+            _assert_personal_conversation_scope(db, conversation_id)
         if latest_user is None or latest_user["id"] != target_message_id:
             return None
 
@@ -897,6 +970,8 @@ def reserve_retry_snapshot(
             "SELECT COALESCE(MAX(id), 0) AS max_id FROM messages WHERE conversation_id = ?",
             (conversation_id,),
         ).fetchone()
+        if conversation is not None and project_key is None:
+            _assert_personal_conversation_scope(db, conversation_id)
         if (
             conversation is None
             or latest_user is None
@@ -1017,18 +1092,8 @@ def get_extension_assessment_conversation(conversation_id, *, project_key=None):
             return None
 
         if project_key is None:
-            associated = db.execute(
-                """SELECT 1 FROM messages
-                   WHERE conversation_id = ? AND project_key IS NOT NULL
-                   LIMIT 1""",
-                (conversation_id,),
-            ).fetchone()
-            if associated:
-                raise ProjectScopeRequiredError(
-                    "Project-associated conversation history requires "
-                    "an explicit project_key."
-                )
-            scope_clause = "conversation_id = ?"
+            _assert_personal_conversation_scope(db, conversation_id)
+            scope_clause = "conversation_id = ? AND project_key IS NULL"
             scope_parameters = (conversation_id,)
         else:
             scope_clause = "conversation_id = ? AND project_key = ?"

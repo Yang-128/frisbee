@@ -102,10 +102,96 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
             self.connection_id,
             self.payload(model_ids=["model-a", "model-b"], default_model="model-a"),
         )
-        client = providers.get_provider_client(self.connection_id, "model-b")
-        self.assertEqual(client._snapshot.selected_model, "model-b")
-        with self.assertRaises(ValueError):
-            providers.get_provider_client(self.connection_id, "model-not-configured")
+        captured = []
+        with patch.object(
+            providers, "guard_custom_api_client",
+            side_effect=lambda snapshot: captured.append(snapshot) or object(),
+        ):
+            client = providers.get_provider_client(self.connection_id, "model-b")
+            self.assertIsNotNone(client)
+            self.assertEqual(captured[0].selected_model, "model-b")
+            with self.assertRaises(ValueError):
+                providers.get_provider_client(self.connection_id, "model-not-configured")
+
+    def test_guarded_client_denies_credentials_and_raw_transport_access(self):
+        snapshot = self._snapshot()
+        raw_transport = object()
+        snapshot.client = SimpleNamespace(
+            api_key="credential-v1",
+            http_client=raw_transport,
+            _client=raw_transport,
+            endpoint=snapshot.endpoint,
+            credential=snapshot.credential,
+        )
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        for attribute in (
+            "api_key", "http_client", "_client", "_resource", "_authorize",
+            "_snapshot", "credential", "endpoint", "__dict__",
+        ):
+            with self.subTest(attribute=attribute):
+                with self.assertRaises(AttributeError):
+                    getattr(guarded, attribute)
+
+    def test_derived_with_options_client_remains_guarded_after_profile_mutation(self):
+        dispatches = []
+        snapshot = self._snapshot()
+        derived_client = SimpleNamespace(
+            api_key="credential-v1",
+            http_client=object(),
+            _client=object(),
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_kwargs: dispatches.append("dispatched")
+                )
+            ),
+        )
+        snapshot.client = SimpleNamespace(
+            with_options=lambda **_kwargs: derived_client,
+        )
+        guarded = providers.guard_custom_api_client(snapshot)
+        derived = guarded.with_options(timeout=5)
+
+        for attribute in ("api_key", "http_client", "_client", "_resource"):
+            with self.subTest(attribute=attribute):
+                with self.assertRaises(AttributeError):
+                    getattr(derived, attribute)
+
+        custom.update_custom_api_connection(
+            self.connection_id,
+            self.payload(name="Revoked after with_options"),
+        )
+        with self.assertRaises(providers.StaleProviderExecutionSnapshot):
+            derived.chat.completions.create(model="model-a", messages=[])
+        self.assertEqual(dispatches, [])
+
+    def test_stream_wrapper_hides_raw_stream_and_lease_internals(self):
+        class FakeOpenAIStream:
+            __module__ = "openai._streaming"
+
+            def close(self):
+                return None
+
+        snapshot = self._snapshot()
+        snapshot.client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_kwargs: FakeOpenAIStream()
+                )
+            )
+        )
+        guarded = providers.guard_custom_api_client(snapshot)
+        stream = guarded.chat.completions.create(
+            model="model-a", messages=[], stream=True
+        )
+        for attribute in (
+            "_resource", "_lease", "_release_lock", "_release_lease",
+            "_transfer_lease", "__dict__",
+        ):
+            with self.subTest(attribute=attribute):
+                with self.assertRaises(AttributeError):
+                    getattr(stream, attribute)
+        stream.close()
 
     def test_endpoint_change_after_client_construction_invalidates_snapshot(self):
         snapshot = self._snapshot()
