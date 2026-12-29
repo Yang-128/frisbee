@@ -1390,6 +1390,62 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         getattr(openai, "__version__", None) == "3.51.0",
         "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
     )
+    def test_actual_sdk_ordinary_parsed_pydantic_response_remains_supported(self):
+        payload = {
+            "id": "chatcmpl-ordinary-parsed",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "ordinary parsed response"},
+                "finish_reason": "stop",
+            }],
+            "usage": {
+                "prompt_tokens": 2,
+                "completion_tokens": 3,
+                "total_tokens": 5,
+            },
+        }
+        requests = []
+        http_client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: (
+                    requests.append(request)
+                    or httpx.Response(200, json=payload)
+                )
+            )
+        )
+        snapshot = self._actual_sdk_snapshot(http_client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        try:
+            completion = guarded.chat.completions.create(
+                model="model-a",
+                messages=[{"role": "user", "content": "ordinary parsed response"}],
+            )
+        finally:
+            http_client.close()
+
+        self.assertIsInstance(completion, openai.types.chat.ChatCompletion)
+        self.assertEqual(
+            completion.choices[0].message.content,
+            "ordinary parsed response",
+        )
+        self.assertEqual(completion.usage.total_tokens, 5)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(
+            requests[0].headers["authorization"],
+            "Bearer credential-v1",
+        )
+        custom.update_custom_api_connection(
+            self.connection_id,
+            self.payload(name="Mutation after ordinary parsed response"),
+        )
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
     def test_actual_sdk_raw_response_parse_rejects_httpx_response_target(self):
         payload = {
             "id": "chatcmpl-raw-target",
