@@ -2369,8 +2369,8 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 12 | constant | `GENERATED_DOCS` |
 | 20 | class | `RepositoryIndexGenerationTests` |
 | 21 | function | `RepositoryIndexGenerationTests.test_git_output_enumerates_safe_source_snapshot_without_git_metadata` |
-| 59 | function | `RepositoryIndexGenerationTests.test_python_test_method_is_attributed_to_its_actual_class` |
-| 75 | function | `RepositoryIndexGenerationTests.test_generation_indexes_every_eligible_tracked_file_and_is_repeatable` |
+| 61 | function | `RepositoryIndexGenerationTests.test_python_test_method_is_attributed_to_its_actual_class` |
+| 77 | function | `RepositoryIndexGenerationTests.test_generation_indexes_every_eligible_tracked_file_and_is_repeatable` |
 
 ### `tests/test_school_timetable.py`
 
