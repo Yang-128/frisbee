@@ -948,7 +948,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         object.__setattr__(snapshot, "client", fake_client)
         guarded = providers.guard_custom_api_client(snapshot)
 
-        with self.assertRaisesRegex(RuntimeError, "controlled streaming context failure"):
+        with self.assertRaises(providers.CustomAPIRequestError):
             with guarded.chat.completions.with_streaming_response.create(
                 model="model-a", messages=[]
             ):
@@ -1278,25 +1278,34 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                 snapshot = self._snapshot()
                 mutation_started = threading.Event()
                 mutation_finished = threading.Event()
-                fake_context = SimpleNamespace(closed=False, exited=False)
-                fake_context.__enter__ = lambda: fake_context
-                fake_context.__exit__ = lambda *_args: (
-                    setattr(fake_context, "exited", True) or False
-                )
-                fake_context.parse = lambda: (_ for _ in ()).throw(
-                    RuntimeError("controlled response parse failure")
-                )
-                fake_context.close = lambda: setattr(fake_context, "closed", True)
-                if operation == "async_cancel":
-                    async def async_enter():
-                        return fake_context
+                class FakeAPIResponse:
+                    def __init__(inner_self):
+                        inner_self.closed = False
+                        inner_self.exited = False
 
-                    async def async_exit(*_exc_info):
-                        fake_context.exited = True
+                    def __enter__(inner_self):
+                        return inner_self
+
+                    def __exit__(inner_self, *_args):
+                        inner_self.exited = True
                         return False
 
-                    fake_context.__aenter__ = async_enter
-                    fake_context.__aexit__ = async_exit
+                    async def __aenter__(inner_self):
+                        return inner_self
+
+                    async def __aexit__(inner_self, *_args):
+                        inner_self.exited = True
+                        return False
+
+                    def parse(inner_self):
+                        raise RuntimeError("controlled response parse failure")
+
+                    def close(inner_self):
+                        inner_self.closed = True
+
+                FakeAPIResponse.__module__ = "openai._response"
+                FakeAPIResponse.__name__ = "APIResponse"
+                fake_context = FakeAPIResponse()
                 fake_client = SimpleNamespace(
                     chat=SimpleNamespace(
                         completions=SimpleNamespace(
@@ -1489,7 +1498,6 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         finally:
             http_client.close()
         self.assertEqual(len(requests), 1)
-        self.assertNotIn("authorization", {})
         custom.update_custom_api_connection(
             self.connection_id, self.payload(name="Mutation after denied binary response")
         )
