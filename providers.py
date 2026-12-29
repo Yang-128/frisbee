@@ -421,7 +421,7 @@ def get_custom_api_execution_snapshot(provider_name, model_id=None):
 def _is_openai_stream(value):
     value_type = type(value)
     return (
-        value_type.__module__ == "openai._streaming"
+        value_type.__module__ in {"openai._streaming", "openai"}
         and value_type.__name__ in {"Stream", "AsyncStream"}
     )
 
@@ -1357,10 +1357,8 @@ class _AuthorizedCallable:
         if kwargs.get("stream") is True:
             _close_sdk_response(result)
             lease.__exit__(None, None, None)
-            result_type = type(result)
             raise UnsupportedCustomAPIResponseError(
-                "The SDK did not return a recognized streaming response "
-                f"({result_type.__module__}.{result_type.__qualname__})."
+                "The SDK did not return a recognized streaming response."
             )
 
         if not _is_supported_sdk_value(result):
