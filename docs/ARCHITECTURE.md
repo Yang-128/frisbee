@@ -61,6 +61,8 @@ The guarded OpenAI SDK proxy recursively wraps resource groups and callable meth
 
 Custom API capability declarations are conservative: omitted `supports_tools` and `supports_image` values are both false. Legacy saved records that omit either field load with that capability disabled; explicit saved true/false declarations remain intact.
 
+The custom SDK proxy is not a process boundary. It restricts the supported application-level resource and result interface, rejects client-bearing SDK return categories, sanitizes response-bearing exceptions, and holds leases across deferred/streaming I/O. Python-level reflection can still recover objects held by the proxy if a caller can execute arbitrary Python in the same interpreter. Untrusted code must not be granted that capability; a deployment requiring hostile same-process isolation must move provider execution into a separately sandboxed process/service. The current adapter uses synchronous `OpenAI`; async SDK awaitables are rejected before their deferred request can be awaited.
+
 ## Runtime modes
 
 ### Web development

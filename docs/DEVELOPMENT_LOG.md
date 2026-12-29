@@ -1,3 +1,13 @@
+## 2026-12-29 — PR #173 custom SDK authorization boundary remediation
+
+- Started a separate remediation branch from reviewed integration HEAD `4aae1ece8a0ee9504d8c4931642ea26f8585406c`; the reviewed commit remains unchanged.
+- Audited the pinned OpenAI Python SDK 3.51.0 implementations of `LegacyAPIResponse.parse()`, `APIResponse.parse()`, `HttpxBinaryResponseContent`, `SyncCursorPage` / `AsyncCursorPage`, deferred streaming response managers, and Realtime connection managers.
+- Added a default-deny SDK result policy for detached data values and validated Pydantic response models. Raw HTTPX parse targets are rejected before SDK parsing; response metadata is detached; binary response wrappers, page objects, Realtime, async awaitables and unknown SDK result objects are rejected.
+- Kept normal parsed chat models, stream chunks, raw-response metadata, deferred streaming-response lease lifetime, and restricted `with_options(timeout, max_retries)` support.
+- Sanitized callback, parse, context-entry/exit, stream and close failures so returned exceptions do not retain SDK requests or responses. Stream cancellation and cleanup retain one-shot lease release.
+- Documented the actual process threat model: Python wrapper filters are not a hard boundary against arbitrary same-process code execution. Such a threat model requires a separately enforced process/service boundary.
+- Validation status at this entry: exact-head CI and the full regression suite are pending. No local checkout, Python suite, Docker build, or live external-provider acceptance is claimed from the connected environment.
+
 ## 2026-12-28 — Exclude runtime chat diagnostics from no-Git source indexes
 
 - The production Coding worker runs the repository index generator from a commit-pinned source archive without `.git` metadata. A chat regression writes `api_debug.log` during the full in-image test suite; the no-Git snapshot enumerator previously misclassified that runtime diagnostic as source code and failed the repository-index purpose test.

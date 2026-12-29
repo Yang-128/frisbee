@@ -86,6 +86,27 @@ Custom endpoint and model metadata are stored locally in an owner-only
 configuration file. API keys are never stored in that metadata file or
 included in status responses.
 
+### Custom SDK response boundary
+
+Custom API execution uses the pinned OpenAI Python SDK 3.51.0. The supported
+response contract is intentionally narrower than the SDK: detached response
+models and normal text streams are supported; raw-response mode exposes only
+copied headers, status code, request ID and a protected parser. The parser
+rejects HTTPX request/response targets before invoking the SDK.
+
+Binary file-content wrappers, cursor pages/pagination, Realtime WebSocket
+managers, unknown SDK helper objects and async SDK awaitables are not exposed.
+Those operations fail closed rather than returning an SDK object that may hold
+the original client or transport. `with_options(timeout=..., max_retries=...)`
+remains supported; replacing credentials, endpoints, HTTP clients, headers or
+transports is not.
+
+This guard is an application-layer control for callers that use the supported
+application interface. It is not process isolation: arbitrary Python code in
+the backend interpreter can bypass Python attribute filters and recover
+same-process objects through low-level introspection. Do not treat a custom
+API connection as a sandbox for untrusted Python extensions.
+
 ## Import and export
 
 Use **Export settings** in Provider Manager to download a versioned
