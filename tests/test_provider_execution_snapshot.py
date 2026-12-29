@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 import httpx
 import openai
 from openai import AsyncOpenAI, OpenAI
+from openai.types.chat import ChatCompletion
 
 import custom_api_connections as custom
 import providers
@@ -1426,7 +1427,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         finally:
             http_client.close()
 
-        self.assertIsInstance(completion, openai.types.chat.ChatCompletion)
+        self.assertIsInstance(completion, ChatCompletion)
         self.assertEqual(
             completion.choices[0].message.content,
             "ordinary parsed response",
