@@ -295,6 +295,8 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                     getattr(response, attribute)
 
         self.assertIs(response.parse(), parsed)
+        with self.assertRaisesRegex(RuntimeError, "already been released"):
+            response.parse()
         custom.update_custom_api_connection(
             self.connection_id, self.payload(name="Mutation after raw parse")
         )
@@ -350,6 +352,8 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         self.assertTrue(self._wait_for_lifecycle(
             lambda state: state.active_executions == 0
         ))
+        with self.assertRaisesRegex(RuntimeError, "context has ended"):
+            list(stream)
         custom.update_custom_api_connection(
             self.connection_id,
             self.payload(name="Mutation after response context exit"),
@@ -956,11 +960,13 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         object.__setattr__(snapshot, "client", fake_client)
         guarded = providers.guard_custom_api_client(snapshot)
 
+        response_context = guarded.chat.completions.with_streaming_response.create(
+            model="model-a", messages=[]
+        )
         with self.assertRaises(providers.CustomAPIRequestError):
-            with guarded.chat.completions.with_streaming_response.create(
-                model="model-a", messages=[]
-            ):
-                self.fail("a failing streaming context must not enter")
+            response_context.__enter__()
+        with self.assertRaisesRegex(RuntimeError, "cannot be entered more than once"):
+            response_context.__enter__()
 
         updated = custom.update_custom_api_connection(
             self.connection_id, self.payload(name="Mutation after stream enter failure")
