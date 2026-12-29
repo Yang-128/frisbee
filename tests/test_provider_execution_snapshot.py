@@ -321,6 +321,9 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
             def close(self):
                 return None
 
+        FakeStreamingResponse.__module__ = "openai._response"
+        FakeStreamingResponse.__name__ = "ResponseContextManager"
+
         snapshot = self._snapshot()
         object.__setattr__(snapshot, "client", SimpleNamespace(
             chat=SimpleNamespace(

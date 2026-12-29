@@ -15,6 +15,7 @@ import calendar_approval
 import gmail_approval
 import task_approval
 import providers
+from openai.types.chat import ChatCompletion
 
 
 class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
@@ -378,22 +379,26 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
             id="tool-call-1",
             function=SimpleNamespace(name="lookup_test", arguments="{}"),
         )
-        assistant_message = SimpleNamespace(
-            content=None,
-            tool_calls=[tool_call],
-            model_dump=lambda exclude_none: {
-                "role": "assistant",
-                "tool_calls": [{
-                    "id": "tool-call-1",
-                    "type": "function",
-                    "function": {"name": "lookup_test", "arguments": "{}"},
-                }],
-            },
-        )
-        completion = SimpleNamespace(
-            usage=None,
-            choices=[SimpleNamespace(message=assistant_message)],
-        )
+        completion = ChatCompletion.model_validate({
+            "id": "chatcmpl-custom-api-test",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "tool-call-1",
+                        "type": "function",
+                        "function": {"name": "lookup_test", "arguments": "{}"},
+                    }],
+                },
+            }],
+            "usage": None,
+        })
         captured_requests = []
 
         class FakeClient:
@@ -411,7 +416,18 @@ class CustomAPIChatSnapshotDispatchTests(unittest.TestCase):
 
             def create(self, **arguments):
                 captured_requests.append(arguments)
-                return SimpleNamespace(headers={}, parse=lambda: completion)
+
+                class FakeLegacyAPIResponse:
+                    headers = {}
+                    status_code = 200
+                    request_id = "request-test"
+
+                    def parse(inner_self):
+                        return completion
+
+                FakeLegacyAPIResponse.__module__ = "openai._legacy_response"
+                FakeLegacyAPIResponse.__name__ = "LegacyAPIResponse"
+                return FakeLegacyAPIResponse()
 
         def append_event(_run_id, kind, _status, step_id=None, detail=None):
             if (

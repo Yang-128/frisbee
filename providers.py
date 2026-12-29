@@ -442,13 +442,18 @@ class CustomAPIRequestError(RuntimeError):
 
 def _is_openai_api_response(value):
     value_type = type(value)
-    if value_type.__module__ == "openai._legacy_response" and value_type.__name__ in {
-        "ResponseContextManager", "AsyncResponseContextManager",
-    }:
+    if (
+        value_type.__module__ == "openai._response"
+        and value_type.__name__ in {
+            "ResponseContextManager", "AsyncResponseContextManager",
+        }
+    ):
         return True
     return (
         value_type.__module__ in {"openai._legacy_response", "openai._response"}
-        and value_type.__name__.endswith("APIResponse")
+        and value_type.__name__ in {
+            "LegacyAPIResponse", "APIResponse", "AsyncAPIResponse",
+        }
     )
 
 
@@ -457,12 +462,15 @@ def _is_openai_page(value):
     if not value_type.__module__.startswith("openai"):
         return False
     name = value_type.__name__.lower()
-    return (
-        "page" in name
-        or "paginator" in name
-        or callable(getattr(value, "get_next_page", None))
-        or callable(getattr(value, "iter_pages", None))
-    )
+    if "page" in name or "paginator" in name:
+        return True
+    try:
+        return callable(getattr(value, "get_next_page", None)) or callable(
+            getattr(value, "iter_pages", None)
+        )
+    except BaseException:
+        # Any object that cannot be safely classified fails closed as a page.
+        return True
 
 
 def _is_supported_sdk_value(value, active=None, depth=0):
