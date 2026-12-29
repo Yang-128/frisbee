@@ -222,11 +222,11 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
     def test_stream_wrapper_hides_raw_stream_and_lease_internals(self):
         class FakeOpenAIStream:
             __module__ = "openai._streaming"
-            __name__ = "Stream"
 
             def close(self):
                 return None
 
+        FakeOpenAIStream.__name__ = "Stream"
         snapshot = self._snapshot()
         object.__setattr__(snapshot, "client", SimpleNamespace(
             chat=SimpleNamespace(
@@ -302,13 +302,14 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
     def test_parsed_stream_does_not_release_entered_streaming_response_context_lease(self):
         class FakeOpenAIStream:
             __module__ = "openai._streaming"
-            __name__ = "Stream"
 
             def __iter__(self):
                 yield "chunk"
 
             def close(self):
                 return None
+
+        FakeOpenAIStream.__name__ = "Stream"
 
         class FakeStreamingResponse:
             def __enter__(self):
