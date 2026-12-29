@@ -116,22 +116,29 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
     def test_guarded_client_denies_credentials_and_raw_transport_access(self):
         snapshot = self._snapshot()
         raw_transport = object()
+        direct_http = Mock()
         object.__setattr__(snapshot, "client", SimpleNamespace(
             api_key="credential-v1",
             http_client=raw_transport,
             _client=raw_transport,
             endpoint=snapshot.endpoint,
             credential=snapshot.credential,
+            request=direct_http,
+            get=direct_http,
+            post=direct_http,
+            send=direct_http,
         ))
         guarded = providers.guard_custom_api_client(snapshot)
 
         for attribute in (
             "api_key", "http_client", "_client", "_resource", "_authorize",
-            "_snapshot", "credential", "endpoint", "__dict__",
+            "_snapshot", "credential", "endpoint", "request", "get",
+            "post", "send", "build_request", "__dict__",
         ):
             with self.subTest(attribute=attribute):
                 with self.assertRaises(AttributeError):
                     getattr(guarded, attribute)
+        direct_http.assert_not_called()
 
     def test_derived_with_options_client_remains_guarded_after_profile_mutation(self):
         dispatches = []

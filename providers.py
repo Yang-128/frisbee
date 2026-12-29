@@ -835,7 +835,7 @@ class _AuthorizedCallable:
             return _AuthorizedSDKResource(
                 result, authorize,
                 streaming_response=streaming_response,
-                raw_response=False,
+                raw_response=False, client_root=True,
             )
         return result
 
@@ -852,6 +852,7 @@ class _AuthorizedSDKResource:
         "_AuthorizedSDKResource__authorize",
         "_AuthorizedSDKResource__streaming_response",
         "_AuthorizedSDKResource__raw_response",
+        "_AuthorizedSDKResource__client_root",
     )
 
     _LOCAL_METHODS = frozenset({
@@ -867,12 +868,14 @@ class _AuthorizedSDKResource:
     })
 
     def __init__(
-        self, resource, authorize, *, streaming_response=False, raw_response=False,
+        self, resource, authorize, *, streaming_response=False,
+        raw_response=False, client_root=False,
     ):
         object.__setattr__(self, "_AuthorizedSDKResource__resource", resource)
         object.__setattr__(self, "_AuthorizedSDKResource__authorize", authorize)
         object.__setattr__(self, "_AuthorizedSDKResource__streaming_response", streaming_response)
         object.__setattr__(self, "_AuthorizedSDKResource__raw_response", raw_response)
+        object.__setattr__(self, "_AuthorizedSDKResource__client_root", client_root)
 
     def __getattribute__(self, name):
         if name.startswith("_") and name not in {
@@ -913,12 +916,27 @@ class _AuthorizedSDKResource:
         authorize = object.__getattribute__(self, "_AuthorizedSDKResource__authorize")
         streaming_response = object.__getattribute__(self, "_AuthorizedSDKResource__streaming_response")
         raw_response = object.__getattribute__(self, "_AuthorizedSDKResource__raw_response")
+        client_root = object.__getattribute__(
+            self, "_AuthorizedSDKResource__client_root"
+        )
+        if client_root and name not in (
+            _AuthorizedSDKResource._LOCAL_METHODS
+            | _AuthorizedSDKResource._RESOURCE_CHILDREN
+            | {"with_options"}
+        ):
+            raise AttributeError(
+                f"OpenAI client attribute {name!r} is not part of the guarded interface."
+            )
         value = getattr(resource, name)
 
         if callable(value):
             if name in _AuthorizedSDKResource._LOCAL_METHODS:
                 return _AuthorizedCallable(value, authorize, local=True)
             if name == "with_options":
+                if not client_root:
+                    raise AttributeError(
+                        "Derived SDK options are only available on the guarded client."
+                    )
                 return _AuthorizedCallable(
                     value, authorize, streaming_response=streaming_response,
                     derived_resource=True,
@@ -950,7 +968,10 @@ class _AuthorizedOpenAIClient(_AuthorizedSDKResource):
     __slots__ = ()
 
     def __init__(self, client, snapshot):
-        super().__init__(client, lambda: custom_api_execution_lease(snapshot))
+        super().__init__(
+            client, lambda: custom_api_execution_lease(snapshot),
+            client_root=True,
+        )
 
 
 class _AuthorizedExecutionLease:
