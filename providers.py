@@ -792,33 +792,52 @@ class _AuthorizedStreamingResult:
 
     def __enter__(self):
         context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
+        entered = None
+        failure = None
+        control_exception = None
         try:
             enter = getattr(context_manager, "__enter__", None)
             entered = enter() if callable(enter) else None
-            if entered is not None:
-                object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
-            lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
-            with lock:
-                object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
-            return self
         except BaseException as error:
-            type(self)._release_lease(self, (type(error), error, error.__traceback__))
-            raise
+            if _is_control_exception(error):
+                control_exception = type(error)
+            else:
+                failure = _safe_sdk_error_info(error)
+        if control_exception is not None or failure is not None:
+            type(self)._release_lease(self)
+            if control_exception is not None:
+                _raise_control_exception(control_exception)
+            _raise_sanitized_sdk_error(failure)
+        if entered is not None:
+            object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
+        return self
 
     def __exit__(self, exc_type, exc, traceback):
         context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
-        release_info = (exc_type, exc, traceback)
+        failure = None
+        control_exception = None
+        result = False
         try:
             exit_method = getattr(context_manager, "__exit__", None)
-            return exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+            result = exit_method(exc_type, exc, traceback) if callable(exit_method) else False
         except BaseException as error:
-            release_info = (type(error), error, error.__traceback__)
-            raise
+            if _is_control_exception(error):
+                control_exception = type(error)
+            else:
+                failure = _safe_sdk_error_info(error)
         finally:
             lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
             with lock:
                 object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
-            type(self)._release_lease(self, release_info)
+            type(self)._release_lease(self)
+        if control_exception is not None:
+            _raise_control_exception(control_exception)
+        if failure is not None:
+            _raise_sanitized_sdk_error(failure)
+        return result
 
     async def __aenter__(self):
         context_manager = object.__getattribute__(self, "_AuthorizedStreamingResult__context_manager")
