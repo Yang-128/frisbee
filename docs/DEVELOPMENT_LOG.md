@@ -6,7 +6,8 @@
 - Kept normal parsed chat models, stream chunks, raw-response metadata, deferred streaming-response lease lifetime, and restricted `with_options(timeout, max_retries)` support.
 - Sanitized callback, parse, context-entry/exit, stream and close failures so returned exceptions do not retain SDK requests or responses. Stream cancellation and cleanup retain one-shot lease release.
 - Documented the actual process threat model: Python wrapper filters are not a hard boundary against arbitrary same-process code execution. Such a threat model requires a separately enforced process/service boundary.
-- Validation status at this entry: exact-head CI and the full regression suite are pending. No local checkout, Python suite, Docker build, or live external-provider acceptance is claimed from the connected environment.
+- Exact-head validation: push workflow [#52668291592](https://github.com/Yang-128/frisbee/actions/runs/52668291592) passed on `9fc415954d75ccceaf3828af28053866e2f8ee2a`. The pinned worker dependency lock recompiled and verified without a diff. Python 3.11 and 3.12 each reported **850 tests, OK**; both production worker images (`linux/amd64` and `linux/arm64`) built, passed the Docker isolation smoke test, and reported **850 in-image tests, OK**. Generated repository indexes regenerated and passed freshness/determinism checks on both Python versions.
+- Provider SDK regressions use pinned OpenAI Python 3.51.0 with offline `httpx.MockTransport` fixtures. No live external-provider acceptance is claimed.
 
 ## 2026-12-28 — Exclude runtime chat diagnostics from no-Git source indexes
 
