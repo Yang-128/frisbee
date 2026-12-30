@@ -1114,6 +1114,12 @@ class _AuthorizedStreamingResult:
     def _transfer_lease(self):
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
+            if object.__getattribute__(
+                self, "_AuthorizedStreamingResult__context_entering"
+            ):
+                raise RuntimeError(
+                    "The streaming response context cannot transfer its lease while entry is in progress."
+                ) from None
             if object.__getattribute__(self, "_AuthorizedStreamingResult__released"):
                 raise RuntimeError("The streaming execution lease was already released.") from None
             if (
