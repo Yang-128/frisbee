@@ -2743,7 +2743,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             )
 
             manager = parent_resource = child_resource = child = iterator = None
-            await asyncio.sleep(0)
+            gc.collect()
             gc.collect()
             for name in ("manager", "parent_resource", "child_resource"):
                 self.assertIsNone(references[name](), name)
