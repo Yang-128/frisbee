@@ -1,4 +1,5 @@
 import tempfile
+from functools import partial
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,6 +116,19 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 f"provider traceback frame {frame.f_code.co_name} retains SDK state",
             )
 
+    def _capture_exception(self, operation, expected_type):
+        """Capture the live traceback without unittest.assertRaises clearing its frames."""
+        caught = None
+        try:
+            operation()
+        except expected_type as error:
+            caught = error
+        finally:
+            operation = None
+        if caught is None:
+            self.fail(f"Expected {expected_type.__name__} was not raised.")
+        return caught
+
     def test_f01_sanitized_error_traceback_does_not_retain_sdk_state(self):
         request = httpx.Request(
             "POST", "https://api.example.com/v1/chat/completions",
@@ -142,10 +156,12 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         object.__setattr__(snapshot, "client", client)
         guarded = providers.guard_custom_api_client(snapshot)
 
-        with self.assertRaises(providers.CustomAPIRequestError) as raised:
-            guarded.chat.completions.create(model="model-a", messages=[])
+        raised = self._capture_exception(
+            partial(guarded.chat.completions.create, model="model-a", messages=[]),
+            providers.CustomAPIRequestError,
+        )
 
-        self.assertEqual(raised.exception.status_code, 401)
+        self.assertEqual(raised.status_code, 401)
         sensitive = (snapshot, client, request, response, failure, snapshot.credential)
         self._assert_clean_sdk_traceback(raised.exception, sensitive)
 
@@ -189,12 +205,13 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             model="model-a", messages=[]
         )
 
-        with self.assertRaises(providers.CustomAPIRequestError) as raised:
-            wrapped.parse()
+        raised = self._capture_exception(
+            partial(wrapped.parse), providers.CustomAPIRequestError
+        )
 
-        self.assertEqual(raised.exception.status_code, 500)
+        self.assertEqual(raised.status_code, 500)
         self._assert_clean_sdk_traceback(
-            raised.exception,
+            raised,
             (snapshot, client, raw, request, response, failure, snapshot.credential),
         )
 
@@ -261,11 +278,12 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         enter_wrapper = guarded.chat.completions.with_streaming_response.create(
             model="model-a", fail_enter=True
         )
-        with self.assertRaises(providers.CustomAPIRequestError) as enter_raised:
-            enter_wrapper.__enter__()
-        self.assertEqual(enter_raised.exception.status_code, 503)
+        enter_raised = self._capture_exception(
+            partial(enter_wrapper.__enter__), providers.CustomAPIRequestError
+        )
+        self.assertEqual(enter_raised.status_code, 503)
         self._assert_clean_sdk_traceback(
-            enter_raised.exception,
+            enter_raised,
             (snapshot, client, contexts[0], request, response,
              enter_failure, snapshot.credential),
         )
@@ -274,11 +292,13 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             model="model-a", fail_exit=True
         )
         self.assertIs(exit_wrapper.__enter__(), exit_wrapper)
-        with self.assertRaises(providers.CustomAPIRequestError) as exit_raised:
-            exit_wrapper.__exit__(None, None, None)
-        self.assertEqual(exit_raised.exception.status_code, 503)
+        exit_raised = self._capture_exception(
+            partial(exit_wrapper.__exit__, None, None, None),
+            providers.CustomAPIRequestError,
+        )
+        self.assertEqual(exit_raised.status_code, 503)
         self._assert_clean_sdk_traceback(
-            exit_raised.exception,
+            exit_raised,
             (snapshot, client, contexts[1], request, response,
              exit_failure, snapshot.credential),
         )
@@ -340,11 +360,12 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         iteration_stream = guarded.chat.completions.create(
             model="model-a", stream=True
         )
-        with self.assertRaises(providers.CustomAPIRequestError) as iteration_raised:
-            list(iteration_stream)
-        self.assertEqual(iteration_raised.exception.status_code, 502)
+        iteration_raised = self._capture_exception(
+            partial(list, iteration_stream), providers.CustomAPIRequestError
+        )
+        self.assertEqual(iteration_raised.status_code, 502)
         self._assert_clean_sdk_traceback(
-            iteration_raised.exception,
+            iteration_raised,
             (snapshot, client, streams[0], request, response,
              iteration_failure, close_failure, snapshot.credential),
         )
@@ -352,11 +373,12 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         close_stream = guarded.chat.completions.create(
             model="model-a", stream=True, close_only=True
         )
-        with self.assertRaises(providers.CustomAPIRequestError) as close_raised:
-            list(close_stream)
-        self.assertEqual(close_raised.exception.status_code, 504)
+        close_raised = self._capture_exception(
+            partial(list, close_stream), providers.CustomAPIRequestError
+        )
+        self.assertEqual(close_raised.status_code, 504)
         self._assert_clean_sdk_traceback(
-            close_raised.exception,
+            close_raised,
             (snapshot, client, streams[1], request, response,
              close_failure, snapshot.credential),
         )
@@ -389,12 +411,14 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             },
         )
 
-        with self.assertRaises(providers.StaleProviderExecutionSnapshot) as raised:
-            guarded.chat.completions.create(model="model-a", messages=[])
+        raised = self._capture_exception(
+            partial(guarded.chat.completions.create, model="model-a", messages=[]),
+            providers.StaleProviderExecutionSnapshot,
+        )
 
         self.assertEqual(calls, [])
         self._assert_clean_sdk_traceback(
-            raised.exception, (snapshot, client, snapshot.credential)
+            raised, (snapshot, client, snapshot.credential)
         )
 
     def test_f01_unsupported_sdk_response_is_rejected_without_retaining_result(self):
@@ -412,11 +436,13 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         object.__setattr__(snapshot, "client", client)
         guarded = providers.guard_custom_api_client(snapshot)
 
-        with self.assertRaises(providers.UnsupportedCustomAPIResponseError) as raised:
-            guarded.chat.completions.create(model="model-a", messages=[])
+        raised = self._capture_exception(
+            partial(guarded.chat.completions.create, model="model-a", messages=[]),
+            providers.UnsupportedCustomAPIResponseError,
+        )
 
         self._assert_clean_sdk_traceback(
-            raised.exception, (snapshot, client, unsupported, snapshot.credential)
+            raised, (snapshot, client, unsupported, snapshot.credential)
         )
 
     def test_f02_dispatch_rejects_model_other_than_snapshot_selection(self):
@@ -530,21 +556,20 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             snapshot = self._snapshot()
 
         guarded = providers.guard_custom_api_client(snapshot)
-        denied = (
-            lambda: guarded.files.content("file_123"),
-            lambda: guarded.files.list(),
-            lambda: guarded.responses.create(model="model-a", input="x"),
-            lambda: guarded.embeddings.create(model="model-a", input="x"),
-            lambda: guarded.realtime.connect(model="model-a"),
-            lambda: guarded.vector_stores.list(),
-            lambda: guarded.audio.transcriptions.create(model="model-a", file=b"x"),
+        denied_operations = (
+            partial(getattr, guarded, "files"),
+            partial(getattr, guarded, "files"),
+            partial(getattr, guarded, "responses"),
+            partial(getattr, guarded, "embeddings"),
+            partial(getattr, guarded, "realtime"),
+            partial(getattr, guarded, "vector_stores"),
+            partial(getattr, guarded, "audio"),
         )
-        for operation in denied:
+        for operation in denied_operations:
             with self.subTest(operation=operation):
-                with self.assertRaises(AttributeError) as denied:
-                    operation()
+                denied_error = self._capture_exception(operation, AttributeError)
                 self._assert_clean_sdk_traceback(
-                    denied.exception, (snapshot, guarded, http_client, snapshot.credential)
+                    denied_error, (snapshot, guarded, http_client, snapshot.credential)
                 )
                 self.assertEqual(requests, [])
 
