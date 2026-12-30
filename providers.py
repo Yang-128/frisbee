@@ -893,12 +893,14 @@ class _AuthorizedStreamingResult:
             "__class__", "__enter__", "__exit__", "__aenter__", "__aexit__",
             "__iter__", "__aiter__", "__repr__", "__str__",
         }:
-            raise AttributeError("Internal streaming response state is not exposed.")
+            self = None
+            raise AttributeError("Internal streaming response state is not exposed.") from None
         return object.__getattribute__(self, name)
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
-            raise AttributeError("Internal streaming response state is immutable.")
+            self = None
+            raise AttributeError("Internal streaming response state is immutable.") from None
         object.__setattr__(self, name, value)
 
     def _transfer_lease(self):
@@ -967,25 +969,40 @@ class _AuthorizedStreamingResult:
 
     def __getattr__(self, name):
         if not isinstance(name, str) or name.startswith("_"):
-            raise AttributeError("Private response attributes are not exposed.")
+            self = None
+            raise AttributeError("Private response attributes are not exposed.") from None
         resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
         if name == "parse":
-            return _AuthorizedStreamingParse(self, getattr(resource, name))
+            succeeded, callback = _capture_sdk_call(getattr, resource, name)
+            if not succeeded:
+                failure = callback
+                self = resource = callback = None
+                _raise_captured_sdk_failure(failure)
+            wrapped = _AuthorizedStreamingParse(self, callback)
+            self = resource = callback = None
+            return wrapped
         if name == "headers":
-            return _copy_response_headers(resource)
-        if name == "status_code":
-            value = getattr(resource, name)
-            if type(value) is not int:
-                raise AttributeError("Streaming response status is unavailable.")
+            value = _copy_response_headers(resource)
+            self = resource = None
             return value
-        if name == "request_id":
-            value = getattr(resource, name)
-            if value is not None and not isinstance(value, str):
-                raise AttributeError("Streaming response request ID is unavailable.")
+        if name in {"status_code", "request_id"}:
+            succeeded, value = _capture_sdk_call(getattr, resource, name)
+            if not succeeded:
+                failure = value
+                self = resource = value = None
+                _raise_captured_sdk_failure(failure)
+            if name == "status_code" and type(value) is not int:
+                self = resource = value = None
+                raise AttributeError("Streaming response status is unavailable.") from None
+            if name == "request_id" and value is not None and not isinstance(value, str):
+                self = resource = value = None
+                raise AttributeError("Streaming response request ID is unavailable.") from None
+            self = resource = None
             return value
+        self = resource = None
         raise AttributeError(
             f"Streaming response attribute {name!r} is not exposed."
-        )
+        ) from None
 
 
 
@@ -1169,13 +1186,21 @@ class _AuthorizedStreamingResult:
                 close_ok, close_result = _capture_sdk_call(close_method)
             else:
                 close_result = None
-            if not close_ok and failure is None and control_exception is None:
-                failure = close_result
+            if not close_ok:
+                close_kind, close_value = close_result
+                if close_kind == "control" and control_exception is None:
+                    control_exception = close_value
+                elif failure is None and control_exception is None:
+                    failure = close_result
             release_ok, release_result = _capture_sdk_call(
                 type(self)._release_after_operation, self
             )
-            if not release_ok and failure is None and control_exception is None:
-                failure = release_result
+            if not release_ok:
+                release_kind, release_value = release_result
+                if release_kind == "control" and control_exception is None:
+                    control_exception = release_value
+                elif failure is None and control_exception is None:
+                    failure = release_result
             self = resource = iterator = close_method = item = None
             active_result = close_result = release_result = None
         if control_exception is not None:
@@ -1247,13 +1272,21 @@ class _AuthorizedStreamingResult:
                         close_ok, close_result = _capture_sdk_call(close_method)
                     else:
                         close_result = close_method
-                if not close_ok and failure is None and control_exception is None:
-                    failure = close_result
+                if not close_ok:
+                    close_kind, close_value = close_result
+                    if close_kind == "control" and control_exception is None:
+                        control_exception = close_value
+                    elif failure is None and control_exception is None:
+                        failure = close_result
                 release_ok, release_result = _capture_sdk_call(
                     type(owner)._release_after_operation, owner
                 )
-                if not release_ok and failure is None and control_exception is None:
-                    failure = release_result
+                if not release_ok:
+                    release_kind, release_value = release_result
+                    if release_kind == "control" and control_exception is None:
+                        control_exception = release_value
+                    elif failure is None and control_exception is None:
+                        failure = release_result
                 owner = resource = iterator = close_method = item = None
                 active_result = next_result = close_result = release_result = None
             if control_exception is not None:
