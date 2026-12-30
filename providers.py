@@ -958,7 +958,16 @@ class _AuthorizedStreamingResult:
             succeeded, result = _capture_sdk_call(checker)
             if not succeeded:
                 failure = result
+                is_context_lease = isinstance(lease, _NoOpProviderLease)
                 self = lease = checker = result = None
+                if (
+                    is_context_lease
+                    and failure[0] == "error"
+                    and failure[1][0] == "RuntimeError"
+                ):
+                    raise RuntimeError(
+                        "The streaming response context has ended; its stream is no longer usable."
+                    ) from None
                 _raise_captured_sdk_failure(failure)
             self = lease = checker = result = None
             return
@@ -974,18 +983,21 @@ class _AuthorizedStreamingResult:
 
     def _release_after_operation(self, exc_info=(None, None, None)):
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        lease = object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
         with lock:
             context_owns_lease = (
                 object.__getattribute__(self, "_AuthorizedStreamingResult__context_managed")
                 and object.__getattribute__(self, "_AuthorizedStreamingResult__context_entered")
             )
-        if not context_owns_lease:
+        # A parsed stream created inside an entered response context borrows
+        # that context's lease; consuming the parsed stream must not release it.
+        if not context_owns_lease and not isinstance(lease, _NoOpProviderLease):
             succeeded, result = _capture_sdk_call(type(self)._release_lease, self, exc_info)
             if not succeeded:
                 failure = result
-                self = lock = result = None
+                self = lock = lease = result = None
                 _raise_captured_sdk_failure(failure)
-        self = lock = None
+        self = lock = lease = None
 
     def __getattr__(self, name):
         if not isinstance(name, str) or name.startswith("_"):
@@ -1531,6 +1543,16 @@ class _AuthorizedRawResponse:
         return parsed
 
     def close(self):
+        succeeded, active_result = _capture_sdk_call(type(self)._ensure_active, self)
+        if not succeeded:
+            failure = active_result
+            self = active_result = None
+            if failure[0] == "error" and failure[1][0] == "RuntimeError":
+                raise RuntimeError(
+                    "The raw-response execution lease has already been released."
+                ) from None
+            _raise_captured_sdk_failure(failure)
+
         resource = object.__getattribute__(self, "_AuthorizedRawResponse__resource")
         succeeded, close_method = _capture_sdk_call(getattr, resource, "close", None)
         if succeeded and callable(close_method):
@@ -1665,6 +1687,7 @@ class _AuthorizedCallable:
             args = ()
             kwargs = {}
             _raise_captured_sdk_failure(failure)
+        _entered = None
 
         succeeded, result = _capture_sdk_call(callback, *args, **kwargs)
         if not succeeded:
