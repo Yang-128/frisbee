@@ -541,8 +541,11 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         )
         for operation in denied:
             with self.subTest(operation=operation):
-                with self.assertRaises(AttributeError):
+                with self.assertRaises(AttributeError) as denied:
                     operation()
+                self._assert_clean_sdk_traceback(
+                    denied.exception, (snapshot, guarded, http_client, snapshot.credential)
+                )
                 self.assertEqual(requests, [])
 
         result = guarded.chat.completions.create(
