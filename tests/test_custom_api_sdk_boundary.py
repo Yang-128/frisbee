@@ -2206,7 +2206,14 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         if asynchronous:
             async def exercise():
                 await facade.__aenter__()
-                with ThreadPoolExecutor(max_workers=1) as executor:
+                with (
+                    patch.object(
+                        providers._AuthorizedStreamingResult,
+                        "_register_borrowed_stream",
+                        pause_before_registration,
+                    ),
+                    ThreadPoolExecutor(max_workers=1) as executor,
+                ):
                     parser_future = executor.submit(facade.parse)
                     self.assertTrue(await asyncio.to_thread(registration_paused.wait, 5))
                     exit_task = asyncio.create_task(
