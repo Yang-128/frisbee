@@ -1020,6 +1020,7 @@ class _AuthorizedStreamingResult:
         "_AuthorizedStreamingResult__lease",
         "_AuthorizedStreamingResult__context_managed",
         "_AuthorizedStreamingResult__context_entered",
+        "_AuthorizedStreamingResult__context_entering",
         "_AuthorizedStreamingResult__released",
         "_AuthorizedStreamingResult__release_lock",
         "_AuthorizedStreamingResult__resource_closed",
@@ -1036,6 +1037,7 @@ class _AuthorizedStreamingResult:
         object.__setattr__(self, "_AuthorizedStreamingResult__lease", lease)
         object.__setattr__(self, "_AuthorizedStreamingResult__context_managed", bool(context_managed))
         object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+        object.__setattr__(self, "_AuthorizedStreamingResult__context_entering", False)
         object.__setattr__(self, "_AuthorizedStreamingResult__released", False)
         object.__setattr__(self, "_AuthorizedStreamingResult__release_lock", threading.RLock())
         object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", False)
@@ -1134,6 +1136,12 @@ class _AuthorizedStreamingResult:
     def _claim_resource_for_close(self):
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
+            if object.__getattribute__(
+                self, "_AuthorizedStreamingResult__context_entering"
+            ):
+                raise RuntimeError(
+                    "The streaming response context cannot be closed while entry is in progress."
+                ) from None
             if object.__getattribute__(self, "_AuthorizedStreamingResult__resource_closed"):
                 return None
             object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", True)
@@ -1187,6 +1195,12 @@ class _AuthorizedStreamingResult:
         )
         with lock:
             if object.__getattribute__(
+                self, "_AuthorizedStreamingResult__context_entering"
+            ):
+                raise RuntimeError(
+                    "The streaming response context cannot be released while entry is in progress."
+                ) from None
+            if object.__getattribute__(
                 self, "_AuthorizedStreamingResult__released"
             ):
                 return None
@@ -1214,6 +1228,9 @@ class _AuthorizedStreamingResult:
             )
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__context_entered", False
+            )
+            object.__setattr__(
+                self, "_AuthorizedStreamingResult__context_entering", False
             )
             borrowed_registry = object.__getattribute__(
                 self, "_AuthorizedStreamingResult__borrowed_streams"
@@ -1410,17 +1427,27 @@ class _AuthorizedStreamingResult:
         ) from None
 
     def __enter__(self):
-        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        lock = object.__getattribute__(
+            self, "_AuthorizedStreamingResult__release_lock"
+        )
         with lock:
             if (
                 object.__getattribute__(self, "_AuthorizedStreamingResult__released")
-                or object.__getattribute__(self, "_AuthorizedStreamingResult__context_entered")
+                or object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__context_entered"
+                )
+                or object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__context_entering"
+                )
             ):
                 self = lock = None
                 raise RuntimeError(
                     "The streaming response context cannot be entered more than once."
                 ) from None
-            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
+            object.__setattr__(
+                self, "_AuthorizedStreamingResult__context_entering", True
+            )
+
         context_manager = object.__getattribute__(
             self, "_AuthorizedStreamingResult__context_manager"
         )
@@ -1432,13 +1459,42 @@ class _AuthorizedStreamingResult:
         if not succeeded:
             failure = entered
             with lock:
-                object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entering", False
+                )
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entered", False
+                )
             _capture_sdk_call(type(self)._release_lease, self)
             self = lock = context_manager = entered = None
             _raise_captured_sdk_failure(failure)
-        if entered is not None:
-            with lock:
-                object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
+
+        with lock:
+            publication_rejected = (
+                object.__getattribute__(self, "_AuthorizedStreamingResult__released")
+                or not object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__context_entering"
+                )
+            )
+            if not publication_rejected:
+                if entered is not None:
+                    object.__setattr__(
+                        self, "_AuthorizedStreamingResult__resource", entered
+                    )
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entered", True
+                )
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entering", False
+                )
+        if publication_rejected:
+            if entered is not None:
+                _capture_sdk_call(_close_sdk_stream_resource, entered)
+            self = lock = context_manager = entered = None
+            raise RuntimeError(
+                "The streaming response context ended while entry was in progress."
+            ) from None
+
         result = self
         self = lock = context_manager = entered = None
         return result
@@ -1447,6 +1503,13 @@ class _AuthorizedStreamingResult:
         primary_exception = exc is not None
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
+            if object.__getattribute__(
+                self, "_AuthorizedStreamingResult__context_entering"
+            ):
+                self = lock = None
+                raise RuntimeError(
+                    "The streaming response context cannot exit while entry is in progress."
+                ) from None
             if (
                 object.__getattribute__(self, "_AuthorizedStreamingResult__released")
                 or object.__getattribute__(
@@ -1494,17 +1557,27 @@ class _AuthorizedStreamingResult:
         return result
 
     async def __aenter__(self):
-        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        lock = object.__getattribute__(
+            self, "_AuthorizedStreamingResult__release_lock"
+        )
         with lock:
             if (
                 object.__getattribute__(self, "_AuthorizedStreamingResult__released")
-                or object.__getattribute__(self, "_AuthorizedStreamingResult__context_entered")
+                or object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__context_entered"
+                )
+                or object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__context_entering"
+                )
             ):
                 self = lock = None
                 raise RuntimeError(
                     "The streaming response context cannot be entered more than once."
                 ) from None
-            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
+            object.__setattr__(
+                self, "_AuthorizedStreamingResult__context_entering", True
+            )
+
         context_manager = object.__getattribute__(
             self, "_AuthorizedStreamingResult__context_manager"
         )
@@ -1520,13 +1593,44 @@ class _AuthorizedStreamingResult:
         if not succeeded:
             failure = entered
             with lock:
-                object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entering", False
+                )
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entered", False
+                )
             await _capture_sdk_awaitable(type(self)._release_lease_async, self)
             self = lock = context_manager = enter_method = entered = None
             _raise_captured_sdk_failure(failure)
-        if entered is not None:
-            with lock:
-                object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
+
+        with lock:
+            publication_rejected = (
+                object.__getattribute__(self, "_AuthorizedStreamingResult__released")
+                or not object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__context_entering"
+                )
+            )
+            if not publication_rejected:
+                if entered is not None:
+                    object.__setattr__(
+                        self, "_AuthorizedStreamingResult__resource", entered
+                    )
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entered", True
+                )
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entering", False
+                )
+        if publication_rejected:
+            if entered is not None:
+                await _capture_sdk_awaitable(
+                    _aclose_sdk_stream_resource, entered
+                )
+            self = lock = context_manager = enter_method = entered = None
+            raise RuntimeError(
+                "The streaming response context ended while entry was in progress."
+            ) from None
+
         result = self
         self = lock = context_manager = enter_method = entered = None
         return result
@@ -1535,6 +1639,13 @@ class _AuthorizedStreamingResult:
         primary_exception = exc is not None
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
+            if object.__getattribute__(
+                self, "_AuthorizedStreamingResult__context_entering"
+            ):
+                self = lock = None
+                raise RuntimeError(
+                    "The streaming response context cannot exit while entry is in progress."
+                ) from None
             if (
                 object.__getattribute__(self, "_AuthorizedStreamingResult__released")
                 or object.__getattribute__(
