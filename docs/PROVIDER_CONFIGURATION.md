@@ -41,8 +41,14 @@ can issue an authenticated HTTP request. Root-level `with_options` is retained
 only for `timeout` and `max_retries`; client cleanup remains available.
 
 Every dispatch is bound to the model selected in its immutable execution
-snapshot. A missing or different `model` argument is rejected before SDK
-dispatch, including on derived clients and raw/streaming response modes.
+snapshot. Both the snapshot-selected value and the supplied `model` argument
+must be non-empty exact built-in Python `str` values, and the snapshot must
+mark the model as configured. Missing, empty, mismatched, non-string, and
+`str`-subclass values are rejected before authorization, lease admission, SDK
+callback invocation, or HTTP dispatch. The same validation applies to
+positional arguments where the pinned SDK method supports them, derived
+clients, and raw/streaming response modes. Values are never coerced or
+normalized.
 
 A custom connection records:
 - Display name and public HTTPS API base URL.
@@ -105,6 +111,19 @@ response contract is intentionally narrower than the SDK: detached response
 models and normal text streams are supported; raw-response mode exposes only
 copied headers, status code, request ID and a protected parser. The parser
 rejects HTTPX request/response targets before invoking the SDK.
+
+The facade owns the response context and execution lease only until a
+terminal operation. Stream exhaustion, iteration failure, early close,
+explicit close, context exit, and failed context entry detach the SDK response
+and context-manager references after the SDK close contract has run. Cleanup is
+one-shot and synchronized; cleanup failures cannot replace an already
+propagating application exception. A parse callable retains only the
+application facade, not a bound SDK response method. Parsed streams created
+inside an entered response context borrow its lease: consuming a child closes
+and detaches the child's SDK stream without releasing the parent's lease, and
+parent context exit closes and invalidates any still-live child streams.
+Retaining a parser or stream facade after termination does not retain the SDK
+response, request, transport, or callback through that facade.
 
 Binary file-content wrappers, cursor pages/pagination, Realtime WebSocket
 managers, unknown SDK helper objects and async SDK awaitables are not exposed.

@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 
@@ -748,7 +749,7 @@ def _close_sdk_response(value):
 
 
 class _NoOpProviderLease:
-    """Sentinel lease used when an entered response context owns the real lease."""
+    """Sentinel lease for a parsed stream borrowed from a response context."""
 
     __slots__ = ("_NoOpProviderLease__owner",)
 
@@ -768,6 +769,9 @@ class _NoOpProviderLease:
                 and not object.__getattribute__(
                     owner, "_AuthorizedStreamingResult__released"
                 )
+                and not object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__resource_closed"
+                )
             )
         if not active:
             raise RuntimeError(
@@ -778,31 +782,57 @@ class _NoOpProviderLease:
         return False
 
 
+def _invoke_sdk_parse(resource, args, kwargs):
+    """Invoke the SDK parser in a short-lived frame, without retaining its bound method."""
+    return resource.parse(*args, **kwargs)
+
+
+def _close_sdk_stream_resource(resource):
+    """Close a synchronous SDK stream or response."""
+    if resource is None:
+        return
+    close = getattr(resource, "close", None)
+    if callable(close):
+        result = close()
+        if inspect.isawaitable(result):
+            if inspect.iscoroutine(result):
+                result.close()
+            raise TypeError("An asynchronous SDK resource requires asynchronous cleanup.")
+        return
+    _close_sdk_response(resource)
+
+
+async def _aclose_sdk_stream_resource(resource):
+    """Close an SDK stream or response using its asynchronous lifecycle contract."""
+    if resource is None:
+        return
+    for name in ("aclose", "close"):
+        close = getattr(resource, name, None)
+        if callable(close):
+            result = close()
+            if inspect.isawaitable(result):
+                await result
+            return
+    _close_sdk_response(resource)
 
 
 class _AuthorizedStreamingParse:
-    """Protected parse callable retaining an already admitted response lease."""
+    """Protected parse callable that retains only its owning application facade."""
 
-    __slots__ = (
-        "_AuthorizedStreamingParse__owner",
-        "_AuthorizedStreamingParse__callback",
-    )
+    __slots__ = ("_AuthorizedStreamingParse__owner",)
 
-    def __init__(self, owner, callback):
+    def __init__(self, owner):
         object.__setattr__(self, "_AuthorizedStreamingParse__owner", owner)
-        object.__setattr__(self, "_AuthorizedStreamingParse__callback", callback)
 
     def __getattribute__(self, name):
         if name.startswith("_") and name not in {"__class__", "__call__", "__repr__"}:
             object.__setattr__(self, "_AuthorizedStreamingParse__owner", None)
-            object.__setattr__(self, "_AuthorizedStreamingParse__callback", None)
             self = None
             raise AttributeError("Internal streaming parse state is not exposed.") from None
         return object.__getattribute__(self, name)
 
     def __call__(self, *args, **kwargs):
         owner = object.__getattribute__(self, "_AuthorizedStreamingParse__owner")
-        callback = object.__getattribute__(self, "_AuthorizedStreamingParse__callback")
         succeeded, active_result = _capture_sdk_call(
             type(owner)._ensure_active, owner
         )
@@ -811,12 +841,19 @@ class _AuthorizedStreamingParse:
             lease = object.__getattribute__(
                 owner, "_AuthorizedStreamingResult__lease"
             )
-            is_context_lease = isinstance(lease, _NoOpProviderLease)
-            self = owner = callback = lease = active_result = None
+            context_lease = isinstance(lease, _NoOpProviderLease) or (
+                object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__context_managed"
+                )
+                and object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__released"
+                )
+            )
+            self = owner = lease = active_result = None
             if failure[0] == "error" and failure[1][0] == "RuntimeError":
                 message = (
-                    "The streaming response context has ended; its stream is no longer usable."
-                    if is_context_lease else
+                    "The streaming response context has ended; its parser is no longer usable."
+                    if context_lease else
                     "The streaming execution lease has already been released."
                 )
                 raise RuntimeError(message) from None
@@ -827,12 +864,9 @@ class _AuthorizedStreamingParse:
         )
         if not valid:
             message = _safe_parse_target_error_message(args, kwargs)
-            resource = object.__getattribute__(
-                owner, "_AuthorizedStreamingResult__resource"
-            )
-            _close_sdk_response(resource)
+            _capture_sdk_call(type(owner)._close_resource, owner)
             _capture_sdk_call(type(owner)._release_after_operation, owner)
-            self = owner = callback = resource = validation_result = None
+            self = owner = validation_result = None
             args = ()
             kwargs = {}
             raise TypeError(message) from None
@@ -840,12 +874,14 @@ class _AuthorizedStreamingParse:
         resource = object.__getattribute__(
             owner, "_AuthorizedStreamingResult__resource"
         )
-        succeeded, parsed = _capture_sdk_call(callback, *args, **kwargs)
+        succeeded, parsed = _capture_sdk_call(
+            _invoke_sdk_parse, resource, args, kwargs
+        )
         if not succeeded:
             failure = parsed
-            _close_sdk_response(resource)
+            _capture_sdk_call(type(owner)._close_resource, owner)
             _capture_sdk_call(type(owner)._release_after_operation, owner)
-            self = owner = callback = resource = parsed = validation_result = None
+            self = owner = resource = parsed = validation_result = None
             args = ()
             kwargs = {}
             _raise_captured_sdk_failure(failure)
@@ -862,49 +898,64 @@ class _AuthorizedStreamingParse:
                     and object.__getattribute__(
                         owner, "_AuthorizedStreamingResult__context_entered"
                     )
+                    and not object.__getattribute__(
+                        owner, "_AuthorizedStreamingResult__released"
+                    )
                 )
             if context_owns_lease:
                 stream = _AuthorizedStreamingResult(
                     parsed, _NoOpProviderLease(owner)
                 )
-                self = owner = callback = resource = parsed = None
+                registered, result = _capture_sdk_call(
+                    type(owner)._register_borrowed_stream, owner, stream
+                )
+                if not registered or not result:
+                    _capture_sdk_call(type(stream)._release_lease, stream)
+                    self = owner = resource = parsed = stream = lock = None
+                    args = ()
+                    kwargs = {}
+                    raise RuntimeError(
+                        "The streaming response context has ended; its stream is no longer usable."
+                    ) from None
+                self = owner = resource = parsed = lock = None
                 return stream
-            succeeded, lease = _capture_sdk_call(
+
+            transferred, lease = _capture_sdk_call(
                 type(owner)._transfer_lease, owner
             )
-            if not succeeded:
+            if not transferred:
                 failure = lease
-                _close_sdk_response(parsed)
-                _capture_sdk_call(type(owner)._release_lease, owner)
-                self = owner = callback = resource = parsed = lease = None
+                _close_sdk_stream_resource(parsed)
+                self = owner = resource = parsed = lease = None
+                args = ()
+                kwargs = {}
                 _raise_captured_sdk_failure(failure)
             stream = _AuthorizedStreamingResult(parsed, lease)
-            self = owner = callback = resource = parsed = lease = None
+            self = owner = resource = parsed = lease = None
             return stream
 
         if not _is_supported_sdk_value(parsed):
-            _close_sdk_response(parsed)
-            _close_sdk_response(resource)
+            _close_sdk_stream_resource(parsed)
+            _capture_sdk_call(type(owner)._close_resource, owner)
             _capture_sdk_call(type(owner)._release_after_operation, owner)
-            self = owner = callback = resource = parsed = None
+            self = owner = resource = parsed = None
             raise UnsupportedCustomAPIResponseError(
                 "The custom API response parser returned an unsupported object."
             ) from None
 
-        _close_sdk_response(resource)
         succeeded, release_result = _capture_sdk_call(
             type(owner)._release_after_operation, owner
         )
         if not succeeded:
             failure = release_result
-            self = owner = callback = resource = parsed = None
+            self = owner = resource = parsed = None
             _raise_captured_sdk_failure(failure)
-        self = owner = callback = resource = None
+        self = owner = resource = None
         return parsed
 
 
 class _AuthorizedStreamingResult:
-    """Lease-owning stream/response wrapper with no raw SDK object accessor."""
+    """Lease-owning stream/response wrapper with terminal SDK-resource detachment."""
 
     __slots__ = (
         "_AuthorizedStreamingResult__resource",
@@ -914,6 +965,10 @@ class _AuthorizedStreamingResult:
         "_AuthorizedStreamingResult__context_entered",
         "_AuthorizedStreamingResult__released",
         "_AuthorizedStreamingResult__release_lock",
+        "_AuthorizedStreamingResult__resource_closed",
+        "_AuthorizedStreamingResult__borrowed_streams",
+        "_AuthorizedStreamingResult__borrowed_context_invalidated",
+        "__weakref__",
     )
 
     def __init__(self, resource, lease, *, context_managed=False):
@@ -923,7 +978,12 @@ class _AuthorizedStreamingResult:
         object.__setattr__(self, "_AuthorizedStreamingResult__context_managed", bool(context_managed))
         object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
         object.__setattr__(self, "_AuthorizedStreamingResult__released", False)
-        object.__setattr__(self, "_AuthorizedStreamingResult__release_lock", threading.Lock())
+        object.__setattr__(self, "_AuthorizedStreamingResult__release_lock", threading.RLock())
+        object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", False)
+        object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_streams", weakref.WeakSet())
+        object.__setattr__(
+            self, "_AuthorizedStreamingResult__borrowed_context_invalidated", False
+        )
 
     def __getattribute__(self, name):
         if name.startswith("_") and name not in {
@@ -940,96 +1000,221 @@ class _AuthorizedStreamingResult:
             raise AttributeError("Internal streaming response state is immutable.") from None
         object.__setattr__(self, name, value)
 
+    def _register_borrowed_stream(self, child):
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            if (
+                object.__getattribute__(self, "_AuthorizedStreamingResult__released")
+                or not object.__getattribute__(self, "_AuthorizedStreamingResult__context_entered")
+                or object.__getattribute__(self, "_AuthorizedStreamingResult__resource_closed")
+            ):
+                return False
+            children = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__borrowed_streams"
+            )
+            if children is None:
+                return False
+            children.add(child)
+            return True
+
     def _transfer_lease(self):
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
             if object.__getattribute__(self, "_AuthorizedStreamingResult__released"):
-                self = None
                 raise RuntimeError("The streaming execution lease was already released.") from None
             object.__setattr__(self, "_AuthorizedStreamingResult__released", True)
             lease = object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
             object.__setattr__(self, "_AuthorizedStreamingResult__lease", None)
-        self = None
+            object.__setattr__(self, "_AuthorizedStreamingResult__resource", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_manager", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", True)
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+            object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_streams", None)
         return lease
 
-    def _release_lease(self, exc_info=(None, None, None)):
+    def _claim_resource_for_close(self):
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            if object.__getattribute__(self, "_AuthorizedStreamingResult__resource_closed"):
+                return None
+            object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", True)
+            resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+            object.__setattr__(self, "_AuthorizedStreamingResult__resource", None)
+        return resource
+
+    def _close_resource(self):
+        resource = type(self)._claim_resource_for_close(self)
+        if resource is None:
+            return
+        succeeded, result = _capture_sdk_call(_close_sdk_stream_resource, resource)
+        self = resource = None
+        if not succeeded:
+            _raise_captured_sdk_failure(result)
+
+    async def _aclose_resource(self):
+        resource = type(self)._claim_resource_for_close(self)
+        if resource is None:
+            return
+        succeeded, result = await _capture_sdk_awaitable(
+            _aclose_sdk_stream_resource, resource
+        )
+        self = resource = None
+        if not succeeded:
+            _raise_captured_sdk_failure(result)
+
+    def _invalidate_borrowed_context(self):
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            object.__setattr__(
+                self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
+            )
+        return type(self)._close_resource(self)
+
+    async def _invalidate_borrowed_context_async(self):
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            object.__setattr__(
+                self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
+            )
+        return await type(self)._aclose_resource(self)
+
+    def _take_terminal_state(self):
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
             if object.__getattribute__(self, "_AuthorizedStreamingResult__released"):
-                self = None
-                return
+                return None
             object.__setattr__(self, "_AuthorizedStreamingResult__released", True)
             lease = object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
             object.__setattr__(self, "_AuthorizedStreamingResult__lease", None)
-        succeeded, result = _capture_sdk_call(lease.__exit__, *exc_info)
-        if not succeeded:
-            failure = result
-            self = lease = result = None
+            resource = None
+            if not object.__getattribute__(self, "_AuthorizedStreamingResult__resource_closed"):
+                resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+            object.__setattr__(self, "_AuthorizedStreamingResult__resource", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", True)
+            context_manager = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__context_manager"
+            )
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_manager", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+            children_ref = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__borrowed_streams"
+            )
+            children = tuple(children_ref) if children_ref is not None else ()
+            object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_streams", None)
+        return lease, resource, context_manager, children
+
+    def _release_lease(self, exc_info=(None, None, None)):
+        state = type(self)._take_terminal_state(self)
+        if state is None:
+            return
+        lease, resource, context_manager, children = state
+        failure = None
+        for child in children:
+            succeeded, result = _capture_sdk_call(
+                type(child)._invalidate_borrowed_context, child
+            )
+            if not succeeded and failure is None:
+                failure = result
+        if resource is not None:
+            succeeded, result = _capture_sdk_call(
+                _close_sdk_stream_resource, resource
+            )
+            if not succeeded and failure is None:
+                failure = result
+        if lease is not None:
+            succeeded, result = _capture_sdk_call(lease.__exit__, *exc_info)
+            if not succeeded and failure is None:
+                failure = result
+        self = lease = resource = context_manager = children = state = None
+        if failure is not None:
             _raise_captured_sdk_failure(failure)
-        self = lease = result = None
+
+    async def _release_lease_async(self, exc_info=(None, None, None)):
+        state = type(self)._take_terminal_state(self)
+        if state is None:
+            return
+        lease, resource, context_manager, children = state
+        failure = None
+        for child in children:
+            succeeded, result = await _capture_sdk_awaitable(
+                type(child)._invalidate_borrowed_context_async, child
+            )
+            if not succeeded and failure is None:
+                failure = result
+        if resource is not None:
+            succeeded, result = await _capture_sdk_awaitable(
+                _aclose_sdk_stream_resource, resource
+            )
+            if not succeeded and failure is None:
+                failure = result
+        if lease is not None:
+            succeeded, result = _capture_sdk_call(lease.__exit__, *exc_info)
+            if not succeeded and failure is None:
+                failure = result
+        self = lease = resource = context_manager = children = state = None
+        if failure is not None:
+            _raise_captured_sdk_failure(failure)
 
     def _ensure_active(self):
-        lease = object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            invalidated = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+            )
+            released = object.__getattribute__(self, "_AuthorizedStreamingResult__released")
+            resource_closed = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__resource_closed"
+            )
+            lease = object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
+        if invalidated:
+            self = lock = lease = None
+            raise RuntimeError(
+                "The streaming response context has ended; its stream is no longer usable."
+            ) from None
+        if released or resource_closed:
+            self = lock = lease = None
+            raise RuntimeError(
+                "The streaming execution lease has already been released."
+            ) from None
         checker = getattr(lease, "assert_active", None)
         if callable(checker):
             succeeded, result = _capture_sdk_call(checker)
             if not succeeded:
                 failure = result
                 is_context_lease = isinstance(lease, _NoOpProviderLease)
-                self = lease = checker = result = None
-                if (
-                    is_context_lease
-                    and failure[0] == "error"
-                    and failure[1][0] == "RuntimeError"
-                ):
-                    raise RuntimeError(
+                self = lock = lease = checker = None
+                if failure[0] == "error" and failure[1][0] == "RuntimeError":
+                    message = (
                         "The streaming response context has ended; its stream is no longer usable."
-                    ) from None
+                        if is_context_lease else
+                        "The streaming execution lease has already been released."
+                    )
+                    raise RuntimeError(message) from None
                 _raise_captured_sdk_failure(failure)
-            self = lease = checker = result = None
-            return
-        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
-        with lock:
-            released = object.__getattribute__(
-                self, "_AuthorizedStreamingResult__released"
-            )
-        if released:
-            self = lease = lock = None
-            raise RuntimeError("The streaming execution lease has already been released.") from None
-        self = lease = lock = None
+        self = lock = lease = checker = None
 
     def _release_after_operation(self, exc_info=(None, None, None)):
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
-        lease = object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
         with lock:
             context_owns_lease = (
                 object.__getattribute__(self, "_AuthorizedStreamingResult__context_managed")
                 and object.__getattribute__(self, "_AuthorizedStreamingResult__context_entered")
             )
-        # A parsed stream created inside an entered response context borrows
-        # that context's lease; consuming the parsed stream must not release it.
-        if not context_owns_lease and not isinstance(lease, _NoOpProviderLease):
-            succeeded, result = _capture_sdk_call(type(self)._release_lease, self, exc_info)
-            if not succeeded:
-                failure = result
-                self = lock = lease = result = None
-                _raise_captured_sdk_failure(failure)
-        self = lock = lease = None
+        # A response context owns its response and lease until __exit__.
+        if context_owns_lease:
+            return None
+        return type(self)._release_lease(self, exc_info)
 
     def __getattr__(self, name):
         if not isinstance(name, str) or name.startswith("_"):
             self = None
             raise AttributeError("Private response attributes are not exposed.") from None
-        resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+        type(self)._ensure_active(self)
         if name == "parse":
-            succeeded, callback = _capture_sdk_call(getattr, resource, name)
-            if not succeeded:
-                failure = callback
-                self = resource = callback = None
-                _raise_captured_sdk_failure(failure)
-            wrapped = _AuthorizedStreamingParse(self, callback)
-            self = resource = callback = None
+            wrapped = _AuthorizedStreamingParse(self)
+            self = None
             return wrapped
+        resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
         if name == "headers":
             value = _copy_response_headers(resource)
             self = resource = None
@@ -1053,8 +1238,6 @@ class _AuthorizedStreamingResult:
             f"Streaming response attribute {name!r} is not exposed."
         ) from None
 
-
-
     def __enter__(self):
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
@@ -1067,7 +1250,6 @@ class _AuthorizedStreamingResult:
                     "The streaming response context cannot be entered more than once."
                 ) from None
             object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
-
         context_manager = object.__getattribute__(
             self, "_AuthorizedStreamingResult__context_manager"
         )
@@ -1084,11 +1266,16 @@ class _AuthorizedStreamingResult:
             self = lock = context_manager = entered = None
             _raise_captured_sdk_failure(failure)
         if entered is not None:
-            object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
-        lock = context_manager = entered = None
+            with lock:
+                object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
+        self = lock = context_manager = entered = None
         return self
 
     def __exit__(self, exc_type, exc, traceback):
+        primary_exception = exc is not None
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
         context_manager = object.__getattribute__(
             self, "_AuthorizedStreamingResult__context_manager"
         )
@@ -1099,24 +1286,24 @@ class _AuthorizedStreamingResult:
             succeeded, result = _capture_sdk_call(
                 exit_method, exc_type, exc, traceback
             )
-            exc_type = exc = traceback = None
             if not succeeded:
                 failure = result
         elif succeeded:
             result = False
         else:
             failure = exit_method
-            succeeded = False
-
-        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
-        with lock:
-            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
-        release_ok, release_result = _capture_sdk_call(type(self)._release_lease, self)
-        if succeeded and not release_ok:
-            succeeded = False
-            failure = release_result
+        release_ok, release_result = _capture_sdk_call(
+            type(self)._release_lease, self, (exc_type, exc, traceback)
+        )
+        if primary_exception and (not succeeded or not release_ok):
+            self = context_manager = exit_method = result = lock = release_result = None
+            return False
         if not succeeded:
             self = context_manager = exit_method = result = lock = release_result = None
+            _raise_captured_sdk_failure(failure)
+        if not release_ok:
+            failure = release_result
+            self = context_manager = exit_method = result = lock = None
             _raise_captured_sdk_failure(failure)
         self = context_manager = exit_method = lock = release_result = None
         return result
@@ -1133,7 +1320,6 @@ class _AuthorizedStreamingResult:
                     "The streaming response context cannot be entered more than once."
                 ) from None
             object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", True)
-
         context_manager = object.__getattribute__(
             self, "_AuthorizedStreamingResult__context_manager"
         )
@@ -1150,16 +1336,20 @@ class _AuthorizedStreamingResult:
             failure = entered
             with lock:
                 object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
-            awaitable = None
-            _capture_sdk_call(type(self)._release_lease, self)
+            await _capture_sdk_awaitable(type(self)._release_lease_async, self)
             self = lock = context_manager = enter_method = entered = None
             _raise_captured_sdk_failure(failure)
         if entered is not None:
-            object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
-        context_manager = enter_method = entered = None
+            with lock:
+                object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
+        self = lock = context_manager = enter_method = entered = None
         return self
 
     async def __aexit__(self, exc_type, exc, traceback):
+        primary_exception = exc is not None
+        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        with lock:
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
         context_manager = object.__getattribute__(
             self, "_AuthorizedStreamingResult__context_manager"
         )
@@ -1170,23 +1360,24 @@ class _AuthorizedStreamingResult:
             succeeded, result = await _capture_sdk_awaitable(
                 exit_method, exc_type, exc, traceback
             )
-            exc_type = exc = traceback = None
+            if not succeeded:
+                failure = result
         elif succeeded:
             result = False
         else:
-            result = exit_method
-        if not succeeded:
-            failure = result
-
-        lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
-        with lock:
-            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
-        release_ok, release_result = _capture_sdk_call(type(self)._release_lease, self)
-        if succeeded and not release_ok:
-            succeeded = False
-            failure = release_result
+            failure = exit_method
+        release_ok, release_result = await _capture_sdk_awaitable(
+            type(self)._release_lease_async, self, (exc_type, exc, traceback)
+        )
+        if primary_exception and (not succeeded or not release_ok):
+            self = context_manager = exit_method = result = lock = release_result = None
+            return False
         if not succeeded:
             self = context_manager = exit_method = result = lock = release_result = None
+            _raise_captured_sdk_failure(failure)
+        if not release_ok:
+            failure = release_result
+            self = context_manager = exit_method = result = lock = None
             _raise_captured_sdk_failure(failure)
         self = context_manager = exit_method = lock = release_result = None
         return result
@@ -1195,15 +1386,14 @@ class _AuthorizedStreamingResult:
         succeeded, active_result = _capture_sdk_call(type(self)._ensure_active, self)
         if not succeeded:
             failure = active_result
-            lease = object.__getattribute__(
-                self, "_AuthorizedStreamingResult__lease"
+            context_invalidated = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__borrowed_context_invalidated"
             )
-            is_context_lease = isinstance(lease, _NoOpProviderLease)
-            self = active_result = lease = None
+            self = active_result = None
             if failure[0] == "error" and failure[1][0] == "RuntimeError":
                 message = (
                     "The streaming response context has ended; its stream is no longer usable."
-                    if is_context_lease else
+                    if context_invalidated else
                     "The streaming execution lease has already been released."
                 )
                 raise RuntimeError(message) from None
@@ -1241,13 +1431,9 @@ class _AuthorizedStreamingResult:
             else:
                 failure = ("error", _safe_sdk_error_info(error))
         finally:
-            close_ok, close_method = _capture_sdk_call(getattr, resource, "close", None)
-            if not close_ok:
-                close_result = close_method
-            elif callable(close_method):
-                close_ok, close_result = _capture_sdk_call(close_method)
-            else:
-                close_result = None
+            close_ok, close_result = _capture_sdk_call(
+                type(self)._close_resource, self
+            )
             if not close_ok:
                 close_kind, close_value = close_result
                 if close_kind == "control" and control_exception is None:
@@ -1263,7 +1449,7 @@ class _AuthorizedStreamingResult:
                     control_exception = release_value
                 elif failure is None and control_exception is None:
                     failure = release_result
-            self = resource = iterator = close_method = item = None
+            self = resource = iterator = item = None
             active_result = close_result = release_result = None
         if control_exception is not None:
             _raise_control_exception(control_exception)
@@ -1285,15 +1471,14 @@ class _AuthorizedStreamingResult:
             )
             if not succeeded:
                 failure = active_result
-                lease = object.__getattribute__(
-                    owner, "_AuthorizedStreamingResult__lease"
+                context_invalidated = object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__borrowed_context_invalidated"
                 )
-                is_context_lease = isinstance(lease, _NoOpProviderLease)
-                owner = active_result = lease = None
+                owner = active_result = None
                 if failure[0] == "error" and failure[1][0] == "RuntimeError":
                     message = (
                         "The streaming response context has ended; its stream is no longer usable."
-                        if is_context_lease else
+                        if context_invalidated else
                         "The streaming execution lease has already been released."
                     )
                     raise RuntimeError(message) from None
@@ -1332,19 +1517,9 @@ class _AuthorizedStreamingResult:
                 else:
                     failure = ("error", _safe_sdk_error_info(error))
             finally:
-                close_ok, close_method = _capture_sdk_call(
-                    getattr, resource, "aclose", None
+                close_ok, close_result = await _capture_sdk_awaitable(
+                    type(owner)._aclose_resource, owner
                 )
-                if close_ok and callable(close_method):
-                    close_ok, close_result = await _capture_sdk_awaitable(close_method)
-                else:
-                    close_ok, close_method = _capture_sdk_call(
-                        getattr, resource, "close", None
-                    )
-                    if close_ok and callable(close_method):
-                        close_ok, close_result = _capture_sdk_call(close_method)
-                    else:
-                        close_result = close_method
                 if not close_ok:
                     close_kind, close_value = close_result
                     if close_kind == "control" and control_exception is None:
@@ -1360,7 +1535,7 @@ class _AuthorizedStreamingResult:
                         control_exception = release_value
                     elif failure is None and control_exception is None:
                         failure = release_result
-                owner = resource = iterator = close_method = item = None
+                owner = resource = iterator = item = None
                 active_result = next_result = close_result = release_result = None
             if control_exception is not None:
                 _raise_control_exception(control_exception)
@@ -1374,67 +1549,36 @@ class _AuthorizedStreamingResult:
         return iterate()
 
     def close(self, exc_info=(None, None, None)):
-        resource = object.__getattribute__(
-            self, "_AuthorizedStreamingResult__resource"
-        )
-        succeeded, close_method = _capture_sdk_call(getattr, resource, "close", None)
-        if succeeded and callable(close_method):
-            succeeded, result = _capture_sdk_call(close_method)
-        else:
-            result = close_method
+        succeeded, result = _capture_sdk_call(type(self)._close_resource, self)
         failure = result if not succeeded else None
         release_ok, release_result = _capture_sdk_call(
             type(self)._release_after_operation, self, exc_info
         )
         if failure is None and not release_ok:
             failure = release_result
-            succeeded = False
-        self = resource = close_method = result = release_result = None
+        self = result = release_result = None
         if failure is not None:
             _raise_captured_sdk_failure(failure)
 
     async def aclose(self, exc_info=(None, None, None)):
-        resource = object.__getattribute__(
-            self, "_AuthorizedStreamingResult__resource"
+        succeeded, result = await _capture_sdk_awaitable(
+            type(self)._aclose_resource, self
         )
-        succeeded, close_method = _capture_sdk_call(getattr, resource, "aclose", None)
-        if succeeded and callable(close_method):
-            succeeded, result = await _capture_sdk_awaitable(close_method)
-        else:
-            succeeded, close_method = _capture_sdk_call(getattr, resource, "close", None)
-            if succeeded and callable(close_method):
-                succeeded, result = _capture_sdk_call(close_method)
-            else:
-                result = close_method
         failure = result if not succeeded else None
         release_ok, release_result = _capture_sdk_call(
             type(self)._release_after_operation, self, exc_info
         )
         if failure is None and not release_ok:
             failure = release_result
-        self = resource = close_method = result = release_result = None
+        self = result = release_result = None
         if failure is not None:
             _raise_captured_sdk_failure(failure)
 
     def __del__(self):
         try:
-            resource = object.__getattribute__(
-                self, "_AuthorizedStreamingResult__resource"
-            )
-            close = getattr(resource, "close", None)
-            if callable(close):
-                result = close()
-                if asyncio.iscoroutine(result):
-                    result.close()
+            type(self)._release_lease(self)
         except BaseException:
             pass
-        finally:
-            try:
-                type(self)._release_lease(self)
-            except BaseException:
-                pass
-
-
 
 
 class _AuthorizedRawResponse:
