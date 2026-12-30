@@ -115,17 +115,17 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             )
 
     def _capture_exception(self, operation, expected_type):
-        """Capture the live traceback without unittest.assertRaises clearing its frames."""
-        caught = None
+        """Capture a live traceback without leaving the exception in this frame."""
+        holder = []
         try:
             operation()
         except expected_type as error:
-            caught = error
+            holder.append(error)
         finally:
             operation = None
-        if caught is None:
+        if not holder:
             self.fail(f"Expected {expected_type.__name__} was not raised.")
-        return caught
+        return holder.pop()
 
     def test_f01_sanitized_error_traceback_does_not_retain_sdk_state(self):
         request = httpx.Request(
