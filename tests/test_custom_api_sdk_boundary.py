@@ -904,13 +904,19 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             lease = CountingLease()
 
             class Completions:
-                def create(inner_self, **_kwargs):
-                    return manager
+                def __init__(inner_self, response):
+                    inner_self.response = response
 
+                def create(inner_self, **_kwargs):
+                    response = inner_self.response
+                    inner_self.response = None
+                    return response
+
+            completions = Completions(manager)
             client = SimpleNamespace(
                 chat=SimpleNamespace(completions=SimpleNamespace(
                     with_streaming_response=SimpleNamespace(
-                        create=Completions().create
+                        create=completions.create
                     )
                 )),
                 with_options=lambda **_options: client,
@@ -1191,6 +1197,49 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
 
         self.assertEqual(result, {"ok": True})
         self.assertEqual(calls, [("model-a", {"messages": []})])
+
+
+    def test_f01_successful_async_context_entry_returns_protected_facade(self):
+        class CountingLease:
+            def __init__(inner_self):
+                inner_self.exits = 0
+
+            def __enter__(inner_self):
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.exits += 1
+                return False
+
+        class AsyncResponseContext:
+            async def __aenter__(inner_self):
+                return inner_self
+
+            async def __aexit__(inner_self, *_exc_info):
+                return False
+
+            async def aclose(inner_self):
+                inner_self.closed = True
+
+        async def exercise():
+            lease = CountingLease()
+            lease.__enter__()
+            manager = AsyncResponseContext()
+            facade = providers._AuthorizedStreamingResult(
+                manager, lease, context_managed=True
+            )
+            entered = await facade.__aenter__()
+            self.assertIs(entered, facade)
+            await facade.__aexit__(None, None, None)
+            self.assertEqual(lease.exits, 1)
+            self.assertIsNone(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__resource"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__context_manager"
+            ))
+
+        asyncio.run(exercise())
 
 
     def test_f03_only_chat_completions_sdk_resources_are_exposed(self):

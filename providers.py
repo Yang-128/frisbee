@@ -1270,8 +1270,9 @@ class _AuthorizedStreamingResult:
         if entered is not None:
             with lock:
                 object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
+        result = self
         self = lock = context_manager = entered = None
-        return self
+        return result
 
     def __exit__(self, exc_type, exc, traceback):
         primary_exception = exc is not None
@@ -1344,8 +1345,9 @@ class _AuthorizedStreamingResult:
         if entered is not None:
             with lock:
                 object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
+        result = self
         self = lock = context_manager = enter_method = entered = None
-        return self
+        return result
 
     async def __aexit__(self, exc_type, exc, traceback):
         primary_exception = exc is not None
