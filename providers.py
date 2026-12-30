@@ -1002,9 +1002,13 @@ class _AuthorizedStreamingParse:
                     self = owner = resource = parsed = stream = lock = None
                     args = ()
                     kwargs = {}
-                    raise RuntimeError(
-                        "The streaming response context has ended; its stream is no longer usable."
-                    ) from None
+                    failure = (
+                        "error",
+                        _safe_sdk_error_info(RuntimeError(
+                            "The streaming response context has ended; its stream is no longer usable."
+                        )),
+                    )
+                    _raise_captured_sdk_failure(failure)
                 if not registered or not result:
                     _capture_sdk_call(type(stream)._release_lease, stream)
                     self = owner = resource = parsed = stream = lock = None
@@ -1060,6 +1064,7 @@ class _AuthorizedStreamingResult:
         "_AuthorizedStreamingResult__lease",
         "_AuthorizedStreamingResult__context_managed",
         "_AuthorizedStreamingResult__context_manager_closed",
+        "_AuthorizedStreamingResult__context_manager_exiting",
         "_AuthorizedStreamingResult__context_entered",
         "_AuthorizedStreamingResult__context_entering",
         "_AuthorizedStreamingResult__released",
@@ -1079,6 +1084,7 @@ class _AuthorizedStreamingResult:
         object.__setattr__(self, "_AuthorizedStreamingResult__lease", lease)
         object.__setattr__(self, "_AuthorizedStreamingResult__context_managed", bool(context_managed))
         object.__setattr__(self, "_AuthorizedStreamingResult__context_manager_closed", False)
+        object.__setattr__(self, "_AuthorizedStreamingResult__context_manager_exiting", False)
         object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
         object.__setattr__(self, "_AuthorizedStreamingResult__context_entering", False)
         object.__setattr__(self, "_AuthorizedStreamingResult__released", False)
@@ -1156,8 +1162,13 @@ class _AuthorizedStreamingResult:
             # mistaken for a new candidate and closed by a second facade.
             if identities is not None and resource_id in identities:
                 return _DUPLICATE_BORROWED_STREAM
-            if object.__getattribute__(
-                self, "_AuthorizedStreamingResult__context_manager_closed"
+            if (
+                object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__context_manager_exiting"
+                )
+                or object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__context_manager_closed"
+                )
             ):
                 return _PARENT_CONTEXT_CLOSED
             if (
@@ -1620,7 +1631,13 @@ class _AuthorizedStreamingResult:
                 )
         if publication_rejected:
             failure = None
-            if entered is not None and entered is not context_manager:
+            resource_already_closed = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__resource_closed"
+            )
+            if (
+                entered is not None and entered is not context_manager
+                and not resource_already_closed
+            ):
                 closed, result = _capture_sdk_call(
                     _close_sdk_stream_resource, entered
                 )
@@ -1665,9 +1682,13 @@ class _AuthorizedStreamingResult:
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
             )
-        context_manager = object.__getattribute__(
-            self, "_AuthorizedStreamingResult__context_manager"
-        )
+            context_manager = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__context_manager"
+            )
+            if _is_openai_response_context_manager(context_manager):
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_manager_exiting", True
+                )
         succeeded, exit_method = _capture_sdk_call(
             getattr, context_manager, "__exit__", None
         )
@@ -1781,7 +1802,13 @@ class _AuthorizedStreamingResult:
                 )
         if publication_rejected:
             failure = None
-            if entered is not None and entered is not context_manager:
+            resource_already_closed = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__resource_closed"
+            )
+            if (
+                entered is not None and entered is not context_manager
+                and not resource_already_closed
+            ):
                 closed, result = await _capture_sdk_awaitable(
                     _aclose_sdk_stream_resource, entered
                 )
