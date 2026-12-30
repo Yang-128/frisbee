@@ -1195,8 +1195,8 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                     raise AssertionError("the raw-response facade closed the transferred stream")
                 if not release_body.wait(5):
                     raise AssertionError("raw stream body barrier was not released")
-                yield ("data: " + json.dumps(chunk) + "\\n\\n").encode()
-                yield b"data: [DONE]\\n\\n"
+                yield ("data: " + json.dumps(chunk) + "\n\n").encode()
+                yield b"data: [DONE]\n\n"
 
             def close(inner_self):
                 inner_self.closed = True
