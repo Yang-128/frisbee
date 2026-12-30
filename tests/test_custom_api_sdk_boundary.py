@@ -2473,5 +2473,154 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         self._exercise_f01_context_entry_exit_race(asynchronous=True)
 
 
+
+    def test_f01_real_openai_351_parse_overlaps_original_sdk_response_close(self):
+        import openai
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from openai import Stream
+        from openai._response import APIResponse, ResponseContextManager
+
+        self.assertEqual(openai.__version__, "3.51.0")
+        stream_constructed = threading.Event()
+        stream_resume = threading.Event()
+        sdk_exit_completed = threading.Event()
+        references = {}
+        requests = []
+        lease_exits = []
+        stream_close_calls = []
+        sse = (
+            'data: {"id":"chatcmpl-overlap","object":"chat.completion.chunk",'
+            '"created":1,"model":"model-a","choices":[{"index":0,'
+            '"delta":{"content":"x"},"finish_reason":null}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse.encode("utf-8"),
+            )
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        self.addCleanup(http_client.close)
+
+        def factory(endpoint, credential):
+            client = OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            )
+            references["client"] = weakref.ref(client)
+            return client
+
+        with patch.object(
+            providers, "_custom_api_client_from_snapshot", side_effect=factory
+        ):
+            snapshot = self._snapshot()
+        references["authorization"] = weakref.ref(snapshot)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        original_enter = ResponseContextManager.__enter__
+        original_exit = ResponseContextManager.__exit__
+        original_stream_init = Stream.__init__
+        original_stream_close = Stream.close
+        original_lease_exit = providers._AuthorizedExecutionLease.__exit__
+
+        def capture_enter(manager):
+            response = original_enter(manager)
+            references["manager"] = weakref.ref(manager)
+            references["response"] = weakref.ref(response)
+            http_response = response.http_response
+            references["http_response"] = weakref.ref(http_response)
+            return response
+
+        def pause_inside_stream_constructor(stream, *args, **kwargs):
+            original_stream_init(stream, *args, **kwargs)
+            references["stream"] = weakref.ref(stream)
+            references["stream_type"] = (type(stream).__module__, type(stream).__name__)
+            stream_constructed.set()
+            if not stream_resume.wait(5):
+                raise TimeoutError("real SDK Stream constructor synchronization timed out")
+
+        def count_stream_close(stream):
+            stream_close_calls.append(stream)
+            return original_stream_close(stream)
+
+        def run_original_sdk_exit(manager, *exc_info):
+            try:
+                return original_exit(manager, *exc_info)
+            finally:
+                sdk_exit_completed.set()
+
+        def count_lease_exit(lease, *exc_info):
+            lease_exits.append(lease)
+            return original_lease_exit(lease, *exc_info)
+
+        with (
+            patch.object(ResponseContextManager, "__enter__", capture_enter),
+            patch.object(ResponseContextManager, "__exit__", run_original_sdk_exit),
+            patch.object(Stream, "__init__", pause_inside_stream_constructor),
+            patch.object(Stream, "close", count_stream_close),
+            patch.object(
+                providers._AuthorizedExecutionLease, "__exit__", count_lease_exit
+            ),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            facade = guarded.chat.completions.with_streaming_response.create(
+                model="model-a",
+                messages=[{"role": "user", "content": "offline SDK close overlap"}],
+                stream=True,
+            )
+            facade.__enter__()
+            parser_future = executor.submit(facade.parse)
+            self.assertTrue(stream_constructed.wait(5))
+            self.assertEqual(references["stream_type"], ("openai", "Stream"))
+
+            exit_future = executor.submit(facade.__exit__, None, None, None)
+            self.assertTrue(sdk_exit_completed.wait(5))
+            self.assertIsNone(exit_future.result(timeout=5))
+            self.assertTrue(references["http_response"]().is_closed)
+            self.assertEqual(len(lease_exits), 1)
+            self.assertIsNone(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__resource"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__context_manager"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__lease"
+            ))
+
+            # The actual SDK parser is still inside Stream.__init__ while the
+            # original ResponseContextManager.__exit__ has already closed its
+            # HTTPX response and the application facade has released its lease.
+            stream_resume.set()
+            with self.assertRaises(providers.CustomAPIRequestError) as rejected:
+                parser_future.result(timeout=5)
+            self.assertEqual(rejected.exception.sdk_error_type, "RuntimeError")
+            self.assertEqual(len(stream_close_calls), 1)
+            self.assertFalse(facade.__exit__(None, None, None))
+            self.assertEqual(len(lease_exits), 1)
+            parser_future = exit_future = None
+
+        self.assertEqual(len(requests), 1)
+        self.assertIsNone(object.__getattribute__(
+            facade, "_AuthorizedStreamingResult__resource"
+        ))
+        http_response = None
+        facade = guarded = snapshot = None
+        gc.collect()
+        for name in (
+            "manager", "response", "http_response", "stream",
+            "client", "authorization",
+        ):
+            self.assertIsNone(references[name](), name)
+
+
 if __name__ == "__main__":
     unittest.main()
