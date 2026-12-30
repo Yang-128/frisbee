@@ -1589,5 +1589,485 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         )
 
 
+    def test_f01_sync_context_exit_race_rejects_late_parser_transfer(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        parser_started = threading.Event()
+        parser_resume = threading.Event()
+        exit_started = threading.Event()
+        exit_resume = threading.Event()
+        stream_closed = threading.Event()
+        references = {}
+
+        class CountingLease:
+            def __init__(inner_self):
+                inner_self.exits = 0
+
+            def __enter__(inner_self):
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.exits += 1
+                return False
+
+        class FakeClient:
+            pass
+
+        class FakeStream:
+            def __init__(inner_self, response, client):
+                inner_self.response = response
+                inner_self.client = client
+                references["stream"] = weakref.ref(inner_self)
+
+            def __iter__(inner_self):
+                yield "chunk"
+
+            def close(inner_self):
+                inner_self.response = None
+                inner_self.client = None
+                stream_closed.set()
+
+        FakeStream.__module__ = "openai._streaming"
+        FakeStream.__name__ = "Stream"
+
+        class FakeAPIResponse:
+            def __init__(inner_self, client):
+                inner_self.client = client
+                references["response"] = weakref.ref(inner_self)
+
+            def parse(inner_self):
+                parser_started.set()
+                if not parser_resume.wait(5):
+                    raise TimeoutError("parser synchronization timed out")
+                return FakeStream(inner_self, inner_self.client)
+
+            def close(inner_self):
+                inner_self.client = None
+
+        FakeAPIResponse.__module__ = "openai._response"
+        FakeAPIResponse.__name__ = "APIResponse"
+
+        class FakeResponseContext:
+            def __init__(inner_self, response):
+                inner_self.response = response
+                references["manager"] = weakref.ref(inner_self)
+
+            def __enter__(inner_self):
+                return inner_self.response
+
+            def __exit__(inner_self, *_exc_info):
+                exit_started.set()
+                if not exit_resume.wait(5):
+                    raise TimeoutError("context-exit synchronization timed out")
+                response = inner_self.response
+                inner_self.response = None
+                response.close()
+                return False
+
+        client = FakeClient()
+        references["client"] = weakref.ref(client)
+        response = FakeAPIResponse(client)
+        manager = FakeResponseContext(response)
+        lease = CountingLease()
+        lease.__enter__()
+        facade = providers._AuthorizedStreamingResult(
+            manager, lease, context_managed=True
+        )
+        facade.__enter__()
+        client = response = manager = None
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            parser_future = executor.submit(facade.parse)
+            self.assertTrue(parser_started.wait(5))
+            exit_future = executor.submit(facade.__exit__, None, None, None)
+            self.assertTrue(exit_started.wait(5))
+            self.assertTrue(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__context_entered"
+            ))
+            self.assertTrue(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+            ))
+            self.assertIs(
+                object.__getattribute__(facade, "_AuthorizedStreamingResult__lease"),
+                lease,
+            )
+            self.assertEqual(lease.exits, 0)
+
+            parser_resume.set()
+            with self.assertRaises(providers.CustomAPIRequestError) as rejected:
+                parser_future.result(timeout=5)
+            self.assertEqual(rejected.exception.sdk_error_type, "RuntimeError")
+            self.assertTrue(stream_closed.wait(5))
+            self.assertIs(
+                object.__getattribute__(facade, "_AuthorizedStreamingResult__lease"),
+                lease,
+            )
+
+            exit_resume.set()
+            self.assertFalse(exit_future.result(timeout=5))
+            parser_future = exit_future = None
+
+        self.assertEqual(lease.exits, 1)
+        self.assertFalse(facade.__exit__(None, None, None))
+        self.assertEqual(lease.exits, 1)
+        self.assertIsNone(object.__getattribute__(
+            facade, "_AuthorizedStreamingResult__resource"
+        ))
+        self.assertIsNone(object.__getattribute__(
+            facade, "_AuthorizedStreamingResult__context_manager"
+        ))
+        self.assertIsNone(object.__getattribute__(
+            facade, "_AuthorizedStreamingResult__lease"
+        ))
+        with self.assertRaisesRegex(RuntimeError, "context has ended"):
+            facade.parse()
+
+        gc.collect()
+        for name in ("stream", "response", "manager", "client"):
+            self.assertIsNone(references[name](), name)
+
+    def test_f01_async_context_exit_race_rejects_late_parser_transfer(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        parser_started = threading.Event()
+        parser_resume = threading.Event()
+        exit_started = threading.Event()
+        exit_resume = threading.Event()
+        stream_closed = threading.Event()
+        references = {}
+
+        class CountingLease:
+            def __init__(inner_self):
+                inner_self.exits = 0
+
+            def __enter__(inner_self):
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.exits += 1
+                return False
+
+        class FakeClient:
+            pass
+
+        class FakeAsyncStream:
+            def __init__(inner_self, response, client):
+                inner_self.response = response
+                inner_self.client = client
+                references["stream"] = weakref.ref(inner_self)
+
+            def __aiter__(inner_self):
+                return inner_self
+
+            async def __anext__(inner_self):
+                raise StopAsyncIteration
+
+            def close(inner_self):
+                inner_self.response = None
+                inner_self.client = None
+                stream_closed.set()
+
+            async def aclose(inner_self):
+                inner_self.close()
+
+        FakeAsyncStream.__module__ = "openai._streaming"
+        FakeAsyncStream.__name__ = "AsyncStream"
+
+        class FakeAPIResponse:
+            def __init__(inner_self, client):
+                inner_self.client = client
+                references["response"] = weakref.ref(inner_self)
+
+            def parse(inner_self):
+                parser_started.set()
+                if not parser_resume.wait(5):
+                    raise TimeoutError("async parser synchronization timed out")
+                return FakeAsyncStream(inner_self, inner_self.client)
+
+            async def aclose(inner_self):
+                inner_self.client = None
+
+        FakeAPIResponse.__module__ = "openai._response"
+        FakeAPIResponse.__name__ = "APIResponse"
+
+        class FakeAsyncResponseContext:
+            def __init__(inner_self, response):
+                inner_self.response = response
+                references["manager"] = weakref.ref(inner_self)
+
+            async def __aenter__(inner_self):
+                return inner_self.response
+
+            async def __aexit__(inner_self, *_exc_info):
+                exit_started.set()
+                if not await asyncio.to_thread(exit_resume.wait, 5):
+                    raise TimeoutError("async context-exit synchronization timed out")
+                response = inner_self.response
+                inner_self.response = None
+                await response.aclose()
+                return False
+
+        async def exercise():
+            client = FakeClient()
+            references["client"] = weakref.ref(client)
+            response = FakeAPIResponse(client)
+            manager = FakeAsyncResponseContext(response)
+            lease = CountingLease()
+            lease.__enter__()
+            facade = providers._AuthorizedStreamingResult(
+                manager, lease, context_managed=True
+            )
+            await facade.__aenter__()
+            client = response = manager = None
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                parser_future = executor.submit(facade.parse)
+                self.assertTrue(await asyncio.to_thread(parser_started.wait, 5))
+                exit_task = asyncio.create_task(facade.__aexit__(None, None, None))
+                self.assertTrue(await asyncio.to_thread(exit_started.wait, 5))
+                self.assertTrue(object.__getattribute__(
+                    facade, "_AuthorizedStreamingResult__context_entered"
+                ))
+                self.assertTrue(object.__getattribute__(
+                    facade, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                ))
+                self.assertIs(
+                    object.__getattribute__(facade, "_AuthorizedStreamingResult__lease"),
+                    lease,
+                )
+                self.assertEqual(lease.exits, 0)
+
+                parser_resume.set()
+                with self.assertRaises(providers.CustomAPIRequestError) as rejected:
+                    await asyncio.wrap_future(parser_future)
+                self.assertEqual(rejected.exception.sdk_error_type, "RuntimeError")
+                self.assertTrue(stream_closed.wait(5))
+                self.assertIs(
+                    object.__getattribute__(facade, "_AuthorizedStreamingResult__lease"),
+                    lease,
+                )
+
+                exit_resume.set()
+                self.assertFalse(await exit_task)
+                parser_future = None
+
+            self.assertEqual(lease.exits, 1)
+            self.assertFalse(await facade.__aexit__(None, None, None))
+            self.assertEqual(lease.exits, 1)
+            self.assertIsNone(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__resource"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__context_manager"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__lease"
+            ))
+            with self.assertRaisesRegex(RuntimeError, "context has ended"):
+                facade.parse()
+
+        asyncio.run(exercise())
+        gc.collect()
+        for name in ("stream", "response", "manager", "client"):
+            self.assertIsNone(references[name](), name)
+
+    def test_f01_real_openai_351_streaming_context_exit_race(self):
+        import openai
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from openai._response import APIResponse, ResponseContextManager
+
+        self.assertEqual(openai.__version__, "3.51.0")
+        parser_started = threading.Event()
+        parser_resume = threading.Event()
+        exit_started = threading.Event()
+        exit_resume = threading.Event()
+        references = {}
+        requests = []
+        lease_exits = []
+        sse = (
+            'data: {"id":"chatcmpl-race","object":"chat.completion.chunk",'
+            '"created":1,"model":"model-a","choices":[{"index":0,'
+            '"delta":{"content":"x"},"finish_reason":null}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse.encode("utf-8"),
+            )
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        self.addCleanup(http_client.close)
+        factory = lambda endpoint, credential: OpenAI(
+            api_key=credential,
+            base_url=endpoint,
+            http_client=http_client,
+            timeout=10,
+            max_retries=0,
+        )
+        with patch.object(
+            providers, "_custom_api_client_from_snapshot", side_effect=factory
+        ):
+            snapshot = self._snapshot()
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        original_enter = ResponseContextManager.__enter__
+        original_exit = ResponseContextManager.__exit__
+        original_parse = APIResponse.parse
+        original_lease_exit = providers._AuthorizedExecutionLease.__exit__
+
+        def capture_enter(manager):
+            response = original_enter(manager)
+            references["manager"] = weakref.ref(manager)
+            references["response"] = weakref.ref(response)
+            return response
+
+        def pause_parse(response, *args, **kwargs):
+            parser_started.set()
+            if not parser_resume.wait(5):
+                raise TimeoutError("real SDK parser synchronization timed out")
+            parsed = original_parse(response, *args, **kwargs)
+            references["stream_type"] = (type(parsed).__module__, type(parsed).__name__)
+            references["stream"] = weakref.ref(parsed)
+            return parsed
+
+        def pause_exit(manager, *exc_info):
+            exit_started.set()
+            if not exit_resume.wait(5):
+                raise TimeoutError("real SDK context-exit synchronization timed out")
+            return original_exit(manager, *exc_info)
+
+        def count_lease_exit(lease, *exc_info):
+            lease_exits.append(lease)
+            return original_lease_exit(lease, *exc_info)
+
+        with (
+            patch.object(ResponseContextManager, "__enter__", capture_enter),
+            patch.object(ResponseContextManager, "__exit__", pause_exit),
+            patch.object(APIResponse, "parse", pause_parse),
+            patch.object(
+                providers._AuthorizedExecutionLease, "__exit__", count_lease_exit
+            ),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            facade = guarded.chat.completions.with_streaming_response.create(
+                model="model-a",
+                messages=[{"role": "user", "content": "offline lifecycle race"}],
+                stream=True,
+            )
+            facade.__enter__()
+            parser_future = executor.submit(facade.parse)
+            self.assertTrue(parser_started.wait(5))
+            exit_future = executor.submit(facade.__exit__, None, None, None)
+            self.assertTrue(exit_started.wait(5))
+
+            parser_resume.set()
+            with self.assertRaises(providers.CustomAPIRequestError) as rejected:
+                parser_future.result(timeout=5)
+            self.assertEqual(rejected.exception.sdk_error_type, "RuntimeError")
+            self.assertEqual(references["stream_type"], ("openai._streaming", "Stream"))
+            self.assertIsNotNone(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__lease"
+            ))
+            self.assertFalse(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__released"
+            ))
+
+            exit_resume.set()
+            self.assertIsNone(exit_future.result(timeout=5))
+            parser_future = exit_future = None
+
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(len(lease_exits), 1)
+        self.assertIsNone(object.__getattribute__(
+            facade, "_AuthorizedStreamingResult__resource"
+        ))
+        self.assertIsNone(object.__getattribute__(
+            facade, "_AuthorizedStreamingResult__context_manager"
+        ))
+        self.assertIsNone(object.__getattribute__(
+            facade, "_AuthorizedStreamingResult__lease"
+        ))
+        gc.collect()
+        for name in ("manager", "response", "stream"):
+            self.assertIsNone(references[name](), name)
+
+    def test_f01_context_and_lease_cleanup_failures_preserve_original_exception(self):
+        references = {}
+
+        class FailingLease:
+            def __init__(inner_self):
+                inner_self.exits = 0
+
+            def __enter__(inner_self):
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.exits += 1
+                raise RuntimeError("lease cleanup failure")
+
+        class FakeClient:
+            pass
+
+        class FailingResponse:
+            def __init__(inner_self, client):
+                inner_self.client = client
+                references["response"] = weakref.ref(inner_self)
+
+            def close(inner_self):
+                raise RuntimeError("response cleanup failure")
+
+        FailingResponse.__module__ = "openai._response"
+        FailingResponse.__name__ = "APIResponse"
+
+        class FailingContext:
+            def __init__(inner_self, response):
+                inner_self.response = response
+                references["manager"] = weakref.ref(inner_self)
+
+            def __enter__(inner_self):
+                return inner_self.response
+
+            def __exit__(inner_self, *_exc_info):
+                raise RuntimeError("SDK context exit failure")
+
+        client = FakeClient()
+        references["client"] = weakref.ref(client)
+        response = FailingResponse(client)
+        manager = FailingContext(response)
+        lease = FailingLease()
+        lease.__enter__()
+        facade = providers._AuthorizedStreamingResult(
+            manager, lease, context_managed=True
+        )
+        client = response = manager = None
+        original = ValueError("original application failure")
+
+        with self.assertRaises(ValueError) as raised:
+            with facade:
+                raise original
+
+        self.assertIs(raised.exception, original)
+        self.assertEqual(lease.exits, 1)
+        self.assertIsNone(object.__getattribute__(
+            facade, "_AuthorizedStreamingResult__resource"
+        ))
+        self.assertIsNone(object.__getattribute__(
+            facade, "_AuthorizedStreamingResult__context_manager"
+        ))
+        self.assertIsNone(object.__getattribute__(
+            facade, "_AuthorizedStreamingResult__lease"
+        ))
+        gc.collect()
+        for name in ("response", "manager", "client"):
+            self.assertIsNone(references[name](), name)
+
+
 if __name__ == "__main__":
     unittest.main()

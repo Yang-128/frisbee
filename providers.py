@@ -796,6 +796,9 @@ class _NoOpProviderLease:
                 and not object.__getattribute__(
                     owner, "_AuthorizedStreamingResult__resource_closed"
                 )
+                and not object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                )
             )
         if not active:
             raise RuntimeError(
@@ -888,8 +891,13 @@ class _AuthorizedStreamingParse:
                 object.__getattribute__(
                     owner, "_AuthorizedStreamingResult__context_managed"
                 )
-                and object.__getattribute__(
-                    owner, "_AuthorizedStreamingResult__released"
+                and (
+                    object.__getattribute__(
+                        owner, "_AuthorizedStreamingResult__released"
+                    )
+                    or object.__getattribute__(
+                        owner, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                    )
                 )
             )
             self = owner = lease = active_result = None
@@ -945,6 +953,9 @@ class _AuthorizedStreamingParse:
                     )
                     and not object.__getattribute__(
                         owner, "_AuthorizedStreamingResult__released"
+                    )
+                    and not object.__getattribute__(
+                        owner, "_AuthorizedStreamingResult__borrowed_context_invalidated"
                     )
                 )
             if context_owns_lease:
@@ -1087,6 +1098,7 @@ class _AuthorizedStreamingResult:
                 object.__getattribute__(self, "_AuthorizedStreamingResult__released")
                 or not object.__getattribute__(self, "_AuthorizedStreamingResult__context_entered")
                 or object.__getattribute__(self, "_AuthorizedStreamingResult__resource_closed")
+                or object.__getattribute__(self, "_AuthorizedStreamingResult__borrowed_context_invalidated")
             ):
                 return False
             children = object.__getattribute__(
@@ -1102,6 +1114,13 @@ class _AuthorizedStreamingResult:
         with lock:
             if object.__getattribute__(self, "_AuthorizedStreamingResult__released"):
                 raise RuntimeError("The streaming execution lease was already released.") from None
+            if (
+                object.__getattribute__(self, "_AuthorizedStreamingResult__context_managed")
+                and object.__getattribute__(self, "_AuthorizedStreamingResult__borrowed_context_invalidated")
+            ):
+                raise RuntimeError(
+                    "The streaming response context has ended; its lease cannot be transferred."
+                ) from None
             object.__setattr__(self, "_AuthorizedStreamingResult__released", True)
             lease = object.__getattribute__(self, "_AuthorizedStreamingResult__lease")
             object.__setattr__(self, "_AuthorizedStreamingResult__lease", None)
@@ -1428,7 +1447,20 @@ class _AuthorizedStreamingResult:
         primary_exception = exc is not None
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
-            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+            if (
+                object.__getattribute__(self, "_AuthorizedStreamingResult__released")
+                or object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                )
+            ):
+                self = lock = None
+                return False
+            # Block parser completion and borrowed-child use before SDK context exit.
+            # Keep context_entered true so the parent retains lease ownership until
+            # the SDK manager has finished its terminal cleanup.
+            object.__setattr__(
+                self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
+            )
         context_manager = object.__getattribute__(
             self, "_AuthorizedStreamingResult__context_manager"
         )
@@ -1503,7 +1535,20 @@ class _AuthorizedStreamingResult:
         primary_exception = exc is not None
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
-            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+            if (
+                object.__getattribute__(self, "_AuthorizedStreamingResult__released")
+                or object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                )
+            ):
+                self = lock = None
+                return False
+            # Block parser completion and borrowed-child use before SDK context exit.
+            # Keep context_entered true so the parent retains lease ownership until
+            # the SDK manager has finished its terminal cleanup.
+            object.__setattr__(
+                self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
+            )
         context_manager = object.__getattribute__(
             self, "_AuthorizedStreamingResult__context_manager"
         )
