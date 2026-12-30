@@ -827,82 +827,82 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1158 | function | `_AuthorizedStreamingResult._close_resource` |
 | 1167 | async function | `_AuthorizedStreamingResult._aclose_resource` |
 | 1178 | function | `_AuthorizedStreamingResult._invalidate_borrowed_context` |
-| 1188 | async function | `_AuthorizedStreamingResult._invalidate_borrowed_context_async` |
-| 1198 | function | `_AuthorizedStreamingResult._take_terminal_state` |
-| 1267 | function | `_AuthorizedStreamingResult._release_lease` |
-| 1297 | async function | `_AuthorizedStreamingResult._release_lease_async` |
-| 1330 | function | `_AuthorizedStreamingResult._ensure_active` |
-| 1368 | function | `_AuthorizedStreamingResult._release_after_operation` |
-| 1380 | async function | `_AuthorizedStreamingResult._release_after_operation_async` |
-| 1397 | function | `_AuthorizedStreamingResult.__getattr__` |
-| 1435 | function | `_AuthorizedStreamingResult.__enter__` |
-| 1508 | function | `_AuthorizedStreamingResult.__exit__` |
-| 1565 | async function | `_AuthorizedStreamingResult.__aenter__` |
-| 1644 | async function | `_AuthorizedStreamingResult.__aexit__` |
-| 1701 | function | `_AuthorizedStreamingResult.__iter__` |
-| 1710 | function | `_AuthorizedStreamingResult._iterate_sync` |
-| 1812 | function | `_AuthorizedStreamingResult.__aiter__` |
-| 1816 | async function | `_AuthorizedStreamingResult.__aiter__.iterate` |
-| 1932 | function | `_AuthorizedStreamingResult.close` |
-| 1944 | async function | `_AuthorizedStreamingResult.aclose` |
-| 1958 | function | `_AuthorizedStreamingResult.__del__` |
-| 1965 | class | `_AuthorizedRawResponse` |
-| 1974 | constant | `_AuthorizedRawResponse._SAFE_FIELDS` |
-| 1976 | function | `_AuthorizedRawResponse.__init__` |
-| 1982 | function | `_AuthorizedRawResponse.__getattribute__` |
-| 1988 | function | `_AuthorizedRawResponse.__getattr__` |
-| 2011 | function | `_AuthorizedRawResponse._ensure_active` |
-| 2020 | function | `_AuthorizedRawResponse._release` |
-| 2037 | function | `_AuthorizedRawResponse.parse` |
-| 2105 | function | `_AuthorizedRawResponse.close` |
-| 2130 | function | `_AuthorizedRawResponse.__del__` |
-| 2153 | class | `_AuthorizedCallable` |
-| 2167 | function | `_AuthorizedCallable.__init__` |
-| 2181 | function | `_AuthorizedCallable.__getattribute__` |
-| 2187 | function | `_AuthorizedCallable.__call__` |
-| 2409 | class | `_AuthorizedSDKResource` |
-| 2422 | constant | `_AuthorizedSDKResource._LOCAL_METHODS` |
-| 2423 | constant | `_AuthorizedSDKResource._RESOURCE_CHILDREN` |
-| 2430 | constant | `_AuthorizedSDKResource._RESOURCE_METHODS` |
-| 2436 | function | `_AuthorizedSDKResource.__init__` |
-| 2449 | function | `_AuthorizedSDKResource.__getattribute__` |
-| 2458 | function | `_AuthorizedSDKResource.__enter__` |
-| 2470 | function | `_AuthorizedSDKResource.__exit__` |
-| 2490 | async function | `_AuthorizedSDKResource.__aenter__` |
-| 2507 | async function | `_AuthorizedSDKResource.__aexit__` |
-| 2530 | function | `_AuthorizedSDKResource.__getattr__` |
-| 2615 | class | `_AuthorizedOpenAIClient` |
-| 2620 | function | `_AuthorizedOpenAIClient.__init__` |
-| 2630 | class | `_AuthorizedExecutionLease` |
-| 2633 | function | `_AuthorizedExecutionLease.__init__` |
-| 2642 | function | `_AuthorizedExecutionLease.__enter__` |
-| 2655 | function | `_AuthorizedExecutionLease.detach_thread_ownership` |
-| 2660 | function | `_AuthorizedExecutionLease.__exit__` |
-| 2669 | function | `custom_api_execution_lease` |
-| 2680 | function | `guard_custom_api_client` |
-| 2687 | function | `assert_custom_api_execution_snapshot_current` |
-| 2728 | function | `provider_config` |
-| 2748 | function | `all_provider_configs` |
-| 2758 | function | `credential_status` |
-| 2807 | function | `_provider_key_unlocked` |
-| 2824 | function | `provider_key` |
-| 2838 | function | `provider_preference` |
-| 2849 | function | `provider_enabled` |
-| 2858 | function | `get_provider_client` |
-| 2892 | function | `get_provider_model_capabilities` |
-| 2979 | function | `get_provider_model` |
-| 2993 | function | `is_listed_free_chat` |
-| 3005 | function | `external_free_models` |
-| 3017 | function | `openrouter_chat_models` |
-| 3075 | function | `free_chat_models` |
-| 3080 | constant | `FREE_TIER_PAGES` |
-| 3087 | function | `public_catalog` |
-| 3093 | function | `free_plan_ids` |
-| 3119 | function | `rank_models` |
-| 3123 | function | `rank_models.order` |
-| 3132 | function | `is_supported_chat_model` |
-| 3152 | function | `discover_free_models` |
-| 3189 | function | `get_available_models` |
+| 1195 | async function | `_AuthorizedStreamingResult._invalidate_borrowed_context_async` |
+| 1210 | function | `_AuthorizedStreamingResult._take_terminal_state` |
+| 1279 | function | `_AuthorizedStreamingResult._release_lease` |
+| 1309 | async function | `_AuthorizedStreamingResult._release_lease_async` |
+| 1342 | function | `_AuthorizedStreamingResult._ensure_active` |
+| 1380 | function | `_AuthorizedStreamingResult._release_after_operation` |
+| 1392 | async function | `_AuthorizedStreamingResult._release_after_operation_async` |
+| 1409 | function | `_AuthorizedStreamingResult.__getattr__` |
+| 1447 | function | `_AuthorizedStreamingResult.__enter__` |
+| 1540 | function | `_AuthorizedStreamingResult.__exit__` |
+| 1597 | async function | `_AuthorizedStreamingResult.__aenter__` |
+| 1696 | async function | `_AuthorizedStreamingResult.__aexit__` |
+| 1753 | function | `_AuthorizedStreamingResult.__iter__` |
+| 1762 | function | `_AuthorizedStreamingResult._iterate_sync` |
+| 1864 | function | `_AuthorizedStreamingResult.__aiter__` |
+| 1868 | async function | `_AuthorizedStreamingResult.__aiter__.iterate` |
+| 1984 | function | `_AuthorizedStreamingResult.close` |
+| 1996 | async function | `_AuthorizedStreamingResult.aclose` |
+| 2010 | function | `_AuthorizedStreamingResult.__del__` |
+| 2017 | class | `_AuthorizedRawResponse` |
+| 2026 | constant | `_AuthorizedRawResponse._SAFE_FIELDS` |
+| 2028 | function | `_AuthorizedRawResponse.__init__` |
+| 2034 | function | `_AuthorizedRawResponse.__getattribute__` |
+| 2040 | function | `_AuthorizedRawResponse.__getattr__` |
+| 2063 | function | `_AuthorizedRawResponse._ensure_active` |
+| 2072 | function | `_AuthorizedRawResponse._release` |
+| 2089 | function | `_AuthorizedRawResponse.parse` |
+| 2157 | function | `_AuthorizedRawResponse.close` |
+| 2182 | function | `_AuthorizedRawResponse.__del__` |
+| 2205 | class | `_AuthorizedCallable` |
+| 2219 | function | `_AuthorizedCallable.__init__` |
+| 2233 | function | `_AuthorizedCallable.__getattribute__` |
+| 2239 | function | `_AuthorizedCallable.__call__` |
+| 2461 | class | `_AuthorizedSDKResource` |
+| 2474 | constant | `_AuthorizedSDKResource._LOCAL_METHODS` |
+| 2475 | constant | `_AuthorizedSDKResource._RESOURCE_CHILDREN` |
+| 2482 | constant | `_AuthorizedSDKResource._RESOURCE_METHODS` |
+| 2488 | function | `_AuthorizedSDKResource.__init__` |
+| 2501 | function | `_AuthorizedSDKResource.__getattribute__` |
+| 2510 | function | `_AuthorizedSDKResource.__enter__` |
+| 2522 | function | `_AuthorizedSDKResource.__exit__` |
+| 2542 | async function | `_AuthorizedSDKResource.__aenter__` |
+| 2559 | async function | `_AuthorizedSDKResource.__aexit__` |
+| 2582 | function | `_AuthorizedSDKResource.__getattr__` |
+| 2667 | class | `_AuthorizedOpenAIClient` |
+| 2672 | function | `_AuthorizedOpenAIClient.__init__` |
+| 2682 | class | `_AuthorizedExecutionLease` |
+| 2685 | function | `_AuthorizedExecutionLease.__init__` |
+| 2694 | function | `_AuthorizedExecutionLease.__enter__` |
+| 2707 | function | `_AuthorizedExecutionLease.detach_thread_ownership` |
+| 2712 | function | `_AuthorizedExecutionLease.__exit__` |
+| 2721 | function | `custom_api_execution_lease` |
+| 2732 | function | `guard_custom_api_client` |
+| 2739 | function | `assert_custom_api_execution_snapshot_current` |
+| 2780 | function | `provider_config` |
+| 2800 | function | `all_provider_configs` |
+| 2810 | function | `credential_status` |
+| 2859 | function | `_provider_key_unlocked` |
+| 2876 | function | `provider_key` |
+| 2890 | function | `provider_preference` |
+| 2901 | function | `provider_enabled` |
+| 2910 | function | `get_provider_client` |
+| 2944 | function | `get_provider_model_capabilities` |
+| 3031 | function | `get_provider_model` |
+| 3045 | function | `is_listed_free_chat` |
+| 3057 | function | `external_free_models` |
+| 3069 | function | `openrouter_chat_models` |
+| 3127 | function | `free_chat_models` |
+| 3132 | constant | `FREE_TIER_PAGES` |
+| 3139 | function | `public_catalog` |
+| 3145 | function | `free_plan_ids` |
+| 3171 | function | `rank_models` |
+| 3175 | function | `rank_models.order` |
+| 3184 | function | `is_supported_chat_model` |
+| 3204 | function | `discover_free_models` |
+| 3241 | function | `get_available_models` |
 
 ### `runtime.py`
 
@@ -2000,6 +2000,31 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 2838 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_cleanup_cancellation_continues_each_awaited_stage.exercise.AsyncContext.__aenter__` |
 | 2841 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_cleanup_cancellation_continues_each_awaited_stage.exercise.AsyncContext.__aexit__` |
 | 2874 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_cleanup_cancellation_continues_each_awaited_stage.exercise.acquire_lifecycle_locks` |
+| 2931 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry` |
+| 2940 | class | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.CountingLease` |
+| 2941 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.CountingLease.__init__` |
+| 2944 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.CountingLease.__enter__` |
+| 2947 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.CountingLease.__exit__` |
+| 2951 | class | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.ParentResponse` |
+| 2952 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.ParentResponse.__init__` |
+| 2956 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.ParentResponse.close` |
+| 2959 | async function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.ParentResponse.aclose` |
+| 2962 | class | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.ParentContext` |
+| 2963 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.ParentContext.__init__` |
+| 2967 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.ParentContext.__enter__` |
+| 2970 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.ParentContext.__exit__` |
+| 2976 | async function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.ParentContext.__aenter__` |
+| 2979 | async function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.ParentContext.__aexit__` |
+| 2985 | class | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.BorrowedStream` |
+| 2986 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.BorrowedStream.__init__` |
+| 2990 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.BorrowedStream.__enter__` |
+| 2996 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.BorrowedStream.__exit__` |
+| 3000 | async function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.BorrowedStream.__aenter__` |
+| 3006 | async function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.BorrowedStream.__aexit__` |
+| 3010 | function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.BorrowedStream.close` |
+| 3015 | async function | `CustomAPISDKBoundaryReproductionTests._exercise_f01_parent_exit_during_borrowed_child_entry.BorrowedStream.aclose` |
+| 3111 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_sync_parent_exit_defers_borrowed_child_entry_cleanup` |
+| 3116 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_parent_exit_defers_borrowed_child_entry_cleanup` |
 
 ### `tests/test_custom_api_transactions.py`
 
