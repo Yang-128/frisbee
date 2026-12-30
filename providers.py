@@ -1281,9 +1281,9 @@ class _AuthorizedStreamingResult:
                 self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
             )
             if resource_owned_by_parent:
-                # The SDK ResponseContextManager has already closed the shared
-                # HTTP response. Detach the borrowed Stream without closing the
-                # same response a second time.
+                # The parent SDK response context remains the sole owner
+                # of the shared HTTP response. Detach the borrowed Stream so it
+                # cannot close the response before parent cleanup completes.
                 object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", True)
                 object.__setattr__(self, "_AuthorizedStreamingResult__resource", None)
             entering = object.__getattribute__(
