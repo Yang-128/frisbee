@@ -290,15 +290,23 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             model="model-a", fail_exit=True
         )
         self.assertIs(exit_wrapper.__enter__(), exit_wrapper)
+        propagated_failure = RuntimeError("upstream application exception")
+        propagated_failure.request = request
+        propagated_failure.response = response
         exit_raised = self._capture_exception(
-            partial(exit_wrapper.__exit__, None, None, None),
+            partial(
+                exit_wrapper.__exit__,
+                RuntimeError,
+                propagated_failure,
+                propagated_failure.__traceback__,
+            ),
             providers.CustomAPIRequestError,
         )
         self.assertEqual(exit_raised.status_code, 503)
         self._assert_clean_sdk_traceback(
             exit_raised,
             (snapshot, client, contexts[1], request, response,
-             exit_failure, snapshot.credential),
+             exit_failure, propagated_failure, snapshot.credential),
         )
 
     def test_f01_stream_iteration_and_close_failures_do_not_retain_sdk_state(self):
