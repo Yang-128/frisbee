@@ -1272,7 +1272,7 @@ class _AuthorizedStreamingResult:
         if not succeeded:
             _raise_captured_sdk_failure(result)
 
-    def _invalidate_borrowed_context(self, *, resource_already_closed=False):
+    def _invalidate_borrowed_context(self, *, resource_owned_by_parent=False):
         lock = object.__getattribute__(
             self, "_AuthorizedStreamingResult__release_lock"
         )
@@ -1280,7 +1280,7 @@ class _AuthorizedStreamingResult:
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
             )
-            if resource_already_closed:
+            if resource_owned_by_parent:
                 # The SDK ResponseContextManager has already closed the shared
                 # HTTP response. Detach the borrowed Stream without closing the
                 # same response a second time.
@@ -1295,7 +1295,7 @@ class _AuthorizedStreamingResult:
             return None
         return type(self)._release_lease(self)
 
-    async def _invalidate_borrowed_context_async(self, *, resource_already_closed=False):
+    async def _invalidate_borrowed_context_async(self, *, resource_owned_by_parent=False):
         lock = object.__getattribute__(
             self, "_AuthorizedStreamingResult__release_lock"
         )
@@ -1303,7 +1303,7 @@ class _AuthorizedStreamingResult:
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
             )
-            if resource_already_closed:
+            if resource_owned_by_parent:
                 object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", True)
                 object.__setattr__(self, "_AuthorizedStreamingResult__resource", None)
             entering = object.__getattribute__(
@@ -1383,9 +1383,13 @@ class _AuthorizedStreamingResult:
         context_manager_closed = object.__getattribute__(
             self, "_AuthorizedStreamingResult__context_manager_closed"
         )
+        context_manager_owns_resource = _is_openai_response_context_manager(
+            context_manager
+        )
         return (
             lease, resource, context_manager, children,
             sync_iterators, async_iterators, context_manager_closed,
+            context_manager_owns_resource,
         )
 
     def _release_lease(self, exc_info=(None, None, None)):
@@ -1395,12 +1399,13 @@ class _AuthorizedStreamingResult:
         (
             lease, resource, context_manager, children,
             sync_iterators, async_iterators, context_manager_closed,
+            context_manager_owns_resource,
         ) = state
         failure = _close_tracked_sync_iterators(sync_iterators)
         for child in children:
             succeeded, result = _capture_sdk_call(
                 type(child)._invalidate_borrowed_context, child,
-                resource_already_closed=context_manager_closed,
+                resource_owned_by_parent=context_manager_owns_resource,
             )
             if not succeeded and failure is None:
                 failure = result
@@ -1426,6 +1431,7 @@ class _AuthorizedStreamingResult:
         (
             lease, resource, context_manager, children,
             sync_iterators, async_iterators, context_manager_closed,
+            context_manager_owns_resource,
         ) = state
         failure = _close_tracked_sync_iterators(sync_iterators)
         failure = await _close_tracked_async_iterators(
@@ -1434,7 +1440,7 @@ class _AuthorizedStreamingResult:
         for child in children:
             succeeded, result = await _capture_sdk_awaitable(
                 type(child)._invalidate_borrowed_context_async, child,
-                resource_already_closed=context_manager_closed,
+                resource_owned_by_parent=context_manager_owns_resource,
             )
             if not succeeded and failure is None:
                 failure = result
