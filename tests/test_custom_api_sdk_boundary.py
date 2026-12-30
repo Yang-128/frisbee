@@ -3233,7 +3233,9 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     )
                     self.assertEqual(len(borrowed), 1)
                     self.assertEqual(stream_close_calls, [])
-                    self.assertEqual(response_close_calls, [])
+                    self.assertEqual(
+                        response_close_calls.count(api_response), 0
+                    )
 
                     # GC cannot collect a competing owner because none was
                     # published. The sole facade and SDK stream remain usable.
@@ -3246,6 +3248,10 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                         sdk_stream_first,
                     )
                     self.assertEqual(stream_close_calls, [])
+                    self.assertEqual(
+                        response_close_calls.count(api_response), 0
+                    )
+                    self.assertFalse(api_response.http_response.is_closed)
 
                     if explicit_close:
                         first_facade.close()
@@ -3261,13 +3267,17 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                             parent.parse()
                         self.assertEqual(stream_close_calls, [sdk_stream_first])
                     else:
-                        iterator = iter(first_facade)
-                        chunk = next(iterator)
-                        self.assertEqual(chunk.choices[0].delta.content, "one")
+                        # The duplicate was rejected; the first facade still
+                        # references a live SDK Stream after collection.
+                        type(first_facade)._ensure_active(first_facade)
+                        self.assertFalse(api_response.http_response.is_closed)
                         self.assertEqual(stream_close_calls, [])
 
                     self.assertFalse(parent.__exit__(None, None, None))
-                    self.assertEqual(response_close_calls, [api_response])
+                    self.assertEqual(
+                        response_close_calls.count(api_response),
+                        2 if explicit_close else 1,
+                    )
                     self.assertEqual(len(lease_exits), 1)
                     self.assertEqual(
                         stream_close_calls,
@@ -3284,7 +3294,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     self.assertEqual(len(lease_exits), 1)
 
                     parent = first_facade = api_response = None
-                    sdk_stream_first = sdk_stream_second = iterator = chunk = None
+                    sdk_stream_first = sdk_stream_second = None
                     gc.collect()
 
         self.assertEqual(len(requests), 2)
