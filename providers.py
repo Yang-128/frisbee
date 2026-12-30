@@ -679,7 +679,8 @@ def _safe_parse_target_error_message(args, kwargs):
     if target is not None and not isinstance(target, type):
         return "Custom API response parsing requires a supported type target."
     if target is not None and (
-        target in (httpx.Response, httpx.Request)
+        target is httpx.Response
+        or target is httpx.Request
         or (
             target.__name__ in {"Response", "Request"}
             and target.__module__.startswith("httpx")
@@ -1612,7 +1613,6 @@ class _AuthorizedCallable:
         model_dispatch = object.__getattribute__(self, "_AuthorizedCallable__model_dispatch")
 
         if derived_resource and (args or set(kwargs) - {"timeout", "max_retries"}):
-            _discard_authorized_callable_state(self)
             self = callback = authorize = None
             streaming_response = raw_response = derived_resource = local = None
             selected_model = model_dispatch = None
