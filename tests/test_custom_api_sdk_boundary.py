@@ -2542,12 +2542,12 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             return response
 
         def pause_inside_stream_constructor(stream, *args, **kwargs):
-            original_stream_init(stream, *args, **kwargs)
             references["stream"] = weakref.ref(stream)
             references["stream_type"] = (type(stream).__module__, type(stream).__name__)
             stream_constructed.set()
             if not stream_resume.wait(5):
                 raise TimeoutError("real SDK Stream constructor synchronization timed out")
+            original_stream_init(stream, *args, **kwargs)
 
         def count_stream_close(stream):
             stream_close_calls.append(id(stream))
@@ -2598,9 +2598,10 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 facade, "_AuthorizedStreamingResult__lease"
             ))
 
-            # The actual SDK parser is still inside Stream.__init__ while the
-            # original ResponseContextManager.__exit__ has already closed its
-            # HTTPX response and the application facade has released its lease.
+            # The original APIResponse.parse implementation has reached the
+            # real Stream constructor. Its constructor call is paused while the
+            # original ResponseContextManager.__exit__ closes the HTTPX response
+            # and the application facade releases its lease.
             stream_resume.set()
             with self.assertRaises(providers.CustomAPIRequestError) as rejected:
                 parser_future.result(timeout=5)
