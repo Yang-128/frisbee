@@ -1089,7 +1089,7 @@ class _AuthorizedStreamingResult:
             _raise_captured_sdk_failure(failure)
         if entered is not None:
             object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
-        self = lock = context_manager = enter_method = entered = None
+        context_manager = enter_method = entered = None
         return self
 
     async def __aexit__(self, exc_type, exc, traceback):
@@ -1868,7 +1868,7 @@ class _AuthorizedSDKResource:
             self = resource = authorize = None
             raise AttributeError("Private SDK attributes are not exposed.") from None
 
-        if client_root and resource_path == () and name in self._LOCAL_METHODS:
+        if client_root and resource_path == () and name in _AuthorizedSDKResource._LOCAL_METHODS:
             succeeded, value = _capture_sdk_call(getattr, resource, name)
             if not succeeded:
                 failure = value
@@ -1895,7 +1895,7 @@ class _AuthorizedSDKResource:
             self = resource = authorize = value = None
             return wrapped
 
-        children = self._RESOURCE_CHILDREN.get(resource_path, frozenset())
+        children = _AuthorizedSDKResource._RESOURCE_CHILDREN.get(resource_path, frozenset())
         if name in children:
             succeeded, value = _capture_sdk_call(getattr, resource, name)
             if not succeeded:
@@ -1913,7 +1913,7 @@ class _AuthorizedSDKResource:
             self = resource = authorize = value = None
             return wrapped
 
-        operations = self._RESOURCE_METHODS.get(resource_path, frozenset())
+        operations = _AuthorizedSDKResource._RESOURCE_METHODS.get(resource_path, frozenset())
         if name in operations:
             succeeded, value = _capture_sdk_call(getattr, resource, name)
             if not succeeded:
