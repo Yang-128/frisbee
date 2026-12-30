@@ -1793,9 +1793,9 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1061 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_stream_exhaustion_and_cancellation_detach_sdk_resources.FakeAsyncStream.aclose` |
 | 1069 | class | `CustomAPISDKBoundaryReproductionTests.test_f01_async_stream_exhaustion_and_cancellation_detach_sdk_resources.CancelledAsyncStream` |
 | 1070 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_stream_exhaustion_and_cancellation_detach_sdk_resources.CancelledAsyncStream.__aiter__` |
-| 1071 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_stream_exhaustion_and_cancellation_detach_sdk_resources.CancelledAsyncStream.__anext__` |
-| 1074 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_stream_exhaustion_and_cancellation_detach_sdk_resources.CancelledAsyncStream.aclose` |
-| 1080 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_stream_exhaustion_and_cancellation_detach_sdk_resources.exercise` |
+| 1073 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_stream_exhaustion_and_cancellation_detach_sdk_resources.CancelledAsyncStream.__anext__` |
+| 1076 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_stream_exhaustion_and_cancellation_detach_sdk_resources.CancelledAsyncStream.aclose` |
+| 1082 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_async_stream_exhaustion_and_cancellation_detach_sdk_resources.exercise` |
 | 1159 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_real_sdk_streaming_context_detaches_response_and_parse_callable` |
 | 1175 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_real_sdk_streaming_context_detaches_response_and_parse_callable.respond` |
 | 1197 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_real_sdk_streaming_context_detaches_response_and_parse_callable.capture_enter` |
@@ -1811,10 +1811,10 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1270 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.CountingLease.__enter__` |
 | 1273 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.CountingLease.__exit__` |
 | 1277 | class | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.AsyncResponseContext` |
-| 1231 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.AsyncResponseContext.__aenter__` |
-| 1234 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.AsyncResponseContext.__aexit__` |
-| 1237 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.AsyncResponseContext.aclose` |
-| 1240 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.exercise` |
+| 1278 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.AsyncResponseContext.__aenter__` |
+| 1281 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.AsyncResponseContext.__aexit__` |
+| 1286 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.AsyncResponseContext.aclose` |
+| 1289 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_successful_async_context_entry_returns_protected_facade.exercise` |
 | 1357 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_explicit_close_terminates_retained_sync_iterator` |
 | 1358 | class | `CustomAPISDKBoundaryReproductionTests.test_f01_explicit_close_terminates_retained_sync_iterator.CountingLease` |
 | 1359 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_explicit_close_terminates_retained_sync_iterator.CountingLease.__init__` |
@@ -1830,17 +1830,17 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1407 | class | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncStream` |
 | 1408 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncStream.__init__` |
 | 1414 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncStream.__aiter__` |
-| 1321 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncStream.__anext__` |
-| 1327 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncStream.aclose` |
+| 1417 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncStream.__anext__` |
+| 1423 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncStream.aclose` |
 | 1430 | class | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAPIResponse` |
 | 1431 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAPIResponse.__init__` |
 | 1435 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAPIResponse.parse` |
-| 1342 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAPIResponse.aclose` |
+| 1438 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAPIResponse.aclose` |
 | 1444 | class | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncResponseContext` |
 | 1445 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncResponseContext.__init__` |
-| 1353 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncResponseContext.__aenter__` |
-| 1356 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncResponseContext.__aexit__` |
-| 1360 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.exercise` |
+| 1449 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncResponseContext.__aenter__` |
+| 1452 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.FakeAsyncResponseContext.__aexit__` |
+| 1456 | async function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.exercise` |
 | 1457 | class | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.exercise.FakeSDKClient` |
 | 1460 | class | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.exercise.CountingLease` |
 | 1461 | function | `CustomAPISDKBoundaryReproductionTests.test_f01_parent_async_context_closes_borrowed_async_iterator.exercise.CountingLease.__init__` |
