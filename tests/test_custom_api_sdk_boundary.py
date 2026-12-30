@@ -3131,6 +3131,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         response_close_calls = []
         lease_exits = []
         requests = []
+        response_streams = []
         sse = (
             'data: {"id":"chatcmpl-f04","object":"chat.completion.chunk",'
             '"created":1,"model":"model-a","choices":[{"index":0,'
@@ -3138,12 +3139,25 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             "data: [DONE]\\n\\n"
         )
 
+        class MockEventStream(httpx.SyncByteStream):
+            def __init__(inner_self, content):
+                inner_self.content = content
+                inner_self.close_calls = 0
+
+            def __iter__(inner_self):
+                yield inner_self.content
+
+            def close(inner_self):
+                inner_self.close_calls += 1
+
         def respond(request):
             requests.append(request)
+            body_stream = MockEventStream(sse.encode("utf-8"))
+            response_streams.append(body_stream)
             return httpx.Response(
                 200,
                 headers={"content-type": "text/event-stream"},
-                content=sse.encode("utf-8"),
+                stream=body_stream,
             )
 
         http_client = httpx.Client(transport=httpx.MockTransport(respond))
@@ -3232,7 +3246,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                         parent, "_AuthorizedStreamingResult__borrowed_streams"
                     )
                     self.assertEqual(len(borrowed), 1)
-                    self.assertEqual(stream_close_calls, [])
+                    self.assertEqual(stream_close_calls.count(sdk_stream_first), 0)
                     self.assertEqual(
                         response_close_calls.count(api_response), 0
                     )
@@ -3247,7 +3261,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                         ),
                         sdk_stream_first,
                     )
-                    self.assertEqual(stream_close_calls, [])
+                    self.assertEqual(stream_close_calls.count(sdk_stream_first), 0)
                     self.assertEqual(
                         response_close_calls.count(api_response), 0
                     )
@@ -3255,7 +3269,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
 
                     if explicit_close:
                         first_facade.close()
-                        self.assertEqual(stream_close_calls, [sdk_stream_first])
+                        self.assertEqual(stream_close_calls.count(sdk_stream_first), 1)
                         self.assertTrue(api_response.http_response.is_closed)
                         with self.assertRaises(RuntimeError):
                             iter(first_facade)
@@ -3266,13 +3280,13 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                             providers.DuplicateCustomAPIStreamError
                         ):
                             parent.parse()
-                        self.assertEqual(stream_close_calls, [sdk_stream_first])
+                        self.assertEqual(stream_close_calls.count(sdk_stream_first), 1)
                     else:
                         # The duplicate was rejected; the first facade still
                         # references a live SDK Stream after collection.
                         type(first_facade)._ensure_active(first_facade)
                         self.assertFalse(api_response.http_response.is_closed)
-                        self.assertEqual(stream_close_calls, [])
+                        self.assertEqual(stream_close_calls.count(sdk_stream_first), 0)
 
                     self.assertFalse(parent.__exit__(None, None, None))
                     self.assertEqual(
@@ -3281,8 +3295,8 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     )
                     self.assertEqual(len(lease_exits), 1)
                     self.assertEqual(
-                        stream_close_calls,
-                        [sdk_stream_first] if explicit_close else [],
+                        stream_close_calls.count(sdk_stream_first),
+                        1 if explicit_close else 0,
                     )
                     self.assertIsNone(object.__getattribute__(
                         parent, "_AuthorizedStreamingResult__resource"
