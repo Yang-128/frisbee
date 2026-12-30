@@ -105,15 +105,13 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         frames = []
         traceback = exception.__traceback__
         while traceback is not None:
-            frame = traceback.tb_frame
-            if frame.f_code.co_filename.endswith("/providers.py"):
-                frames.append(frame)
+            frames.append(traceback.tb_frame)
             traceback = traceback.tb_next
-        self.assertTrue(frames, "the sanitized exception must have a facade traceback")
+        self.assertTrue(frames, "the retained exception must have a traceback")
         for frame in frames:
             self.assertFalse(
                 self._contains_identity(frame.f_locals, sensitive),
-                f"provider traceback frame {frame.f_code.co_name} retains SDK state",
+                f"traceback frame {frame.f_code.co_filename}:{frame.f_code.co_name} retains SDK state",
             )
 
     def _capture_exception(self, operation, expected_type):
