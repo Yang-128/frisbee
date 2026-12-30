@@ -431,6 +431,15 @@ class UnsupportedCustomAPIResponseError(TypeError):
     """An SDK operation returned an object outside the supported safe result set."""
 
 
+class DuplicateCustomAPIStreamError(RuntimeError):
+    """The SDK returned a cached stream that already has an application facade."""
+
+
+# Returned only by borrowed-stream registration when another facade already
+# owns the exact cached SDK stream object. It is distinct from invalidation.
+_DUPLICATE_BORROWED_STREAM = object()
+
+
 class CustomAPIModelScopeError(PermissionError):
     """A dispatch attempted to substitute the snapshot-selected model."""
 
@@ -965,6 +974,16 @@ class _AuthorizedStreamingParse:
                 registered, result = _capture_sdk_call(
                     type(owner)._register_borrowed_stream, owner, stream
                 )
+                if registered and result is _DUPLICATE_BORROWED_STREAM:
+                    _capture_sdk_call(
+                        type(stream)._discard_unpublished_duplicate, stream
+                    )
+                    self = owner = resource = parsed = stream = lock = None
+                    args = ()
+                    kwargs = {}
+                    raise DuplicateCustomAPIStreamError(
+                        "The SDK returned a cached stream that already has an active lifecycle facade."
+                    ) from None
                 if not registered or not result:
                     _capture_sdk_call(type(stream)._release_lease, stream)
                     self = owner = resource = parsed = stream = lock = None
@@ -1025,6 +1044,7 @@ class _AuthorizedStreamingResult:
         "_AuthorizedStreamingResult__release_lock",
         "_AuthorizedStreamingResult__resource_closed",
         "_AuthorizedStreamingResult__borrowed_streams",
+        "_AuthorizedStreamingResult__borrowed_stream_ids",
         "_AuthorizedStreamingResult__borrowed_context_invalidated",
         "_AuthorizedStreamingResult__sync_iterators",
         "_AuthorizedStreamingResult__async_iterators",
@@ -1042,6 +1062,11 @@ class _AuthorizedStreamingResult:
         object.__setattr__(self, "_AuthorizedStreamingResult__release_lock", threading.RLock())
         object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", False)
         object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_streams", weakref.WeakSet())
+        # Keep identities for the entire parent-context lifetime, even after a
+        # child facade is closed or collected. APIResponse.parse caches streams
+        # by parse target, so the same SDK object must never acquire a second
+        # independently releasable facade.
+        object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_stream_ids", set())
         object.__setattr__(
             self, "_AuthorizedStreamingResult__borrowed_context_invalidated", False
         )
@@ -1095,7 +1120,19 @@ class _AuthorizedStreamingResult:
 
     def _register_borrowed_stream(self, child):
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
+        resource = object.__getattribute__(
+            child, "_AuthorizedStreamingResult__resource"
+        )
+        resource_id = id(resource)
         with lock:
+            identities = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__borrowed_stream_ids"
+            )
+            # Check identity before active-state rejection: when invalidation
+            # races registration, an already-owned cached resource must not be
+            # mistaken for a new candidate and closed by a second facade.
+            if identities is not None and resource_id in identities:
+                return _DUPLICATE_BORROWED_STREAM
             if (
                 object.__getattribute__(self, "_AuthorizedStreamingResult__released")
                 or not object.__getattribute__(self, "_AuthorizedStreamingResult__context_entered")
@@ -1106,10 +1143,31 @@ class _AuthorizedStreamingResult:
             children = object.__getattribute__(
                 self, "_AuthorizedStreamingResult__borrowed_streams"
             )
-            if children is None:
+            if children is None or identities is None:
                 return False
+            identities.add(resource_id)
             children.add(child)
             return True
+
+    def _discard_unpublished_duplicate(self):
+        """Detach a duplicate candidate without touching its already-owned SDK stream."""
+        lock = object.__getattribute__(
+            self, "_AuthorizedStreamingResult__release_lock"
+        )
+        with lock:
+            object.__setattr__(self, "_AuthorizedStreamingResult__released", True)
+            object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", True)
+            object.__setattr__(self, "_AuthorizedStreamingResult__resource", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_manager", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__lease", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
+            object.__setattr__(self, "_AuthorizedStreamingResult__context_entering", False)
+            object.__setattr__(
+                self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
+            )
+            object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_streams", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__sync_iterators", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__async_iterators", None)
 
     def _transfer_lease(self):
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
@@ -1137,6 +1195,7 @@ class _AuthorizedStreamingResult:
             object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", True)
             object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
             object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_streams", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_stream_ids", None)
         return lease
 
     def _claim_resource_for_close(self):
@@ -1256,6 +1315,9 @@ class _AuthorizedStreamingResult:
             children = tuple(borrowed_registry) if borrowed_registry is not None else ()
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__borrowed_streams", None
+            )
+            object.__setattr__(
+                self, "_AuthorizedStreamingResult__borrowed_stream_ids", None
             )
             sync_registry = object.__getattribute__(
                 self, "_AuthorizedStreamingResult__sync_iterators"
