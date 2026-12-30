@@ -1183,6 +1183,13 @@ class _AuthorizedStreamingResult:
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
             )
+            entering = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__context_entering"
+            )
+        # Entry owns completion of its SDK context-manager call. It will observe
+        # invalidation at publication and finish terminal cleanup itself.
+        if entering:
+            return None
         return type(self)._release_lease(self)
 
     async def _invalidate_borrowed_context_async(self):
@@ -1193,6 +1200,11 @@ class _AuthorizedStreamingResult:
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
             )
+            entering = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__context_entering"
+            )
+        if entering:
+            return None
         return await type(self)._release_lease_async(self)
 
     def _take_terminal_state(self):
@@ -1481,6 +1493,9 @@ class _AuthorizedStreamingResult:
                 or not object.__getattribute__(
                     self, "_AuthorizedStreamingResult__context_entering"
                 )
+                or object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                )
             )
             if not publication_rejected:
                 if entered is not None:
@@ -1493,10 +1508,27 @@ class _AuthorizedStreamingResult:
                 object.__setattr__(
                     self, "_AuthorizedStreamingResult__context_entering", False
                 )
+            else:
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entering", False
+                )
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entered", False
+                )
         if publication_rejected:
-            if entered is not None:
-                _capture_sdk_call(_close_sdk_stream_resource, entered)
+            failure = None
+            if entered is not None and entered is not context_manager:
+                closed, result = _capture_sdk_call(
+                    _close_sdk_stream_resource, entered
+                )
+                if not closed:
+                    failure = result
+            released, result = _capture_sdk_call(type(self)._release_lease, self)
+            if not released and failure is None:
+                failure = result
             self = lock = context_manager = entered = None
+            if failure is not None:
+                _raise_captured_sdk_failure(failure)
             raise RuntimeError(
                 "The streaming response context ended while entry was in progress."
             ) from None
@@ -1615,6 +1647,9 @@ class _AuthorizedStreamingResult:
                 or not object.__getattribute__(
                     self, "_AuthorizedStreamingResult__context_entering"
                 )
+                or object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                )
             )
             if not publication_rejected:
                 if entered is not None:
@@ -1627,12 +1662,29 @@ class _AuthorizedStreamingResult:
                 object.__setattr__(
                     self, "_AuthorizedStreamingResult__context_entering", False
                 )
+            else:
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entering", False
+                )
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entered", False
+                )
         if publication_rejected:
-            if entered is not None:
-                await _capture_sdk_awaitable(
+            failure = None
+            if entered is not None and entered is not context_manager:
+                closed, result = await _capture_sdk_awaitable(
                     _aclose_sdk_stream_resource, entered
                 )
+                if not closed:
+                    failure = result
+            released, result = await _capture_sdk_awaitable(
+                type(self)._release_lease_async, self
+            )
+            if not released and failure is None:
+                failure = result
             self = lock = context_manager = enter_method = entered = None
+            if failure is not None:
+                _raise_captured_sdk_failure(failure)
             raise RuntimeError(
                 "The streaming response context ended while entry was in progress."
             ) from None
