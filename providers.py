@@ -971,9 +971,12 @@ class _AuthorizedStreamingParse:
             context_manager_closed = object.__getattribute__(
                 owner, "_AuthorizedStreamingResult__context_manager_closed"
             )
-            parent_response_context_managed = (
-                _is_openai_response_context_manager(context_manager)
-                or (context_managed and _is_openai_api_response(resource))
+            # Only a real SDK response context manager owns the APIResponse
+            # and its cached Stream as one lifecycle. Type-name lookalikes are
+            # intentionally not promoted to parent ownership: generic test and
+            # provider response contexts still require failed candidates to close.
+            parent_response_context_managed = _is_openai_response_context_manager(
+                context_manager
             )
             parent_resource_unavailable = (
                 released or resource_closed
