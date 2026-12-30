@@ -1365,6 +1365,11 @@ class _AuthorizedStreamingResult:
         if not isinstance(name, str) or name.startswith("_"):
             self = None
             raise AttributeError("Private response attributes are not exposed.") from None
+        if name not in {"parse", "headers", "status_code", "request_id"}:
+            self = None
+            raise AttributeError(
+                f"Streaming response attribute {name!r} is not exposed."
+            ) from None
         type(self)._ensure_active(self)
         if name == "parse":
             wrapped = _AuthorizedStreamingParse(self)

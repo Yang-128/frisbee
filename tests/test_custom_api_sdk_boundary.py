@@ -870,6 +870,9 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             return child
 
         child = create_borrowed_stream()
+        self.assertIsNone(object.__getattribute__(
+            child, "_AuthorizedStreamingResult__resource"
+        ))
         gc.collect()
         for key in ("stream", "response", "manager", "client"):
             self.assertIsNone(references[key](), key)
@@ -936,6 +939,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
 
         facade, manager_ref, lease, raised = create_failed_facade()
         self.assertEqual(raised.sdk_error_type, "RuntimeError")
+        raised = None
         gc.collect()
         self.assertIsNone(manager_ref())
         self.assertEqual(lease.exits, 1)
@@ -1341,7 +1345,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 return False
 
         FakeAsyncResponseContext.__module__ = "openai._response"
-        FakeAsyncResponseContext.__name__ = "AsyncResponseContextManager"
+        FakeAsyncResponseContext.__name__ = "ResponseContextManager"
 
         async def exercise():
             class FakeSDKClient:
