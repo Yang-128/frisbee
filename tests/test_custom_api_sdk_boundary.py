@@ -2381,9 +2381,18 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     self.assertFalse(object.__getattribute__(
                         facade, "_AuthorizedStreamingResult__released"
                     ))
-                    self.assertIsNone(object.__getattribute__(
-                        facade, "_AuthorizedStreamingResult__resource"
-                    ))
+                    self.assertIs(
+                        object.__getattribute__(
+                            facade, "_AuthorizedStreamingResult__resource"
+                        ),
+                        manager,
+                    )
+                    self.assertIs(
+                        object.__getattribute__(
+                            facade, "_AuthorizedStreamingResult__context_manager"
+                        ),
+                        manager,
+                    )
                     self.assertIs(
                         object.__getattribute__(
                             facade, "_AuthorizedStreamingResult__lease"
@@ -2428,9 +2437,18 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     self.assertFalse(object.__getattribute__(
                         facade, "_AuthorizedStreamingResult__released"
                     ))
-                    self.assertIsNone(object.__getattribute__(
-                        facade, "_AuthorizedStreamingResult__resource"
-                    ))
+                    self.assertIs(
+                        object.__getattribute__(
+                            facade, "_AuthorizedStreamingResult__resource"
+                        ),
+                        manager,
+                    )
+                    self.assertIs(
+                        object.__getattribute__(
+                            facade, "_AuthorizedStreamingResult__context_manager"
+                        ),
+                        manager,
+                    )
                     self.assertIs(
                         object.__getattribute__(
                             facade, "_AuthorizedStreamingResult__lease"
