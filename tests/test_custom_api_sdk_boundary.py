@@ -161,7 +161,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
 
         self.assertEqual(raised.status_code, 401)
         sensitive = (snapshot, client, request, response, failure, snapshot.credential)
-        self._assert_clean_sdk_traceback(raised.exception, sensitive)
+        self._assert_clean_sdk_traceback(raised, sensitive)
 
     def test_f01_raw_response_parse_failure_does_not_retain_response_or_transport(self):
         request = httpx.Request(
