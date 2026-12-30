@@ -1850,6 +1850,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 1418 | function | `CustomAPISDKBoundaryReproductionTests.test_f03_only_chat_completions_sdk_resources_are_exposed.respond` |
 | 1464 | function | `CustomAPISDKBoundaryReproductionTests.test_f03_unsupported_file_operation_is_rejected_before_http_dispatch` |
 | 1467 | function | `CustomAPISDKBoundaryReproductionTests.test_f03_unsupported_file_operation_is_rejected_before_http_dispatch.respond` |
+
 ### `tests/test_custom_api_transactions.py`
 
 | Line | Kind | Symbol |

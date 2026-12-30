@@ -115,15 +115,23 @@ rejects HTTPX request/response targets before invoking the SDK.
 The facade owns the response context and execution lease only until a
 terminal operation. Stream exhaustion, iteration failure, early close,
 explicit close, context exit, and failed context entry detach the SDK response
-and context-manager references after the SDK close contract has run. Cleanup is
-one-shot and synchronized; cleanup failures cannot replace an already
+and deferred context-manager references after the SDK close contract has run.
+Active synchronous and asynchronous iterator generators are weakly tracked;
+terminal cleanup closes suspended iterators so their frames release SDK
+references. An iterator already running during concurrent context termination
+is not force-closed mid-call; it rechecks context authorization after the
+in-flight SDK read returns and terminates before exposing another item. Cleanup
+is one-shot and synchronized; cleanup failures cannot replace an already
 propagating application exception. A parse callable retains only the
-application facade, not a bound SDK response method. Parsed streams created
-inside an entered response context borrow its lease: consuming a child closes
-and detaches the child's SDK stream without releasing the parent's lease, and
-parent context exit closes and invalidates any still-live child streams.
-Retaining a parser or stream facade after termination does not retain the SDK
-response, request, transport, or callback through that facade.
+application facade, not a bound SDK response method. Rejected parse targets
+and parse failures inside an entered response context do not prematurely
+close the parent response or release its lease. Parsed streams created inside
+an entered response context borrow its lease: child completion or parent
+context exit terminally closes and detaches both the child's SDK resource and
+deferred context-manager reference without releasing the parent's lease.
+Parent context exit invalidates every still-live borrowed child. Retaining a
+parser or stream facade after termination does not retain the SDK response,
+request, transport, or callback through that facade.
 
 Binary file-content wrappers, cursor pages/pagination, Realtime WebSocket
 managers, unknown SDK helper objects and async SDK awaitables are not exposed.
