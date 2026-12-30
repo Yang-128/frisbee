@@ -1059,6 +1059,8 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     raise StopAsyncIteration
 
             async def aclose(inner_self):
+                if getattr(inner_self, "fail_close", False):
+                    raise RuntimeError("sensitive async close failure")
                 inner_self.closed = True
 
         FakeAsyncStream.__module__ = "openai._streaming"
@@ -1106,6 +1108,51 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             gc.collect()
             self.assertIsNone(cancelled_ref())
             self.assertEqual(cancel_lease.exits, 1)
+
+            unsupported_lease = CountingLease()
+            unsupported_lease.__enter__()
+            unsupported_resource = FakeAsyncStream()
+            unsupported_ref = weakref.ref(unsupported_resource)
+            unsupported_resource.values = iter((object(),))
+            unsupported_facade = providers._AuthorizedStreamingResult(
+                unsupported_resource, unsupported_lease
+            )
+            unsupported_resource = None
+            with self.assertRaises(providers.UnsupportedCustomAPIResponseError):
+                _ = [item async for item in unsupported_facade]
+            gc.collect()
+            self.assertIsNone(unsupported_ref())
+            self.assertEqual(unsupported_lease.exits, 1)
+
+            iteration_lease = CountingLease()
+            iteration_lease.__enter__()
+            iteration_resource = FakeAsyncStream()
+            iteration_ref = weakref.ref(iteration_resource)
+            iteration_resource.values = (1 // 0 for _ in (0,))
+            iteration_facade = providers._AuthorizedStreamingResult(
+                iteration_resource, iteration_lease
+            )
+            iteration_resource = None
+            with self.assertRaises(providers.CustomAPIRequestError):
+                _ = [item async for item in iteration_facade]
+            gc.collect()
+            self.assertIsNone(iteration_ref())
+            self.assertEqual(iteration_lease.exits, 1)
+
+            close_lease = CountingLease()
+            close_lease.__enter__()
+            close_resource = FakeAsyncStream()
+            close_resource.fail_close = True
+            close_ref = weakref.ref(close_resource)
+            close_facade = providers._AuthorizedStreamingResult(
+                close_resource, close_lease
+            )
+            close_resource = None
+            with self.assertRaises(providers.CustomAPIRequestError):
+                await close_facade.aclose()
+            gc.collect()
+            self.assertIsNone(close_ref())
+            self.assertEqual(close_lease.exits, 1)
 
         asyncio.run(exercise())
 
@@ -1232,6 +1279,8 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 return inner_self
 
             async def __aexit__(inner_self, *_exc_info):
+                if getattr(inner_self, "fail_exit", False):
+                    raise RuntimeError("sensitive async context-exit failure")
                 return False
 
             async def aclose(inner_self):
@@ -1253,6 +1302,53 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             ))
             self.assertIsNone(object.__getattribute__(
                 facade, "_AuthorizedStreamingResult__context_manager"
+            ))
+
+            failing_lease = CountingLease()
+            failing_lease.__enter__()
+            failing_manager = AsyncResponseContext()
+            failing_manager.fail_exit = True
+            failing_manager_ref = weakref.ref(failing_manager)
+            failing_facade = providers._AuthorizedStreamingResult(
+                failing_manager, failing_lease, context_managed=True
+            )
+            failing_manager = None
+            await failing_facade.__aenter__()
+            with self.assertRaises(providers.CustomAPIRequestError):
+                await failing_facade.__aexit__(None, None, None)
+            gc.collect()
+            self.assertIsNone(failing_manager_ref())
+            self.assertEqual(failing_lease.exits, 1)
+            self.assertIsNone(object.__getattribute__(
+                failing_facade, "_AuthorizedStreamingResult__resource"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                failing_facade, "_AuthorizedStreamingResult__context_manager"
+            ))
+
+            primary_lease = CountingLease()
+            primary_lease.__enter__()
+            primary_manager = AsyncResponseContext()
+            primary_manager.fail_exit = True
+            primary_manager_ref = weakref.ref(primary_manager)
+            primary_facade = providers._AuthorizedStreamingResult(
+                primary_manager, primary_lease, context_managed=True
+            )
+            primary_manager = None
+            await primary_facade.__aenter__()
+            primary_exception = ValueError("original application failure")
+            result = await primary_facade.__aexit__(
+                ValueError, primary_exception, primary_exception.__traceback__
+            )
+            self.assertFalse(result)
+            gc.collect()
+            self.assertIsNone(primary_manager_ref())
+            self.assertEqual(primary_lease.exits, 1)
+            self.assertIsNone(object.__getattribute__(
+                primary_facade, "_AuthorizedStreamingResult__resource"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                primary_facade, "_AuthorizedStreamingResult__context_manager"
             ))
 
         asyncio.run(exercise())
