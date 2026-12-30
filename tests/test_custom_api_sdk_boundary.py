@@ -247,7 +247,10 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         client = SimpleNamespace(
             chat=SimpleNamespace(completions=SimpleNamespace(
                 with_streaming_response=SimpleNamespace(
-                    create=lambda **kwargs: create_context(**kwargs)
+                    create=lambda **kwargs: create_context(
+                        fail_enter=kwargs.get("fail_enter", False),
+                        fail_exit=kwargs.get("fail_exit", False),
+                    )
                 )
             )),
             with_options=lambda **_options: client,
