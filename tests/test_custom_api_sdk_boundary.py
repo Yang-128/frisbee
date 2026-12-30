@@ -3026,13 +3026,13 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         child = providers._AuthorizedStreamingResult(
             child_stream, providers._NoOpProviderLease(parent)
         )
-        self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
         references["parent"] = weakref.ref(parent)
         references["child"] = weakref.ref(child)
 
         if asynchronous:
             async def exercise():
                 await parent.__aenter__()
+                self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
                 entry_task = asyncio.create_task(child.__aenter__())
                 self.assertTrue(await asyncio.to_thread(entry_started.wait, 5))
                 self.assertFalse(await parent.__aexit__(None, None, None))
@@ -3062,6 +3062,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             asyncio.run(exercise())
         else:
             parent.__enter__()
+            self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
             with ThreadPoolExecutor(max_workers=1) as executor:
                 entry_future = executor.submit(child.__enter__)
                 self.assertTrue(entry_started.wait(5))
