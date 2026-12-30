@@ -665,10 +665,10 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
             mutation_finished.set()
 
         with ThreadPoolExecutor(max_workers=3) as executor:
-            first = executor.submit(guarded.chat.completions.create, model="a")
+            first = executor.submit(guarded.chat.completions.create, model="model-a")
             second = executor.submit(
                 guarded.with_options(timeout=2).chat.completions.create,
-                model="b",
+                model="model-a",
             )
             self.assertTrue(callbacks_started[0].wait(5))
             self.assertTrue(callbacks_started[1].wait(5))
@@ -1651,7 +1651,7 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         getattr(openai, "__version__", None) == "3.51.0",
         "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
     )
-    def test_actual_sdk_binary_file_response_is_not_returned(self):
+    def test_actual_sdk_binary_file_resource_is_denied_before_dispatch(self):
         requests = []
         http_client = httpx.Client(
             transport=httpx.MockTransport(
@@ -1668,20 +1668,20 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         snapshot = self._actual_sdk_snapshot(http_client)
         guarded = providers.guard_custom_api_client(snapshot)
         try:
-            with self.assertRaises(providers.UnsupportedCustomAPIResponseError):
+            with self.assertRaises(AttributeError):
                 guarded.files.content("file-private")
         finally:
             http_client.close()
-        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests, [])
         custom.update_custom_api_connection(
-            self.connection_id, self.payload(name="Mutation after denied binary response")
+            self.connection_id, self.payload(name="Mutation after pre-dispatch binary denial")
         )
 
     @unittest.skipUnless(
         getattr(openai, "__version__", None) == "3.51.0",
         "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
     )
-    def test_actual_sdk_cursor_page_is_not_returned_or_reusable(self):
+    def test_actual_sdk_pagination_resource_is_denied_before_dispatch(self):
         requests = []
         http_client = httpx.Client(
             transport=httpx.MockTransport(
@@ -1697,17 +1697,17 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         snapshot = self._actual_sdk_snapshot(http_client)
         guarded = providers.guard_custom_api_client(snapshot)
         try:
-            with self.assertRaises(providers.UnsupportedCustomAPIResponseError):
+            with self.assertRaises(AttributeError):
                 guarded.files.list(limit=1)
         finally:
             http_client.close()
-        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests, [])
         custom.update_custom_api_connection(
-            self.connection_id, self.payload(name="Mutation after denied page")
+            self.connection_id, self.payload(name="Mutation after pre-dispatch page denial")
         )
-        with self.assertRaises(providers.StaleProviderExecutionSnapshot):
+        with self.assertRaises(AttributeError):
             guarded.files.list(limit=1)
-        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests, [])
 
     def test_realtime_resource_is_not_part_of_custom_sdk_interface(self):
         snapshot = self._snapshot()
