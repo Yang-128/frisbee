@@ -2622,5 +2622,263 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             self.assertIsNone(references[name](), name)
 
 
+
+    def test_f01_async_cleanup_failures_continue_and_preserve_exception_precedence(self):
+        async def exercise(*, application_failure):
+            calls = []
+            references = {}
+
+            class SDKContextExitFailure(Exception):
+                pass
+
+            class ChildIteratorCloseFailure(Exception):
+                pass
+
+            class ChildResourceCloseFailure(Exception):
+                pass
+
+            class ParentResourceCloseFailure(Exception):
+                pass
+
+            class LeaseExitFailure(Exception):
+                pass
+
+            class CountingLease:
+                def __init__(inner_self):
+                    inner_self.exits = 0
+
+                def __enter__(inner_self):
+                    return inner_self
+
+                def __exit__(inner_self, *_exc_info):
+                    inner_self.exits += 1
+                    calls.append("lease")
+                    raise LeaseExitFailure("lease stage failed")
+
+            class FailingParentResource:
+                async def aclose(inner_self):
+                    calls.append("parent_resource")
+                    raise ParentResourceCloseFailure("parent response close failed")
+
+            class FailingChildResource:
+                def __init__(inner_self):
+                    references["child_resource"] = weakref.ref(inner_self)
+
+                async def aclose(inner_self):
+                    calls.append("child_resource")
+                    raise ChildResourceCloseFailure("borrowed stream close failed")
+
+            class FailingChildIterator:
+                async def aclose(inner_self):
+                    calls.append("child_iterator")
+                    raise ChildIteratorCloseFailure("tracked iterator close failed")
+
+            class FailingContext:
+                def __init__(inner_self, response):
+                    inner_self.response = response
+                    references["manager"] = weakref.ref(inner_self)
+
+                async def __aenter__(inner_self):
+                    return inner_self.response
+
+                async def __aexit__(inner_self, *_exc_info):
+                    calls.append("sdk_context")
+                    raise SDKContextExitFailure("SDK context exit failed")
+
+            parent_resource = FailingParentResource()
+            references["parent_resource"] = weakref.ref(parent_resource)
+            manager = FailingContext(parent_resource)
+            lease = CountingLease()
+            lease.__enter__()
+            parent = providers._AuthorizedStreamingResult(
+                manager, lease, context_managed=True
+            )
+            await parent.__aenter__()
+
+            child_resource = FailingChildResource()
+            child = providers._AuthorizedStreamingResult(
+                child_resource, providers._NoOpProviderLease(parent)
+            )
+            iterator = FailingChildIterator()
+            self.assertTrue(type(child)._register_iterator(
+                child, iterator, asynchronous=True
+            ))
+            self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
+
+            original = ValueError("application failure must win")
+            if application_failure:
+                try:
+                    async with parent:
+                        raise original
+                except ValueError as error:
+                    self.assertIs(error, original)
+                else:
+                    self.fail("the application exception was unexpectedly suppressed")
+            else:
+                with self.assertRaises(providers.CustomAPIRequestError) as raised:
+                    await parent.__aexit__(None, None, None)
+                self.assertEqual(
+                    raised.exception.sdk_error_type, "SDKContextExitFailure"
+                )
+
+            self.assertEqual(
+                calls,
+                ["sdk_context", "child_iterator", "child_resource",
+                 "parent_resource", "lease"],
+            )
+            self.assertEqual(lease.exits, 1)
+            for facade in (parent, child):
+                for name in ("resource", "context_manager", "lease"):
+                    self.assertIsNone(object.__getattribute__(
+                        facade, f"_AuthorizedStreamingResult__{name}"
+                    ))
+
+            self.assertFalse(await parent.__aexit__(None, None, None))
+            await type(child)._release_lease_async(child)
+            self.assertEqual(lease.exits, 1)
+            self.assertEqual(
+                calls,
+                ["sdk_context", "child_iterator", "child_resource",
+                 "parent_resource", "lease"],
+            )
+
+            manager = parent_resource = child_resource = child = iterator = None
+            await asyncio.sleep(0)
+            gc.collect()
+            for name in ("manager", "parent_resource", "child_resource"):
+                self.assertIsNone(references[name](), name)
+
+        asyncio.run(exercise(application_failure=False))
+        asyncio.run(exercise(application_failure=True))
+
+    def test_f01_async_cleanup_cancellation_continues_each_awaited_stage(self):
+        async def exercise(cancel_stage):
+            calls = []
+            stage_entered = asyncio.Event()
+            never_released = asyncio.Event()
+            references = {}
+
+            async def stage(name):
+                calls.append(name)
+                if name == cancel_stage:
+                    stage_entered.set()
+                    await never_released.wait()
+
+            class CountingLease:
+                def __init__(inner_self):
+                    inner_self.exits = 0
+
+                def __enter__(inner_self):
+                    return inner_self
+
+                def __exit__(inner_self, *_exc_info):
+                    inner_self.exits += 1
+                    calls.append("lease")
+                    return False
+
+            class ParentResource:
+                async def aclose(inner_self):
+                    await stage("parent_resource")
+
+            class ChildResource:
+                def __init__(inner_self):
+                    references["child_resource"] = weakref.ref(inner_self)
+
+                async def aclose(inner_self):
+                    await stage("child_resource")
+
+            class TrackedChildIterator:
+                async def aclose(inner_self):
+                    await stage("child_iterator")
+
+            class AsyncContext:
+                def __init__(inner_self, response):
+                    inner_self.response = response
+                    references["manager"] = weakref.ref(inner_self)
+
+                async def __aenter__(inner_self):
+                    return inner_self.response
+
+                async def __aexit__(inner_self, *_exc_info):
+                    await stage("sdk_context")
+                    return False
+
+            parent_resource = ParentResource()
+            references["parent_resource"] = weakref.ref(parent_resource)
+            manager = AsyncContext(parent_resource)
+            lease = CountingLease()
+            lease.__enter__()
+            parent = providers._AuthorizedStreamingResult(
+                manager, lease, context_managed=True
+            )
+            await parent.__aenter__()
+
+            child_resource = ChildResource()
+            child = providers._AuthorizedStreamingResult(
+                child_resource, providers._NoOpProviderLease(parent)
+            )
+            iterator = TrackedChildIterator()
+            self.assertTrue(type(child)._register_iterator(
+                child, iterator, asynchronous=True
+            ))
+            self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
+
+            lock = object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__release_lock"
+            )
+
+            def acquire_lifecycle_lock():
+                acquired = lock.acquire(timeout=2)
+                if acquired:
+                    lock.release()
+                return acquired
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                exit_task = asyncio.create_task(
+                    parent.__aexit__(None, None, None)
+                )
+                try:
+                    await asyncio.wait_for(stage_entered.wait(), timeout=5)
+                    self.assertTrue(
+                        await asyncio.wrap_future(
+                            executor.submit(acquire_lifecycle_lock)
+                        ),
+                        "the lifecycle lock was held across an awaited cleanup stage",
+                    )
+                    exit_task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await exit_task
+                finally:
+                    never_released.set()
+                    if not exit_task.done():
+                        try:
+                            await exit_task
+                        except asyncio.CancelledError:
+                            pass
+
+            self.assertEqual(
+                calls,
+                ["sdk_context", "child_iterator", "child_resource",
+                 "parent_resource", "lease"],
+            )
+            self.assertEqual(lease.exits, 1)
+            for facade in (parent, child):
+                for name in ("resource", "context_manager", "lease"):
+                    self.assertIsNone(object.__getattribute__(
+                        facade, f"_AuthorizedStreamingResult__{name}"
+                    ))
+            self.assertFalse(await parent.__aexit__(None, None, None))
+            self.assertEqual(lease.exits, 1)
+            manager = parent_resource = child_resource = child = iterator = None
+            gc.collect()
+            for name in ("manager", "parent_resource", "child_resource"):
+                self.assertIsNone(references[name](), name)
+
+        for stage_name in (
+            "sdk_context", "child_iterator", "child_resource", "parent_resource"
+        ):
+            asyncio.run(exercise(stage_name))
+
+
 if __name__ == "__main__":
     unittest.main()
