@@ -946,6 +946,11 @@ class _AuthorizedStreamingParse:
         resource = object.__getattribute__(
             owner, "_AuthorizedStreamingResult__resource"
         )
+        parent_response_context_managed = _is_openai_response_context_manager(
+            object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__context_manager"
+            )
+        )
         succeeded, parsed = _capture_sdk_call(
             _invoke_sdk_parse, resource, args, kwargs
         )
@@ -964,20 +969,49 @@ class _AuthorizedStreamingParse:
                 owner, "_AuthorizedStreamingResult__release_lock"
             )
             with lock:
+                context_managed = object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__context_managed"
+                )
+                context_entered = object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__context_entered"
+                )
+                released = object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__released"
+                )
+                context_invalidated = object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                )
+                context_manager_exiting = object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__context_manager_exiting"
+                )
+                context_manager_closed = object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__context_manager_closed"
+                )
                 context_owns_lease = (
-                    object.__getattribute__(
-                        owner, "_AuthorizedStreamingResult__context_managed"
-                    )
-                    and object.__getattribute__(
-                        owner, "_AuthorizedStreamingResult__context_entered"
-                    )
-                    and not object.__getattribute__(
-                        owner, "_AuthorizedStreamingResult__released"
-                    )
-                    and not object.__getattribute__(
-                        owner, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                    context_managed and context_entered
+                    and not released and not context_invalidated
+                )
+                parent_response_context_invalidated = (
+                    parent_response_context_managed
+                    and (
+                        released or context_invalidated
+                        or context_manager_exiting or context_manager_closed
                     )
                 )
+            if parent_response_context_invalidated:
+                # Parsing may finish after ResponseContextManager.__exit__ has
+                # started. Its parent still owns this cached Stream's response;
+                # reject the result without closing or transferring it here.
+                self = owner = resource = parsed = lock = None
+                args = ()
+                kwargs = {}
+                failure = (
+                    "error",
+                    _safe_sdk_error_info(RuntimeError(
+                        "The streaming response context has ended; its stream is no longer usable."
+                    )),
+                )
+                _raise_captured_sdk_failure(failure)
             if context_owns_lease:
                 stream = _AuthorizedStreamingResult(
                     parsed, _NoOpProviderLease(owner)
