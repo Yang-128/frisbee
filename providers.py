@@ -671,6 +671,24 @@ def _validate_safe_parse_target(args, kwargs):
     raise TypeError("Custom API response parsing supports only detached data-model targets.")
 
 
+def _safe_parse_target_error_message(args, kwargs):
+    """Return fixed local validation text, never SDK-controlled exception text."""
+    if args or set(kwargs) - {"to"}:
+        return "Custom API response parsing accepts only a safe parse target."
+    target = kwargs.get("to")
+    if target is not None and not isinstance(target, type):
+        return "Custom API response parsing requires a supported type target."
+    if target is not None and (
+        target in (httpx.Response, httpx.Request)
+        or (
+            target.__name__ in {"Response", "Request"}
+            and target.__module__.startswith("httpx")
+        )
+    ):
+        return "Raw HTTP request and response parse targets are not exposed."
+    return "Custom API response parsing requires a supported detached-data target."
+
+
 def _copy_response_headers(resource):
     """Return detached header values, not an HTTPX headers/request/response object."""
     try:
@@ -792,15 +810,16 @@ class _AuthorizedStreamingParse:
             _validate_safe_parse_target, args, kwargs
         )
         if not valid:
+            message = _safe_parse_target_error_message(args, kwargs)
             resource = object.__getattribute__(
                 owner, "_AuthorizedStreamingResult__resource"
             )
             _close_sdk_response(resource)
             _capture_sdk_call(type(owner)._release_after_operation, owner)
             self = owner = callback = resource = validation_result = None
-            raise TypeError(
-                "Custom API response parsing requires a supported detached-data target."
-            ) from None
+            args = ()
+            kwargs = {}
+            raise TypeError(message) from None
 
         resource = object.__getattribute__(
             owner, "_AuthorizedStreamingResult__resource"
@@ -1145,6 +1164,10 @@ class _AuthorizedStreamingResult:
         if not succeeded:
             failure = active_result
             self = active_result = None
+            if failure[0] == "error" and failure[1][0] == "RuntimeError":
+                raise RuntimeError(
+                    "The streaming execution lease has already been released."
+                ) from None
             _raise_captured_sdk_failure(failure)
         resource = object.__getattribute__(
             self, "_AuthorizedStreamingResult__resource"
@@ -1224,6 +1247,10 @@ class _AuthorizedStreamingResult:
             if not succeeded:
                 failure = active_result
                 owner = active_result = None
+                if failure[0] == "error" and failure[1][0] == "RuntimeError":
+                    raise RuntimeError(
+                        "The streaming execution lease has already been released."
+                    ) from None
                 _raise_captured_sdk_failure(failure)
             resource = object.__getattribute__(
                 owner, "_AuthorizedStreamingResult__resource"
@@ -1441,6 +1468,10 @@ class _AuthorizedRawResponse:
         if not succeeded:
             failure = active_result
             self = active_result = None
+            if failure[0] == "error" and failure[1][0] == "RuntimeError":
+                raise RuntimeError(
+                    "The raw-response execution lease has already been released."
+                ) from None
             _raise_captured_sdk_failure(failure)
 
         resource = object.__getattribute__(self, "_AuthorizedRawResponse__resource")
@@ -1451,10 +1482,11 @@ class _AuthorizedRawResponse:
         if not valid:
             _close_sdk_response(resource)
             _capture_sdk_call(type(self)._release, self)
+            message = _safe_parse_target_error_message(args, kwargs)
             self = resource = lease = validation_result = None
-            raise TypeError(
-                "Custom API response parsing requires a supported detached-data target."
-            ) from None
+            args = ()
+            kwargs = {}
+            raise TypeError(message) from None
 
         succeeded, parsed = _capture_sdk_call(resource.parse, *args, **kwargs)
         if not succeeded:
