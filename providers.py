@@ -567,7 +567,9 @@ def _raise_sanitized_sdk_error(info):
 
 
 def _requested_dispatch_model(callback, args, kwargs):
-    """Bind the actual SDK model argument, including positional forms if supported."""
+    """Read keyword models directly and bind positional forms against the SDK signature."""
+    if "model" in kwargs:
+        return kwargs["model"]
     try:
         bound = inspect.signature(callback).bind_partial(*args, **kwargs)
     except (TypeError, ValueError):

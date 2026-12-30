@@ -839,7 +839,10 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         FakeResponseContext.__name__ = "ResponseContextManager"
 
         def create_borrowed_stream():
-            sdk_client = SimpleNamespace()
+            class FakeSDKClient:
+                pass
+
+            sdk_client = FakeSDKClient()
             references["client"] = weakref.ref(sdk_client)
             response = FakeAPIResponse(sdk_client)
             manager = FakeResponseContext(response)
@@ -1058,6 +1061,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             resource = FakeAsyncStream()
             resource_ref = weakref.ref(resource)
             facade = providers._AuthorizedStreamingResult(resource, lease)
+            resource = None
             values = [item async for item in facade]
             gc.collect()
             self.assertEqual(values, ["one", "two"])
@@ -1073,6 +1077,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             cancel_facade = providers._AuthorizedStreamingResult(
                 cancelled, cancel_lease
             )
+            cancelled = None
             iterator = cancel_facade.__aiter__()
             with self.assertRaises(asyncio.CancelledError):
                 await iterator.__anext__()
@@ -1141,6 +1146,51 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         self.assertIsNone(refs["response"]())
         with self.assertRaises(RuntimeError):
             parser()
+
+
+    def test_f02_keyword_model_survives_sdk_compatible_kwargs_callback(self):
+        calls = []
+
+        class Completions:
+            def create(inner_self, **arguments):
+                calls.append(arguments)
+                return {"ok": True}
+
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=Completions()),
+            with_options=lambda **_options: client,
+        )
+        snapshot = self._snapshot()
+        object.__setattr__(snapshot, "client", client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        result = guarded.chat.completions.create(
+            model="model-a", messages=[]
+        )
+
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(calls, [{"model": "model-a", "messages": []}])
+
+    def test_f02_positional_model_is_bound_from_sdk_signature(self):
+        calls = []
+
+        class Completions:
+            def create(inner_self, model, **arguments):
+                calls.append((model, arguments))
+                return {"ok": True}
+
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=Completions()),
+            with_options=lambda **_options: client,
+        )
+        snapshot = self._snapshot()
+        object.__setattr__(snapshot, "client", client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        result = guarded.chat.completions.create("model-a", messages=[])
+
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(calls, [("model-a", {"messages": []})])
 
 
     def test_f03_only_chat_completions_sdk_resources_are_exposed(self):
