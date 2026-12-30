@@ -1147,7 +1147,7 @@ class _AuthorizedStreamingResult:
                     if _is_control_exception(error):
                         control_exception = type(error)
                     else:
-                        failure = _safe_sdk_error_info(error)
+                        failure = ("error", _safe_sdk_error_info(error))
                     break
                 if not _is_supported_sdk_value(item):
                     failure = ("unsupported", None)
@@ -1160,7 +1160,7 @@ class _AuthorizedStreamingResult:
             if _is_control_exception(error):
                 control_exception = type(error)
             else:
-                failure = _safe_sdk_error_info(error)
+                failure = ("error", _safe_sdk_error_info(error))
         finally:
             close_ok, close_method = _capture_sdk_call(getattr, resource, "close", None)
             if close_ok and callable(close_method):
@@ -1211,7 +1211,7 @@ class _AuthorizedStreamingResult:
                         elif detail[0] == "StopAsyncIteration":
                             break
                         else:
-                            failure = detail
+                            failure = ("error", detail)
                         break
                     if not _is_supported_sdk_value(item):
                         failure = ("unsupported", None)
@@ -1222,7 +1222,7 @@ class _AuthorizedStreamingResult:
                 if _is_control_exception(error):
                     control_exception = type(error)
                 else:
-                    failure = _safe_sdk_error_info(error)
+                    failure = ("error", _safe_sdk_error_info(error))
             finally:
                 close_ok, close_method = _capture_sdk_call(getattr, resource, "aclose", None)
                 if close_ok and callable(close_method):
@@ -1830,7 +1830,6 @@ class _AuthorizedSDKResource:
                 _discard_authorized_sdk_resource_state(self)
                 self = resource = enter_method = result = None
                 _raise_captured_sdk_failure(failure)
-        self = resource = enter_method = None
         return self
 
     async def __aexit__(self, exc_type, exc, traceback):
