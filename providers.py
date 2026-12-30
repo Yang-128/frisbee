@@ -448,9 +448,7 @@ def _is_openai_api_response(value):
     value_type = type(value)
     if (
         value_type.__module__ == "openai._response"
-        and value_type.__name__ in {
-            "ResponseContextManager", "AsyncResponseContextManager"
-        }
+        and value_type.__name__ == "ResponseContextManager"
     ):
         return True
     return (
@@ -1152,19 +1150,7 @@ class _AuthorizedStreamingResult:
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
             )
-            sync_registry = object.__getattribute__(
-                self, "_AuthorizedStreamingResult__sync_iterators"
-            )
-            sync_iterators = tuple(sync_registry) if sync_registry is not None else ()
-        failure = _close_tracked_sync_iterators(sync_iterators)
-        release_ok, release_result = _capture_sdk_call(
-            type(self)._release_lease, self
-        )
-        if not release_ok and failure is None:
-            failure = release_result
-        self = sync_registry = sync_iterators = None
-        if failure is not None:
-            _raise_captured_sdk_failure(failure)
+        return type(self)._release_lease(self)
 
     async def _invalidate_borrowed_context_async(self):
         lock = object.__getattribute__(
@@ -1174,26 +1160,7 @@ class _AuthorizedStreamingResult:
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
             )
-            sync_registry = object.__getattribute__(
-                self, "_AuthorizedStreamingResult__sync_iterators"
-            )
-            async_registry = object.__getattribute__(
-                self, "_AuthorizedStreamingResult__async_iterators"
-            )
-            sync_iterators = tuple(sync_registry) if sync_registry is not None else ()
-            async_iterators = tuple(async_registry) if async_registry is not None else ()
-        failure = _close_tracked_sync_iterators(sync_iterators)
-        failure = await _close_tracked_async_iterators(
-            async_iterators, failure
-        )
-        release_ok, release_result = await _capture_sdk_awaitable(
-            type(self)._release_lease_async, self
-        )
-        if not release_ok and failure is None:
-            failure = release_result
-        self = sync_registry = async_registry = sync_iterators = async_iterators = None
-        if failure is not None:
-            _raise_captured_sdk_failure(failure)
+        return await type(self)._release_lease_async(self)
 
     def _take_terminal_state(self):
         lock = object.__getattribute__(

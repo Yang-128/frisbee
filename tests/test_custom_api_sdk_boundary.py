@@ -1354,55 +1354,47 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 return inner_self.response
 
             async def __aexit__(inner_self, *_exc_info):
+                inner_self.response = None
                 return False
-
-        FakeAsyncResponseContext.__module__ = "openai._response"
-        FakeAsyncResponseContext.__name__ = "ResponseContextManager"
 
         async def exercise():
             class FakeSDKClient:
                 pass
 
+            class CountingLease:
+                def __init__(lease_self):
+                    lease_self.exits = 0
+
+                def __enter__(lease_self):
+                    return lease_self
+
+                def __exit__(lease_self, *_exc_info):
+                    lease_self.exits += 1
+                    return False
+
             client = FakeSDKClient()
             references["client"] = weakref.ref(client)
             response = FakeAPIResponse(client)
             manager = FakeAsyncResponseContext(response)
-
-            class Completions:
-                def __init__(inner_self, context):
-                    inner_self.context = context
-
-                def create(inner_self, **_kwargs):
-                    context = inner_self.context
-                    inner_self.context = None
-                    return context
-
-            completions = Completions(manager)
-            root_client = SimpleNamespace(
-                chat=SimpleNamespace(completions=SimpleNamespace(
-                    with_streaming_response=SimpleNamespace(
-                        create=completions.create
-                    )
-                )),
-                with_options=lambda **_options: root_client,
+            lease = CountingLease()
+            lease.__enter__()
+            facade = providers._AuthorizedStreamingResult(
+                manager, lease, context_managed=True
             )
-            snapshot = self._snapshot()
-            object.__setattr__(snapshot, "client", root_client)
-            guarded = providers.guard_custom_api_client(snapshot)
-            facade = guarded.chat.completions.with_streaming_response.create(
-                model="model-a", messages=[]
-            )
+            client = response = manager = None
+
             async with facade as response_facade:
                 child = response_facade.parse()
                 iterator = child.__aiter__()
                 self.assertEqual(await iterator.__anext__(), "chunk")
                 self.assertIsNotNone(iterator.ag_frame)
-            client = response = manager = root_client = guarded = snapshot = None
+
             response_facade = None
             gc.collect()
             self.assertIsNone(iterator.ag_frame)
             for key in ("stream", "response", "manager", "client"):
                 self.assertIsNone(references[key](), key)
+            self.assertEqual(lease.exits, 1)
             with self.assertRaisesRegex(RuntimeError, "context has ended"):
                 child.__aiter__()
 
