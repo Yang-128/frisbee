@@ -2014,6 +2014,8 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         self.assertIsNone(object.__getattribute__(
             facade, "_AuthorizedStreamingResult__lease"
         ))
+        parsed_stream = None
+        response_close_calls.clear()
         gc.collect()
         for name in ("manager", "response", "stream"):
             self.assertIsNone(references[name](), name)
