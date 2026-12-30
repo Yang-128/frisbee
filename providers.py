@@ -805,7 +805,24 @@ class _AuthorizedStreamingParse:
     def __call__(self, *args, **kwargs):
         owner = object.__getattribute__(self, "_AuthorizedStreamingParse__owner")
         callback = object.__getattribute__(self, "_AuthorizedStreamingParse__callback")
-        type(owner)._ensure_active(owner)
+        succeeded, active_result = _capture_sdk_call(
+            type(owner)._ensure_active, owner
+        )
+        if not succeeded:
+            failure = active_result
+            lease = object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__lease"
+            )
+            is_context_lease = isinstance(lease, _NoOpProviderLease)
+            self = owner = callback = lease = active_result = None
+            if failure[0] == "error" and failure[1][0] == "RuntimeError":
+                message = (
+                    "The streaming response context has ended; its stream is no longer usable."
+                    if is_context_lease else
+                    "The streaming execution lease has already been released."
+                )
+                raise RuntimeError(message) from None
+            _raise_captured_sdk_failure(failure)
 
         valid, validation_result = _capture_sdk_call(
             _validate_safe_parse_target, args, kwargs
@@ -1176,11 +1193,18 @@ class _AuthorizedStreamingResult:
         succeeded, active_result = _capture_sdk_call(type(self)._ensure_active, self)
         if not succeeded:
             failure = active_result
-            self = active_result = None
+            lease = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__lease"
+            )
+            is_context_lease = isinstance(lease, _NoOpProviderLease)
+            self = active_result = lease = None
             if failure[0] == "error" and failure[1][0] == "RuntimeError":
-                raise RuntimeError(
+                message = (
+                    "The streaming response context has ended; its stream is no longer usable."
+                    if is_context_lease else
                     "The streaming execution lease has already been released."
-                ) from None
+                )
+                raise RuntimeError(message) from None
             _raise_captured_sdk_failure(failure)
         resource = object.__getattribute__(
             self, "_AuthorizedStreamingResult__resource"
@@ -1259,11 +1283,18 @@ class _AuthorizedStreamingResult:
             )
             if not succeeded:
                 failure = active_result
-                owner = active_result = None
+                lease = object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__lease"
+                )
+                is_context_lease = isinstance(lease, _NoOpProviderLease)
+                owner = active_result = lease = None
                 if failure[0] == "error" and failure[1][0] == "RuntimeError":
-                    raise RuntimeError(
+                    message = (
+                        "The streaming response context has ended; its stream is no longer usable."
+                        if is_context_lease else
                         "The streaming execution lease has already been released."
-                    ) from None
+                    )
+                    raise RuntimeError(message) from None
                 _raise_captured_sdk_failure(failure)
             resource = object.__getattribute__(
                 owner, "_AuthorizedStreamingResult__resource"
