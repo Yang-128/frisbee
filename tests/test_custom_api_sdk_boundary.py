@@ -2531,6 +2531,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         requests = []
         lease_exits = []
         stream_close_calls = []
+        response_close_calls = []
         sse = (
             'data: {"id":"chatcmpl-overlap","object":"chat.completion.chunk",'
             '"created":1,"model":"model-a","choices":[{"index":0,'
@@ -2571,6 +2572,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         original_exit = ResponseContextManager.__exit__
         original_stream_init = Stream.__init__
         original_stream_close = Stream.close
+        original_response_close = APIResponse.close
         original_lease_exit = providers._AuthorizedExecutionLease.__exit__
 
         def capture_enter(manager):
@@ -2593,6 +2595,10 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             stream_close_calls.append(id(stream))
             return original_stream_close(stream)
 
+        def count_response_close(response):
+            response_close_calls.append(id(response))
+            return original_response_close(response)
+
         def run_original_sdk_exit(manager, *exc_info):
             try:
                 return original_exit(manager, *exc_info)
@@ -2608,6 +2614,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             patch.object(ResponseContextManager, "__exit__", run_original_sdk_exit),
             patch.object(Stream, "__init__", pause_inside_stream_constructor),
             patch.object(Stream, "close", count_stream_close),
+            patch.object(APIResponse, "close", count_response_close),
             patch.object(
                 providers._AuthorizedExecutionLease, "__exit__", count_lease_exit
             ),
@@ -2628,6 +2635,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             self.assertIsNone(exit_future.result(timeout=5))
             self.assertTrue(references["http_response"]().is_closed)
             self.assertEqual(len(lease_exits), 1)
+            self.assertEqual(response_close_calls, [id(references["response"]())])
             self.assertIsNone(object.__getattribute__(
                 facade, "_AuthorizedStreamingResult__resource"
             ))
@@ -2646,7 +2654,11 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             with self.assertRaises(providers.CustomAPIRequestError) as rejected:
                 parser_future.result(timeout=5)
             self.assertEqual(rejected.exception.sdk_error_type, "RuntimeError")
-            self.assertEqual(len(stream_close_calls), 1)
+            # The SDK parent context owns the raw response. It closes it once;
+            # the unpublished late Stream candidate is detached, not closed as
+            # a second owner of that same HTTP response.
+            self.assertEqual(stream_close_calls, [])
+            self.assertEqual(response_close_calls, [id(references["response"]())])
             self.assertFalse(facade.__exit__(None, None, None))
             self.assertEqual(len(lease_exits), 1)
             parser_future = exit_future = None
