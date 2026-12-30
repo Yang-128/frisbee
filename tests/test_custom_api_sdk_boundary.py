@@ -3223,6 +3223,9 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                         parent, "_AuthorizedStreamingResult__resource"
                     )
                     self.assertIsInstance(api_response, APIResponse)
+                    body_stream = response_streams[-1]
+                    self.assertFalse(api_response.http_response.is_closed)
+                    self.assertEqual(body_stream.close_calls, 0)
 
                     # Reproduce the SDK cache directly: the same default parse
                     # target returns the exact same Stream object both times.
@@ -3266,11 +3269,13 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                         response_close_calls.count(api_response), 0
                     )
                     self.assertFalse(api_response.http_response.is_closed)
+                    self.assertEqual(body_stream.close_calls, 0)
 
                     if explicit_close:
                         first_facade.close()
                         self.assertEqual(stream_close_calls.count(sdk_stream_first), 1)
                         self.assertTrue(api_response.http_response.is_closed)
+                        self.assertEqual(body_stream.close_calls, 1)
                         with self.assertRaises(RuntimeError):
                             iter(first_facade)
                         # Closing the sole facade does not clear the parent's
@@ -3286,6 +3291,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                         # references a live SDK Stream after collection.
                         type(first_facade)._ensure_active(first_facade)
                         self.assertFalse(api_response.http_response.is_closed)
+                        self.assertEqual(body_stream.close_calls, 0)
                         self.assertEqual(stream_close_calls.count(sdk_stream_first), 0)
 
                     self.assertFalse(parent.__exit__(None, None, None))
@@ -3293,6 +3299,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                         response_close_calls.count(api_response),
                         1,
                     )
+                    self.assertEqual(body_stream.close_calls, 1)
                     self.assertEqual(len(lease_exits), 1)
                     self.assertEqual(
                         stream_close_calls.count(sdk_stream_first),
@@ -3306,6 +3313,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     ))
                     with self.assertRaises(RuntimeError):
                         iter(first_facade)
+                    self.assertEqual(body_stream.close_calls, 1)
                     self.assertEqual(len(lease_exits), 1)
 
                     parent = first_facade = api_response = None
