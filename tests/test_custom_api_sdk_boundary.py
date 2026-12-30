@@ -2659,7 +2659,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             # the unpublished late Stream candidate is detached, not closed as
             # a second owner of that same HTTP response.
             self.assertEqual(stream_close_calls, [])
-            self.assertEqual(response_close_calls, [id(references["response"]())])
+            self.assertEqual(response_close_calls, [references["response_id"]])
             self.assertFalse(facade.__exit__(None, None, None))
             self.assertEqual(len(lease_exits), 1)
             parser_future = exit_future = None
