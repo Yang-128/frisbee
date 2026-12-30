@@ -1,3 +1,4 @@
+import json
 import tempfile
 from functools import partial
 import unittest
@@ -530,6 +531,199 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             guarded.chat.completions.create("model-b", messages=[])
 
         self.assertEqual(calls, [])
+
+    def test_f02_exact_builtin_model_validation_precedes_authorization_for_all_dispatch_modes(self):
+        calls = []
+
+        class EvilEq(str):
+            def __eq__(self, other):
+                raise AssertionError("attacker-controlled __eq__ executed")
+
+            __hash__ = str.__hash__
+
+        class EvilNe(str):
+            def __ne__(self, other):
+                raise AssertionError("attacker-controlled __ne__ executed")
+
+            __hash__ = str.__hash__
+
+        class EvilBoth(str):
+            def __eq__(self, other):
+                raise AssertionError("attacker-controlled __eq__ executed")
+
+            def __ne__(self, other):
+                raise AssertionError("attacker-controlled __ne__ executed")
+
+            __hash__ = str.__hash__
+
+        class Completions:
+            def create(inner_self, model=None, **arguments):
+                calls.append(model)
+                return {"ok": True}
+
+        create = Completions().create
+        client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=create,
+                    with_raw_response=SimpleNamespace(create=create),
+                    with_streaming_response=SimpleNamespace(create=create),
+                )
+            ),
+            with_options=lambda **_options: client,
+        )
+        snapshot = self._snapshot()
+        object.__setattr__(snapshot, "client", client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        derived_clients = (
+            guarded.with_options(timeout=5),
+            guarded.with_options(max_retries=0),
+            guarded.with_options(timeout=5, max_retries=0),
+        )
+        operations = [
+            guarded.chat.completions.create,
+            guarded.chat.completions.with_raw_response.create,
+            guarded.chat.completions.with_streaming_response.create,
+        ]
+        for derived in derived_clients:
+            operations.extend((
+                derived.chat.completions.create,
+                derived.chat.completions.with_raw_response.create,
+                derived.chat.completions.with_streaming_response.create,
+            ))
+
+        invalid_values = (
+            "model-b", "model-not-configured", "", None, 7, object(),
+            EvilEq("model-a"), EvilNe("model-a"), EvilBoth("model-a"),
+        )
+        with patch.object(
+            providers, "custom_api_execution_lease",
+            side_effect=AssertionError("authorization/lease admission occurred before model rejection"),
+        ) as authorize:
+            for operation in operations:
+                for value in invalid_values:
+                    with self.subTest(operation=operation, value_type=type(value).__name__):
+                        with self.assertRaises(providers.CustomAPIModelScopeError):
+                            operation(model=value, messages=[])
+                with self.assertRaises(providers.CustomAPIModelScopeError):
+                    operation(messages=[])
+            with self.assertRaises(providers.CustomAPIModelScopeError):
+                guarded.chat.completions.create("model-b", messages=[])
+            authorize.assert_not_called()
+
+        self.assertEqual(calls, [])
+        self.assertEqual(
+            guarded.chat.completions.create(model="model-a", messages=[]),
+            {"ok": True},
+        )
+        self.assertEqual(calls, ["model-a"])
+
+    def test_f02_unavailable_snapshot_model_is_rejected_before_authorization(self):
+        snapshot = providers.get_custom_api_execution_snapshot(
+            self.connection_id, "model-not-configured"
+        )
+        self.assertIs(snapshot.available, False)
+        calls = []
+
+        class Completions:
+            def create(inner_self, **kwargs):
+                calls.append(kwargs)
+                return {"ok": True}
+
+        object.__setattr__(snapshot, "client", SimpleNamespace(
+            chat=SimpleNamespace(completions=Completions()),
+            with_options=lambda **_options: None,
+        ))
+        guarded = providers.guard_custom_api_client(snapshot)
+        with patch.object(
+            providers, "custom_api_execution_lease",
+            side_effect=AssertionError("unavailable model reached authorization"),
+        ) as authorize:
+            with self.assertRaises(providers.CustomAPIModelScopeError):
+                guarded.chat.completions.create(
+                    model="model-not-configured", messages=[]
+                )
+            authorize.assert_not_called()
+        self.assertEqual(calls, [])
+
+    def test_f02_hostile_model_values_never_reach_mock_http_transport(self):
+        requests = []
+        payload = {
+            "id": "chatcmpl-pinned-model",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "allowed"},
+                "finish_reason": "stop",
+            }],
+        }
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, json=payload)
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        self.addCleanup(http_client.close)
+        with patch.object(
+            providers,
+            "_custom_api_client_from_snapshot",
+            side_effect=lambda endpoint, credential: OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            ),
+        ):
+            snapshot = self._snapshot()
+        guarded = providers.guard_custom_api_client(snapshot)
+        derived_clients = (
+            guarded.with_options(timeout=5),
+            guarded.with_options(max_retries=0),
+            guarded.with_options(timeout=5, max_retries=0),
+        )
+        operations = [
+            guarded.chat.completions.create,
+            guarded.chat.completions.with_raw_response.create,
+            guarded.chat.completions.with_streaming_response.create,
+        ]
+        for derived in derived_clients:
+            operations.extend((
+                derived.chat.completions.create,
+                derived.chat.completions.with_raw_response.create,
+                derived.chat.completions.with_streaming_response.create,
+            ))
+
+        class EvilModel(str):
+            def __eq__(self, other):
+                raise AssertionError("hostile equality must never run")
+
+            def __ne__(self, other):
+                raise AssertionError("hostile inequality must never run")
+
+            __hash__ = str.__hash__
+
+        with patch.object(
+            providers, "custom_api_execution_lease",
+            side_effect=AssertionError("invalid model reached lease admission"),
+        ):
+            for operation in operations:
+                for invalid in (EvilModel("attacker-model"), "model-b", "", 17, object()):
+                    with self.assertRaises(providers.CustomAPIModelScopeError):
+                        operation(model=invalid, messages=[])
+                with self.assertRaises(providers.CustomAPIModelScopeError):
+                    operation(messages=[])
+        self.assertEqual(requests, [])
+
+        result = guarded.chat.completions.create(
+            model="model-a", messages=[{"role": "user", "content": "test"}]
+        )
+        self.assertEqual(result.choices[0].message.content, "allowed")
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(json.loads(requests[0].content)["model"], "model-a")
+
 
     def test_f03_only_chat_completions_sdk_resources_are_exposed(self):
         requests = []

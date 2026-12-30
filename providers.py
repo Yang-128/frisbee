@@ -567,8 +567,6 @@ def _raise_sanitized_sdk_error(info):
 
 def _requested_dispatch_model(callback, args, kwargs):
     """Bind the actual SDK model argument, including positional forms if supported."""
-    if "model" in kwargs:
-        return kwargs["model"]
     try:
         bound = inspect.signature(callback).bind_partial(*args, **kwargs)
     except (TypeError, ValueError):
@@ -1681,14 +1679,24 @@ class _AuthorizedCallable:
                 "Custom API client options may only change timeout and max_retries."
             ) from None
 
-        if model_dispatch and _requested_dispatch_model(callback, args, kwargs) != selected_model:
+        requested_model = (
+            _requested_dispatch_model(callback, args, kwargs)
+            if model_dispatch else None
+        )
+        if model_dispatch and (
+            type(selected_model) is not str
+            or not selected_model
+            or type(requested_model) is not str
+            or not requested_model
+            or requested_model != selected_model
+        ):
             self = callback = authorize = None
             streaming_response = raw_response = derived_resource = local = None
-            selected_model = model_dispatch = None
+            selected_model = requested_model = model_dispatch = None
             args = ()
             kwargs = {}
             raise CustomAPIModelScopeError(
-                "Custom API dispatch must use the model selected by its execution snapshot."
+                "Custom API dispatch must use the configured snapshot-selected model."
             ) from None
 
         if local:
@@ -2087,7 +2095,10 @@ class _AuthorizedOpenAIClient(_AuthorizedSDKResource):
     def __init__(self, client, snapshot):
         super().__init__(
             client, lambda: custom_api_execution_lease(snapshot),
-            client_root=True, selected_model=snapshot.selected_model,
+            client_root=True,
+            selected_model=(
+                snapshot.selected_model if snapshot.available is True else None
+            ),
         )
 
 
