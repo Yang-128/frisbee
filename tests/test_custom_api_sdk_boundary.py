@@ -1878,6 +1878,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         import threading
         from concurrent.futures import ThreadPoolExecutor
         from openai._response import APIResponse, ResponseContextManager
+        from openai._streaming import Stream
 
         self.assertEqual(openai.__version__, "3.51.0")
         parser_started = threading.Event()
@@ -1887,6 +1888,8 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         references = {}
         requests = []
         lease_exits = []
+        stream_close_calls = []
+        response_close_calls = []
         sse = (
             'data: {"id":"chatcmpl-race","object":"chat.completion.chunk",'
             '"created":1,"model":"model-a","choices":[{"index":0,'
@@ -1920,6 +1923,8 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         original_enter = ResponseContextManager.__enter__
         original_exit = ResponseContextManager.__exit__
         original_parse = APIResponse.parse
+        original_stream_close = Stream.close
+        original_response_close = APIResponse.close
         original_lease_exit = providers._AuthorizedExecutionLease.__exit__
 
         def capture_enter(manager):
@@ -1943,6 +1948,14 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 raise TimeoutError("real SDK context-exit synchronization timed out")
             return original_exit(manager, *exc_info)
 
+        def count_stream_close(stream):
+            stream_close_calls.append(stream)
+            return original_stream_close(stream)
+
+        def count_response_close(response):
+            response_close_calls.append(response)
+            return original_response_close(response)
+
         def count_lease_exit(lease, *exc_info):
             lease_exits.append(lease)
             return original_lease_exit(lease, *exc_info)
@@ -1951,6 +1964,8 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             patch.object(ResponseContextManager, "__enter__", capture_enter),
             patch.object(ResponseContextManager, "__exit__", pause_exit),
             patch.object(APIResponse, "parse", pause_parse),
+            patch.object(Stream, "close", count_stream_close),
+            patch.object(APIResponse, "close", count_response_close),
             patch.object(
                 providers._AuthorizedExecutionLease, "__exit__", count_lease_exit
             ),
@@ -1972,6 +1987,9 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 parser_future.result(timeout=5)
             self.assertEqual(rejected.exception.sdk_error_type, "RuntimeError")
             self.assertEqual(references["stream_type"], ("openai", "Stream"))
+            parsed_stream = references["stream"]()
+            self.assertIsNotNone(parsed_stream)
+            self.assertEqual(stream_close_calls, [])
             self.assertIsNotNone(object.__getattribute__(
                 facade, "_AuthorizedStreamingResult__lease"
             ))
@@ -1984,6 +2002,8 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             parser_future = exit_future = None
 
         self.assertEqual(len(requests), 1)
+        self.assertEqual(stream_close_calls, [])
+        self.assertEqual(response_close_calls, [references["response"]()])
         self.assertEqual(len(lease_exits), 1)
         self.assertIsNone(object.__getattribute__(
             facade, "_AuthorizedStreamingResult__resource"
