@@ -98,6 +98,23 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             for child in children
         )
 
+    def _assert_clean_sdk_traceback(self, exception, sensitive):
+        self.assertIsNone(exception.__cause__)
+        self.assertIsNone(exception.__context__)
+        frames = []
+        traceback = exception.__traceback__
+        while traceback is not None:
+            frame = traceback.tb_frame
+            if frame.f_code.co_filename.endswith("/providers.py"):
+                frames.append(frame)
+            traceback = traceback.tb_next
+        self.assertTrue(frames, "the sanitized exception must have a facade traceback")
+        for frame in frames:
+            self.assertFalse(
+                self._contains_identity(frame.f_locals, sensitive),
+                f"provider traceback frame {frame.f_code.co_name} retains SDK state",
+            )
+
     def test_f01_sanitized_error_traceback_does_not_retain_sdk_state(self):
         request = httpx.Request(
             "POST", "https://api.example.com/v1/chat/completions",
@@ -130,22 +147,274 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 401)
         sensitive = (snapshot, client, request, response, failure, snapshot.credential)
-        traceback = raised.exception.__traceback__
-        provider_frames = []
-        while traceback is not None:
-            frame = traceback.tb_frame
-            if frame.f_code.co_filename.endswith("/providers.py"):
-                provider_frames.append(frame)
-            traceback = traceback.tb_next
-        self.assertTrue(provider_frames)
-        self.assertIsNone(raised.exception.__cause__)
-        self.assertIsNone(raised.exception.__context__)
-        for frame in provider_frames:
-            for local_value in frame.f_locals.values():
-                self.assertFalse(
-                    self._contains_identity(local_value, sensitive),
-                    f"provider traceback frame {frame.f_code.co_name} retains SDK state",
+        self._assert_clean_sdk_traceback(raised.exception, sensitive)
+
+    def test_f01_raw_response_parse_failure_does_not_retain_response_or_transport(self):
+        request = httpx.Request(
+            "POST", "https://api.example.com/v1/chat/completions",
+            headers={"authorization": "Bearer boundary-test-secret"},
+        )
+        response = httpx.Response(500, request=request)
+
+        class SDKFailure(RuntimeError):
+            status_code = 500
+            def __init__(inner_self):
+                inner_self.request = request
+                inner_self.response = response
+
+        failure = SDKFailure()
+
+        class FakeRawResponse:
+            def parse(inner_self):
+                raise failure
+
+            def close(inner_self):
+                return None
+
+        FakeRawResponse.__module__ = "openai._legacy_response"
+        FakeRawResponse.__name__ = "LegacyAPIResponse"
+        raw = FakeRawResponse()
+        snapshot = self._snapshot()
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(
+                with_raw_response=SimpleNamespace(
+                    create=lambda **_kwargs: raw
                 )
+            )),
+            with_options=lambda **_options: client,
+        )
+        object.__setattr__(snapshot, "client", client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        wrapped = guarded.chat.completions.with_raw_response.create(
+            model="model-a", messages=[]
+        )
+
+        with self.assertRaises(providers.CustomAPIRequestError) as raised:
+            wrapped.parse()
+
+        self.assertEqual(raised.exception.status_code, 500)
+        self._assert_clean_sdk_traceback(
+            raised.exception,
+            (snapshot, client, raw, request, response, failure, snapshot.credential),
+        )
+
+    def test_f01_deferred_streaming_context_enter_and_exit_failures_are_clean(self):
+        request = httpx.Request(
+            "POST", "https://api.example.com/v1/chat/completions",
+            headers={"authorization": "Bearer boundary-test-secret"},
+        )
+        response = httpx.Response(503, request=request)
+
+        class SDKFailure(RuntimeError):
+            status_code = 503
+            def __init__(inner_self):
+                inner_self.request = request
+                inner_self.response = response
+
+        enter_failure = SDKFailure()
+        exit_failure = SDKFailure()
+
+        class FakeResponseContext:
+            def __init__(inner_self, *, fail_enter=False, fail_exit=False):
+                inner_self.fail_enter = fail_enter
+                inner_self.fail_exit = fail_exit
+
+            def __enter__(inner_self):
+                if inner_self.fail_enter:
+                    raise enter_failure
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                if inner_self.fail_exit:
+                    raise exit_failure
+                return False
+
+            def close(inner_self):
+                return None
+
+        FakeResponseContext.__module__ = "openai._response"
+        FakeResponseContext.__name__ = "ResponseContextManager"
+        snapshot = self._snapshot()
+        contexts = []
+
+        def create_context(fail_enter=False, fail_exit=False):
+            context = FakeResponseContext(
+                fail_enter=fail_enter, fail_exit=fail_exit
+            )
+            contexts.append(context)
+            return context
+
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(
+                with_streaming_response=SimpleNamespace(
+                    create=lambda **kwargs: create_context(**kwargs)
+                )
+            )),
+            with_options=lambda **_options: client,
+        )
+        object.__setattr__(snapshot, "client", client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        enter_wrapper = guarded.chat.completions.with_streaming_response.create(
+            model="model-a", fail_enter=True
+        )
+        with self.assertRaises(providers.CustomAPIRequestError) as enter_raised:
+            enter_wrapper.__enter__()
+        self.assertEqual(enter_raised.exception.status_code, 503)
+        self._assert_clean_sdk_traceback(
+            enter_raised.exception,
+            (snapshot, client, contexts[0], request, response,
+             enter_failure, snapshot.credential),
+        )
+
+        exit_wrapper = guarded.chat.completions.with_streaming_response.create(
+            model="model-a", fail_exit=True
+        )
+        self.assertIs(exit_wrapper.__enter__(), exit_wrapper)
+        with self.assertRaises(providers.CustomAPIRequestError) as exit_raised:
+            exit_wrapper.__exit__(None, None, None)
+        self.assertEqual(exit_raised.exception.status_code, 503)
+        self._assert_clean_sdk_traceback(
+            exit_raised.exception,
+            (snapshot, client, contexts[1], request, response,
+             exit_failure, snapshot.credential),
+        )
+
+    def test_f01_stream_iteration_and_close_failures_do_not_retain_sdk_state(self):
+        request = httpx.Request(
+            "POST", "https://api.example.com/v1/chat/completions",
+            headers={"authorization": "Bearer boundary-test-secret"},
+        )
+        response = httpx.Response(502, request=request)
+
+        class SDKFailure(RuntimeError):
+            def __init__(inner_self, status_code):
+                inner_self.status_code = status_code
+                inner_self.request = request
+                inner_self.response = response
+
+        iteration_failure = SDKFailure(502)
+        close_failure = SDKFailure(504)
+
+        class FailingStream:
+            def __iter__(inner_self):
+                raise iteration_failure
+
+            def close(inner_self):
+                raise close_failure
+
+        FailingStream.__module__ = "openai._streaming"
+        FailingStream.__name__ = "Stream"
+
+        class CloseFailingStream:
+            def __iter__(inner_self):
+                return iter(())
+
+            def close(inner_self):
+                raise close_failure
+
+        CloseFailingStream.__module__ = "openai._streaming"
+        CloseFailingStream.__name__ = "Stream"
+        snapshot = self._snapshot()
+        streams = []
+
+        def make_stream(close_only=False):
+            value = CloseFailingStream() if close_only else FailingStream()
+            streams.append(value)
+            return value
+
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(
+                create=lambda **kwargs: make_stream(
+                    close_only=kwargs.get("close_only", False)
+                )
+            )),
+            with_options=lambda **_options: client,
+        )
+        object.__setattr__(snapshot, "client", client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        iteration_stream = guarded.chat.completions.create(
+            model="model-a", stream=True
+        )
+        with self.assertRaises(providers.CustomAPIRequestError) as iteration_raised:
+            list(iteration_stream)
+        self.assertEqual(iteration_raised.exception.status_code, 502)
+        self._assert_clean_sdk_traceback(
+            iteration_raised.exception,
+            (snapshot, client, streams[0], request, response,
+             iteration_failure, close_failure, snapshot.credential),
+        )
+
+        close_stream = guarded.chat.completions.create(
+            model="model-a", stream=True, close_only=True
+        )
+        with self.assertRaises(providers.CustomAPIRequestError) as close_raised:
+            list(close_stream)
+        self.assertEqual(close_raised.exception.status_code, 504)
+        self._assert_clean_sdk_traceback(
+            close_raised.exception,
+            (snapshot, client, streams[1], request, response,
+             close_failure, snapshot.credential),
+        )
+
+    def test_f01_stale_snapshot_authorization_failure_has_no_retained_snapshot(self):
+        calls = []
+        snapshot = self._snapshot()
+
+        class Completions:
+            def create(inner_self, **kwargs):
+                calls.append(kwargs)
+                return {"ok": True}
+
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=Completions()),
+            with_options=lambda **_options: client,
+        )
+        object.__setattr__(snapshot, "client", client)
+        guarded = providers.guard_custom_api_client(snapshot)
+        custom.update_custom_api_connection(
+            self.connection_id,
+            {
+                "name": "Mutated snapshot",
+                "base_url": "https://api.example.com/v1",
+                "model_ids": ["model-a", "model-b"],
+                "default_model": "model-a",
+                "supports_tools": False,
+                "supports_image": False,
+                "enabled": True,
+            },
+        )
+
+        with self.assertRaises(providers.StaleProviderExecutionSnapshot) as raised:
+            guarded.chat.completions.create(model="model-a", messages=[])
+
+        self.assertEqual(calls, [])
+        self._assert_clean_sdk_traceback(
+            raised.exception, (snapshot, client, snapshot.credential)
+        )
+
+    def test_f01_unsupported_sdk_response_is_rejected_without_retaining_result(self):
+        class UnsupportedSDKResult:
+            pass
+
+        unsupported = UnsupportedSDKResult()
+        snapshot = self._snapshot()
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(
+                create=lambda **_kwargs: unsupported
+            )),
+            with_options=lambda **_options: client,
+        )
+        object.__setattr__(snapshot, "client", client)
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        with self.assertRaises(providers.UnsupportedCustomAPIResponseError) as raised:
+            guarded.chat.completions.create(model="model-a", messages=[])
+
+        self._assert_clean_sdk_traceback(
+            raised.exception, (snapshot, client, unsupported, snapshot.credential)
+        )
 
     def test_f02_dispatch_rejects_model_other_than_snapshot_selection(self):
         calls = []
