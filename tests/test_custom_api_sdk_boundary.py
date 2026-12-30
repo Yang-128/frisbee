@@ -2579,6 +2579,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             response = original_enter(manager)
             references["manager"] = weakref.ref(manager)
             references["response"] = weakref.ref(response)
+            references["response_id"] = id(response)
             http_response = response.http_response
             references["http_response"] = weakref.ref(http_response)
             return response
@@ -2635,7 +2636,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             self.assertIsNone(exit_future.result(timeout=5))
             self.assertTrue(references["http_response"]().is_closed)
             self.assertEqual(len(lease_exits), 1)
-            self.assertEqual(response_close_calls, [id(references["response"]())])
+            self.assertEqual(response_close_calls, [references["response_id"]])
             self.assertIsNone(object.__getattribute__(
                 facade, "_AuthorizedStreamingResult__resource"
             ))
