@@ -259,7 +259,10 @@ class CredentialedTransportBoundaryTests(unittest.TestCase):
                         client = providers.get_provider_client(connection_id)
                     try:
                         with self.assertRaises(providers.CustomAPIRequestError) as captured:
-                            client.models.list()
+                            client.chat.completions.create(
+                                model="model-a",
+                                messages=[{"role": "user", "content": "transport boundary"}],
+                            )
                         self.assertEqual(captured.exception.sdk_error_type, "APIConnectionError")
                         resolver.assert_called_once()
                         connector.assert_not_called()
