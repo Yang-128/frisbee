@@ -63,7 +63,7 @@ Inventory entries: **159** (tracked and visible untracked files).
 | `provider_credentials.py` | Python | Provider credential lookup and validation. | tracked |
 | `provider_keychain.py` | Python | macOS Keychain storage for provider credentials. | tracked |
 | `provider_ranking.py` | Python | Ranks free providers by model capabilities and daily usage limits. | tracked |
-| `providers.py` | Python | Provider configuration, model selection, and API clients. | tracked |
+| `providers.py` | Python | Provider configuration, model selection, custom SDK authorization snapshots, default-deny response handling, and protected stream lifecycles. | tracked |
 | `requirements-coding-worker.lock` | Other | Complete hash-verified runtime and test dependency lock for the production Coding worker image. | tracked |
 | `requirements-test.txt` | Configuration | Runtime dependency inputs plus test-only dependencies and independent parser oracles. | tracked |
 | `requirements.txt` | Configuration | Python runtime dependencies. | tracked |
