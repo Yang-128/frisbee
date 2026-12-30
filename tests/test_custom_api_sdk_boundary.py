@@ -114,8 +114,9 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 f"traceback frame {frame.f_code.co_filename}:{frame.f_code.co_name} retains SDK state",
             )
 
-    def _capture_exception(self, operation, expected_type):
-        """Capture a live traceback without leaving the exception in this frame."""
+    @staticmethod
+    def _capture_exception(operation, expected_type):
+        """Capture a live traceback without retaining the test fixture in this frame."""
         holder = []
         try:
             operation()
@@ -124,7 +125,9 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         finally:
             operation = None
         if not holder:
-            self.fail(f"Expected {expected_type.__name__} was not raised.")
+            raise AssertionError(
+                f"Expected {expected_type.__name__} was not raised."
+            )
         return holder.pop()
 
     def test_f01_sanitized_error_traceback_does_not_retain_sdk_state(self):
