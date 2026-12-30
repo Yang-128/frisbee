@@ -847,7 +847,9 @@ class _AuthorizedStreamingParse:
             failure = parsed
             _close_sdk_response(resource)
             _capture_sdk_call(type(owner)._release_after_operation, owner)
-            self = owner = callback = resource = parsed = None
+            self = owner = callback = resource = parsed = validation_result = None
+            args = ()
+            kwargs = {}
             _raise_captured_sdk_failure(failure)
 
         if _is_openai_stream(parsed):
@@ -1099,6 +1101,7 @@ class _AuthorizedStreamingResult:
             succeeded, result = _capture_sdk_call(
                 exit_method, exc_type, exc, traceback
             )
+            exc_type = exc = traceback = None
             if not succeeded:
                 failure = result
         elif succeeded:
@@ -1169,6 +1172,7 @@ class _AuthorizedStreamingResult:
             succeeded, result = await _capture_sdk_awaitable(
                 exit_method, exc_type, exc, traceback
             )
+            exc_type = exc = traceback = None
         elif succeeded:
             result = False
         else:
@@ -1537,7 +1541,9 @@ class _AuthorizedRawResponse:
             failure = parsed
             _close_sdk_response(resource)
             _capture_sdk_call(type(self)._release, self)
-            self = resource = lease = parsed = None
+            self = resource = lease = parsed = validation_result = None
+            args = ()
+            kwargs = {}
             _raise_captured_sdk_failure(failure)
 
         if _is_openai_stream(parsed):
@@ -1940,6 +1946,7 @@ class _AuthorizedSDKResource:
             self = resource = exit_method = None
             return False
         succeeded, result = _capture_sdk_call(exit_method, exc_type, exc, traceback)
+        exc_type = exc = traceback = None
         if not succeeded:
             failure = result
             _discard_authorized_sdk_resource_state(self)
@@ -1978,6 +1985,7 @@ class _AuthorizedSDKResource:
         succeeded, result = await _capture_sdk_awaitable(
             exit_method, exc_type, exc, traceback
         )
+        exc_type = exc = traceback = None
         if not succeeded:
             failure = result
             _discard_authorized_sdk_resource_state(self)
