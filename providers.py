@@ -1243,12 +1243,24 @@ class _AuthorizedStreamingResult:
             # mistaken for a new candidate and closed by a second facade.
             if identities is not None and resource_id in identities:
                 return _DUPLICATE_BORROWED_STREAM
+            context_manager = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__context_manager"
+            )
+            response_context_owns_resource = _is_openai_response_context_manager(
+                context_manager
+            )
             if (
                 object.__getattribute__(
                     self, "_AuthorizedStreamingResult__context_manager_exiting"
                 )
                 or object.__getattribute__(
                     self, "_AuthorizedStreamingResult__context_manager_closed"
+                )
+                or (
+                    response_context_owns_resource
+                    and object.__getattribute__(
+                        self, "_AuthorizedStreamingResult__resource_closed"
+                    )
                 )
             ):
                 return _PARENT_CONTEXT_CLOSED
@@ -1428,6 +1440,12 @@ class _AuthorizedStreamingResult:
             context_manager = object.__getattribute__(
                 self, "_AuthorizedStreamingResult__context_manager"
             )
+            if _is_openai_response_context_manager(context_manager):
+                # All terminal paths (including explicit close) now prevent
+                # parser publication from acquiring this shared SDK response.
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_manager_exiting", True
+                )
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__context_manager", None
             )
