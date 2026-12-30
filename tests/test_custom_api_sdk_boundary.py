@@ -2560,7 +2560,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 sdk_exit_completed.set()
 
         def count_lease_exit(lease, *exc_info):
-            lease_exits.append(lease)
+            lease_exits.append(id(lease))
             return original_lease_exit(lease, *exc_info)
 
         with (
@@ -2843,15 +2843,23 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             ))
             self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
 
-            lock = object.__getattribute__(
-                parent, "_AuthorizedStreamingResult__release_lock"
+            locks = (
+                object.__getattribute__(
+                    parent, "_AuthorizedStreamingResult__release_lock"
+                ),
+                object.__getattribute__(
+                    child, "_AuthorizedStreamingResult__release_lock"
+                ),
             )
 
-            def acquire_lifecycle_lock():
-                acquired = lock.acquire(timeout=2)
-                if acquired:
-                    lock.release()
-                return acquired
+            def acquire_lifecycle_locks():
+                acquired = []
+                for lock in locks:
+                    held = lock.acquire(timeout=2)
+                    acquired.append(held)
+                    if held:
+                        lock.release()
+                return all(acquired)
 
             with ThreadPoolExecutor(max_workers=1) as executor:
                 exit_task = asyncio.create_task(
@@ -2861,7 +2869,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     await asyncio.wait_for(stage_entered.wait(), timeout=5)
                     self.assertTrue(
                         await asyncio.wrap_future(
-                            executor.submit(acquire_lifecycle_lock)
+                            executor.submit(acquire_lifecycle_locks)
                         ),
                         "the lifecycle lock was held across an awaited cleanup stage",
                     )
