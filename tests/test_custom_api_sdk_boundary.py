@@ -3102,7 +3102,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         if asynchronous:
             self.assertFalse(asyncio.run(parent.__aexit__(None, None, None)))
 
-        parent = child = parent_context = parent_response = child_stream = None
+        parent = child = facade = parent_context = parent_response = child_stream = None
         gc.collect()
         for name in ("parent", "child", "parent_context", "parent_response", "child_stream"):
             self.assertIsNone(references[name](), name)
