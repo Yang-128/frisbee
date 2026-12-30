@@ -2927,5 +2927,196 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             asyncio.run(exercise(stage_name))
 
 
+
+    def _exercise_f01_parent_exit_during_borrowed_child_entry(self, *, asynchronous):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        entry_started = threading.Event()
+        entry_resume = threading.Event()
+        child_closed = threading.Event()
+        references = {}
+
+        class CountingLease:
+            def __init__(inner_self):
+                inner_self.exits = 0
+
+            def __enter__(inner_self):
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.exits += 1
+                return False
+
+        class ParentResponse:
+            def __init__(inner_self):
+                inner_self.closed = False
+                references["parent_response"] = weakref.ref(inner_self)
+
+            def close(inner_self):
+                inner_self.closed = True
+
+            async def aclose(inner_self):
+                inner_self.close()
+
+        class ParentContext:
+            def __init__(inner_self, response):
+                inner_self.response = response
+                references["parent_context"] = weakref.ref(inner_self)
+
+            def __enter__(inner_self):
+                return inner_self.response
+
+            def __exit__(inner_self, *_exc_info):
+                response = inner_self.response
+                inner_self.response = None
+                response.close()
+                return False
+
+            async def __aenter__(inner_self):
+                return inner_self.response
+
+            async def __aexit__(inner_self, *_exc_info):
+                response = inner_self.response
+                inner_self.response = None
+                await response.aclose()
+                return False
+
+        class BorrowedStream:
+            def __init__(inner_self):
+                inner_self.closed = False
+                references["child_stream"] = weakref.ref(inner_self)
+
+            def __enter__(inner_self):
+                entry_started.set()
+                if not entry_resume.wait(5):
+                    raise TimeoutError("borrowed sync entry synchronization timed out")
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.close()
+                return False
+
+            async def __aenter__(inner_self):
+                entry_started.set()
+                if not await asyncio.to_thread(entry_resume.wait, 5):
+                    raise TimeoutError("borrowed async entry synchronization timed out")
+                return inner_self
+
+            async def __aexit__(inner_self, *_exc_info):
+                await inner_self.aclose()
+                return False
+
+            def close(inner_self):
+                if not inner_self.closed:
+                    inner_self.closed = True
+                child_closed.set()
+
+            async def aclose(inner_self):
+                inner_self.close()
+
+        parent_response = ParentResponse()
+        parent_context = ParentContext(parent_response)
+        parent_lease = CountingLease()
+        parent_lease.__enter__()
+        parent = providers._AuthorizedStreamingResult(
+            parent_context, parent_lease, context_managed=True
+        )
+        child_stream = BorrowedStream()
+        child = providers._AuthorizedStreamingResult(
+            child_stream, providers._NoOpProviderLease(parent)
+        )
+        self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
+        references["parent"] = weakref.ref(parent)
+        references["child"] = weakref.ref(child)
+
+        if asynchronous:
+            async def exercise():
+                await parent.__aenter__()
+                entry_task = asyncio.create_task(child.__aenter__())
+                self.assertTrue(await asyncio.to_thread(entry_started.wait, 5))
+                self.assertFalse(await parent.__aexit__(None, None, None))
+                self.assertEqual(parent_lease.exits, 1)
+                self.assertTrue(object.__getattribute__(
+                    child, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                ))
+                self.assertTrue(object.__getattribute__(
+                    child, "_AuthorizedStreamingResult__context_entering"
+                ))
+                self.assertFalse(object.__getattribute__(
+                    child, "_AuthorizedStreamingResult__released"
+                ))
+                self.assertIs(
+                    object.__getattribute__(
+                        child, "_AuthorizedStreamingResult__resource"
+                    ),
+                    child_stream,
+                )
+                entry_resume.set()
+                with self.assertRaisesRegex(
+                    RuntimeError, "streaming response context ended"
+                ):
+                    await entry_task
+                self.assertTrue(child_closed.is_set())
+
+            asyncio.run(exercise())
+        else:
+            parent.__enter__()
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                entry_future = executor.submit(child.__enter__)
+                self.assertTrue(entry_started.wait(5))
+                self.assertFalse(parent.__exit__(None, None, None))
+                self.assertEqual(parent_lease.exits, 1)
+                self.assertTrue(object.__getattribute__(
+                    child, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+                ))
+                self.assertTrue(object.__getattribute__(
+                    child, "_AuthorizedStreamingResult__context_entering"
+                ))
+                self.assertFalse(object.__getattribute__(
+                    child, "_AuthorizedStreamingResult__released"
+                ))
+                self.assertIs(
+                    object.__getattribute__(
+                        child, "_AuthorizedStreamingResult__resource"
+                    ),
+                    child_stream,
+                )
+                entry_resume.set()
+                with self.assertRaisesRegex(
+                    RuntimeError, "streaming response context ended"
+                ):
+                    entry_future.result(timeout=5)
+                self.assertTrue(child_closed.is_set())
+                entry_future = None
+
+        self.assertEqual(parent_lease.exits, 1)
+        self.assertTrue(child_stream.closed)
+        for facade in (parent, child):
+            for name in ("resource", "context_manager", "lease"):
+                self.assertIsNone(object.__getattribute__(
+                    facade, f"_AuthorizedStreamingResult__{name}"
+                ))
+        self.assertFalse(parent.__exit__(None, None, None))
+        self.assertEqual(parent_lease.exits, 1)
+        if asynchronous:
+            self.assertFalse(asyncio.run(parent.__aexit__(None, None, None)))
+
+        parent = child = parent_context = parent_response = child_stream = None
+        gc.collect()
+        for name in ("parent", "child", "parent_context", "parent_response", "child_stream"):
+            self.assertIsNone(references[name](), name)
+
+    def test_f01_sync_parent_exit_defers_borrowed_child_entry_cleanup(self):
+        self._exercise_f01_parent_exit_during_borrowed_child_entry(
+            asynchronous=False
+        )
+
+    def test_f01_async_parent_exit_defers_borrowed_child_entry_cleanup(self):
+        self._exercise_f01_parent_exit_during_borrowed_child_entry(
+            asynchronous=True
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
