@@ -1242,6 +1242,157 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         asyncio.run(exercise())
 
 
+    def test_f01_explicit_close_terminates_retained_sync_iterator(self):
+        class CountingLease:
+            def __init__(inner_self):
+                inner_self.exits = 0
+
+            def __enter__(inner_self):
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.exits += 1
+                return False
+
+        class CountingStream:
+            def __init__(inner_self):
+                inner_self.client = object()
+                inner_self.values = iter(("first", "second"))
+
+            def __iter__(inner_self):
+                return inner_self
+
+            def __next__(inner_self):
+                return next(inner_self.values)
+
+            def close(inner_self):
+                inner_self.client = None
+
+        CountingStream.__module__ = "openai._streaming"
+        CountingStream.__name__ = "Stream"
+
+        def create_iterator():
+            resource = CountingStream()
+            resource_ref = weakref.ref(resource)
+            lease = CountingLease()
+            lease.__enter__()
+            facade = providers._AuthorizedStreamingResult(resource, lease)
+            iterator = iter(facade)
+            self.assertEqual(next(iterator), "first")
+            resource = None
+            return facade, iterator, resource_ref, lease
+
+        facade, iterator, resource_ref, lease = create_iterator()
+        facade.close()
+        gc.collect()
+        self.assertIsNone(iterator.gi_frame)
+        self.assertIsNone(resource_ref())
+        self.assertEqual(lease.exits, 1)
+
+    def test_f01_parent_async_context_closes_borrowed_async_iterator(self):
+        references = {}
+
+        class FakeAsyncStream:
+            def __init__(inner_self, response, client):
+                inner_self.response = response
+                inner_self.client = client
+                inner_self.yielded = False
+                references["stream"] = weakref.ref(inner_self)
+
+            def __aiter__(inner_self):
+                return inner_self
+
+            async def __anext__(inner_self):
+                if inner_self.yielded:
+                    raise StopAsyncIteration
+                inner_self.yielded = True
+                return "chunk"
+
+            async def aclose(inner_self):
+                inner_self.response = None
+                inner_self.client = None
+
+        FakeAsyncStream.__module__ = "openai._streaming"
+        FakeAsyncStream.__name__ = "AsyncStream"
+
+        class FakeAPIResponse:
+            def __init__(inner_self, client):
+                inner_self.client = client
+                references["response"] = weakref.ref(inner_self)
+
+            def parse(inner_self):
+                return FakeAsyncStream(inner_self, inner_self.client)
+
+            async def aclose(inner_self):
+                inner_self.client = None
+
+        FakeAPIResponse.__module__ = "openai._response"
+        FakeAPIResponse.__name__ = "APIResponse"
+
+        class FakeAsyncResponseContext:
+            def __init__(inner_self, response):
+                inner_self.response = response
+                references["manager"] = weakref.ref(inner_self)
+
+            async def __aenter__(inner_self):
+                return inner_self.response
+
+            async def __aexit__(inner_self, *_exc_info):
+                return False
+
+        FakeAsyncResponseContext.__module__ = "openai._response"
+        FakeAsyncResponseContext.__name__ = "AsyncResponseContextManager"
+
+        async def exercise():
+            class FakeSDKClient:
+                pass
+
+            client = FakeSDKClient()
+            references["client"] = weakref.ref(client)
+            response = FakeAPIResponse(client)
+            manager = FakeAsyncResponseContext(response)
+
+            class Completions:
+                def __init__(inner_self, context):
+                    inner_self.context = context
+
+                def create(inner_self, **_kwargs):
+                    context = inner_self.context
+                    inner_self.context = None
+                    return context
+
+            completions = Completions(manager)
+            root_client = SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(
+                    with_streaming_response=SimpleNamespace(
+                        create=completions.create
+                    )
+                )),
+                with_options=lambda **_options: root_client,
+            )
+            snapshot = self._snapshot()
+            object.__setattr__(snapshot, "client", root_client)
+            guarded = providers.guard_custom_api_client(snapshot)
+            facade = guarded.chat.completions.with_streaming_response.create(
+                model="model-a", messages=[]
+            )
+            async with facade as response_facade:
+                child = response_facade.parse()
+                iterator = child.__aiter__()
+                self.assertEqual(await iterator.__anext__(), "chunk")
+                self.assertIsNotNone(iterator.ag_frame)
+            client = response = manager = root_client = guarded = snapshot = None
+            response_facade = None
+            gc.collect()
+            self.assertIsNone(iterator.ag_frame)
+            for key in ("stream", "response", "manager", "client"):
+                self.assertIsNone(references[key](), key)
+            with self.assertRaisesRegex(RuntimeError, "context has ended"):
+                child.__aiter__()
+
+        asyncio.run(exercise())
+
+
     def test_f03_only_chat_completions_sdk_resources_are_exposed(self):
         requests = []
         payload = {
