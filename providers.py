@@ -2,6 +2,7 @@ import asyncio
 import copy
 import hashlib
 import hmac
+import inspect
 import os
 import re
 import threading
@@ -429,6 +430,10 @@ class UnsupportedCustomAPIResponseError(TypeError):
     """An SDK operation returned an object outside the supported safe result set."""
 
 
+class CustomAPIModelScopeError(PermissionError):
+    """A dispatch attempted to substitute the snapshot-selected model."""
+
+
 class CustomAPIRequestError(RuntimeError):
     """Sanitized SDK failure that does not retain an SDK response or request."""
 
@@ -551,9 +556,42 @@ def _safe_sdk_error_info(error):
 
 
 def _raise_sanitized_sdk_error(info):
-    """Raise after the original error handler ended; do not chain SDK state."""
+    """Raise a fresh safe exception without preserving the SDK traceback."""
     error_type, status_code = info
+    if error_type == "StaleProviderExecutionSnapshot":
+        raise StaleProviderExecutionSnapshot(
+            "The custom API connection changed before dispatch. Reload and retry."
+        ) from None
     raise CustomAPIRequestError(error_type, status_code) from None
+
+
+def _requested_dispatch_model(callback, args, kwargs):
+    """Bind the actual SDK model argument, including positional forms if supported."""
+    if "model" in kwargs:
+        return kwargs["model"]
+    try:
+        bound = inspect.signature(callback).bind_partial(*args, **kwargs)
+    except (TypeError, ValueError):
+        return None
+    return bound.arguments.get("model")
+
+
+def _discard_authorized_callable_state(wrapper):
+    """Sever callback and authorization references before raising through a facade frame."""
+    for name in (
+        "_AuthorizedCallable__callback",
+        "_AuthorizedCallable__authorize",
+        "_AuthorizedCallable__streaming_response",
+        "_AuthorizedCallable__raw_response",
+        "_AuthorizedCallable__derived_resource",
+        "_AuthorizedCallable__local",
+        "_AuthorizedCallable__selected_model",
+        "_AuthorizedCallable__model_dispatch",
+    ):
+        try:
+            object.__setattr__(wrapper, name, None)
+        except BaseException:
+            pass
 
 
 def _is_control_exception(error):
@@ -1272,11 +1310,14 @@ class _AuthorizedCallable:
         "_AuthorizedCallable__raw_response",
         "_AuthorizedCallable__derived_resource",
         "_AuthorizedCallable__local",
+        "_AuthorizedCallable__selected_model",
+        "_AuthorizedCallable__model_dispatch",
     )
 
     def __init__(
         self, callback, authorize, *, streaming_response=False,
         raw_response=False, derived_resource=False, local=False,
+        selected_model=None, model_dispatch=False,
     ):
         object.__setattr__(self, "_AuthorizedCallable__callback", callback)
         object.__setattr__(self, "_AuthorizedCallable__authorize", authorize)
@@ -1284,6 +1325,8 @@ class _AuthorizedCallable:
         object.__setattr__(self, "_AuthorizedCallable__raw_response", raw_response)
         object.__setattr__(self, "_AuthorizedCallable__derived_resource", derived_resource)
         object.__setattr__(self, "_AuthorizedCallable__local", local)
+        object.__setattr__(self, "_AuthorizedCallable__selected_model", selected_model)
+        object.__setattr__(self, "_AuthorizedCallable__model_dispatch", model_dispatch)
 
     def __getattribute__(self, name):
         if name.startswith("_") and name not in {"__class__", "__call__", "__repr__", "__str__"}:
@@ -1297,99 +1340,267 @@ class _AuthorizedCallable:
         raw_response = object.__getattribute__(self, "_AuthorizedCallable__raw_response")
         derived_resource = object.__getattribute__(self, "_AuthorizedCallable__derived_resource")
         local = object.__getattribute__(self, "_AuthorizedCallable__local")
-        if local:
-            return callback(*args, **kwargs)
+        selected_model = object.__getattribute__(self, "_AuthorizedCallable__selected_model")
+        model_dispatch = object.__getattribute__(self, "_AuthorizedCallable__model_dispatch")
+
         if derived_resource and (args or set(kwargs) - {"timeout", "max_retries"}):
+            _discard_authorized_callable_state(self)
+            self = callback = authorize = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = None
+            args = ()
+            kwargs = {}
             raise TypeError(
                 "Custom API client options may only change timeout and max_retries."
-            )
+            ) from None
 
-        lease = authorize()
-        lease.__enter__()
-        failure = None
-        control_exception = None
+        if model_dispatch and _requested_dispatch_model(callback, args, kwargs) != selected_model:
+            _discard_authorized_callable_state(self)
+            self = callback = authorize = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = None
+            args = ()
+            kwargs = {}
+            raise CustomAPIModelScopeError(
+                "Custom API dispatch must use the model selected by its execution snapshot."
+            ) from None
+
+        if local:
+            try:
+                result = callback(*args, **kwargs)
+            except BaseException as error:
+                control_exception = type(error) if _is_control_exception(error) else None
+                failure = None if control_exception else _safe_sdk_error_info(error)
+                _discard_authorized_callable_state(self)
+                self = callback = authorize = None
+                streaming_response = raw_response = derived_resource = local = None
+                selected_model = model_dispatch = None
+                args = ()
+                kwargs = {}
+                if control_exception is not None:
+                    _raise_control_exception(control_exception)
+                _raise_sanitized_sdk_error(failure)
+            return result
+
+        lease = None
+        try:
+            lease = authorize()
+            lease.__enter__()
+        except BaseException as error:
+            control_exception = type(error) if _is_control_exception(error) else None
+            failure = None if control_exception else _safe_sdk_error_info(error)
+            _discard_authorized_callable_state(self)
+            self = callback = authorize = lease = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = None
+            args = ()
+            kwargs = {}
+            if control_exception is not None:
+                _raise_control_exception(control_exception)
+            _raise_sanitized_sdk_error(failure)
+
         try:
             result = callback(*args, **kwargs)
         except BaseException as error:
-            if _is_control_exception(error):
-                control_exception = type(error)
-            else:
-                failure = _safe_sdk_error_info(error)
-
-        if control_exception is not None:
-            lease.__exit__(None, None, None)
-            _raise_control_exception(control_exception)
-        if failure is not None:
-            lease.__exit__(None, None, None)
+            control_exception = type(error) if _is_control_exception(error) else None
+            failure = None if control_exception else _safe_sdk_error_info(error)
+            try:
+                lease.__exit__(None, None, None)
+            except BaseException:
+                pass
+            _discard_authorized_callable_state(self)
+            self = callback = authorize = lease = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = result = None
+            args = ()
+            kwargs = {}
+            if control_exception is not None:
+                _raise_control_exception(control_exception)
             _raise_sanitized_sdk_error(failure)
 
         if derived_resource:
-            lease.__exit__(None, None, None)
-            return _AuthorizedSDKResource(
+            try:
+                lease.__exit__(None, None, None)
+            except BaseException as error:
+                control_exception = type(error) if _is_control_exception(error) else None
+                failure = None if control_exception else _safe_sdk_error_info(error)
+                _discard_authorized_callable_state(self)
+                self = callback = authorize = lease = result = None
+                streaming_response = raw_response = derived_resource = local = None
+                selected_model = model_dispatch = None
+                args = ()
+                kwargs = {}
+                if control_exception is not None:
+                    _raise_control_exception(control_exception)
+                _raise_sanitized_sdk_error(failure)
+            wrapped = _AuthorizedSDKResource(
                 result, authorize,
                 streaming_response=streaming_response,
                 raw_response=False, client_root=True,
+                selected_model=selected_model,
             )
+            self = callback = authorize = lease = result = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = None
+            args = ()
+            kwargs = {}
+            return wrapped
 
         if raw_response or streaming_response:
             if not _is_openai_api_response(result):
                 _close_sdk_response(result)
-                lease.__exit__(None, None, None)
+                try:
+                    lease.__exit__(None, None, None)
+                except BaseException:
+                    pass
+                _discard_authorized_callable_state(self)
+                self = callback = authorize = lease = result = None
+                streaming_response = raw_response = derived_resource = local = None
+                selected_model = model_dispatch = None
+                args = ()
+                kwargs = {}
                 raise UnsupportedCustomAPIResponseError(
                     "The custom API SDK returned an unsupported raw-response object."
-                )
-            detach = getattr(lease, "detach_thread_ownership", None)
-            if callable(detach):
-                detach()
+                ) from None
+            try:
+                detach = getattr(lease, "detach_thread_ownership", None)
+                if callable(detach):
+                    detach()
+            except BaseException as error:
+                control_exception = type(error) if _is_control_exception(error) else None
+                failure = None if control_exception else _safe_sdk_error_info(error)
+                _close_sdk_response(result)
+                try:
+                    lease.__exit__(None, None, None)
+                except BaseException:
+                    pass
+                _discard_authorized_callable_state(self)
+                self = callback = authorize = lease = result = None
+                streaming_response = raw_response = derived_resource = local = None
+                selected_model = model_dispatch = None
+                args = ()
+                kwargs = {}
+                if control_exception is not None:
+                    _raise_control_exception(control_exception)
+                _raise_sanitized_sdk_error(failure)
             if raw_response:
-                return _AuthorizedRawResponse(result, lease)
-            return _AuthorizedStreamingResult(
-                result, lease, context_managed=True
-            )
+                response = _AuthorizedRawResponse(result, lease)
+            else:
+                response = _AuthorizedStreamingResult(
+                    result, lease, context_managed=True
+                )
+            self = callback = authorize = lease = result = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = None
+            args = ()
+            kwargs = {}
+            return response
 
         try:
             sdk_stream = _is_openai_stream(result)
         except BaseException as error:
             failure = _safe_sdk_error_info(error)
-            sdk_stream = False
-        if failure is not None:
             _close_sdk_response(result)
-            lease.__exit__(None, None, None)
+            try:
+                lease.__exit__(None, None, None)
+            except BaseException:
+                pass
+            _discard_authorized_callable_state(self)
+            self = callback = authorize = lease = result = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = None
+            args = ()
+            kwargs = {}
             _raise_sanitized_sdk_error(failure)
 
         if sdk_stream:
-            detach = getattr(lease, "detach_thread_ownership", None)
-            if callable(detach):
-                detach()
-            return _AuthorizedStreamingResult(result, lease)
+            try:
+                detach = getattr(lease, "detach_thread_ownership", None)
+                if callable(detach):
+                    detach()
+            except BaseException as error:
+                control_exception = type(error) if _is_control_exception(error) else None
+                failure = None if control_exception else _safe_sdk_error_info(error)
+                _close_sdk_response(result)
+                try:
+                    lease.__exit__(None, None, None)
+                except BaseException:
+                    pass
+                _discard_authorized_callable_state(self)
+                self = callback = authorize = lease = result = None
+                streaming_response = raw_response = derived_resource = local = None
+                selected_model = model_dispatch = None
+                args = ()
+                kwargs = {}
+                if control_exception is not None:
+                    _raise_control_exception(control_exception)
+                _raise_sanitized_sdk_error(failure)
+            stream = _AuthorizedStreamingResult(result, lease)
+            self = callback = authorize = lease = result = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = None
+            args = ()
+            kwargs = {}
+            return stream
 
         if kwargs.get("stream") is True:
             _close_sdk_response(result)
-            lease.__exit__(None, None, None)
+            try:
+                lease.__exit__(None, None, None)
+            except BaseException:
+                pass
+            _discard_authorized_callable_state(self)
+            self = callback = authorize = lease = result = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = None
+            args = ()
+            kwargs = {}
             raise UnsupportedCustomAPIResponseError(
                 "The SDK did not return a recognized streaming response."
-            )
+            ) from None
 
         if not _is_supported_sdk_value(result):
             _close_sdk_response(result)
-            lease.__exit__(None, None, None)
+            try:
+                lease.__exit__(None, None, None)
+            except BaseException:
+                pass
+            _discard_authorized_callable_state(self)
+            self = callback = authorize = lease = result = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = None
+            args = ()
+            kwargs = {}
             raise UnsupportedCustomAPIResponseError(
                 "The custom API SDK returned an unsupported object; the result was not exposed."
-            )
+            ) from None
 
-        lease.__exit__(None, None, None)
+        try:
+            lease.__exit__(None, None, None)
+        except BaseException as error:
+            control_exception = type(error) if _is_control_exception(error) else None
+            failure = None if control_exception else _safe_sdk_error_info(error)
+            _discard_authorized_callable_state(self)
+            self = callback = authorize = lease = result = None
+            streaming_response = raw_response = derived_resource = local = None
+            selected_model = model_dispatch = None
+            args = ()
+            kwargs = {}
+            if control_exception is not None:
+                _raise_control_exception(control_exception)
+            _raise_sanitized_sdk_error(failure)
+
+        self = callback = authorize = lease = None
+        streaming_response = raw_response = derived_resource = local = None
+        selected_model = model_dispatch = None
+        args = ()
+        kwargs = {}
         return result
 
 
 
-
-
 class _AuthorizedSDKResource:
-    """Expose only OpenAI resource groups and guarded operations.
-
-    Credential scalars, private SDK client handles, arbitrary internal objects
-    and HTTP transports are deliberately outside this resource interface.
-    """
+    """Expose only the Chat Completions SDK surface at the dispatch boundary."""
 
     __slots__ = (
         "_AuthorizedSDKResource__resource",
@@ -1397,29 +1608,36 @@ class _AuthorizedSDKResource:
         "_AuthorizedSDKResource__streaming_response",
         "_AuthorizedSDKResource__raw_response",
         "_AuthorizedSDKResource__client_root",
+        "_AuthorizedSDKResource__selected_model",
+        "_AuthorizedSDKResource__resource_path",
     )
 
-    _LOCAL_METHODS = frozenset({
-        "close", "aclose", "__enter__", "__exit__", "__aenter__", "__aexit__",
-    })
-    _RESOURCE_CHILDREN = frozenset({
-        "chat", "completions", "responses", "models", "embeddings",
-        "images", "audio", "moderations", "files", "fine_tuning",
-        "vector_stores", "assistants", "beta", "batches", "uploads",
-        "evals", "webhooks", "containers", "conversations",
-        "threads", "runs", "messages", "steps", "input_tokens",
-        "with_raw_response", "with_streaming_response",
-    })
+    _LOCAL_METHODS = frozenset({"close", "aclose"})
+    _RESOURCE_CHILDREN = {
+        (): frozenset({"chat"}),
+        ("chat",): frozenset({"completions"}),
+        ("chat", "completions"): frozenset({
+            "with_raw_response", "with_streaming_response",
+        }),
+    }
+    _RESOURCE_METHODS = {
+        ("chat", "completions"): frozenset({"create"}),
+        ("chat", "completions", "with_raw_response"): frozenset({"create"}),
+        ("chat", "completions", "with_streaming_response"): frozenset({"create"}),
+    }
 
     def __init__(
         self, resource, authorize, *, streaming_response=False,
-        raw_response=False, client_root=False,
+        raw_response=False, client_root=False, selected_model=None,
+        resource_path=(),
     ):
         object.__setattr__(self, "_AuthorizedSDKResource__resource", resource)
         object.__setattr__(self, "_AuthorizedSDKResource__authorize", authorize)
         object.__setattr__(self, "_AuthorizedSDKResource__streaming_response", streaming_response)
         object.__setattr__(self, "_AuthorizedSDKResource__raw_response", raw_response)
         object.__setattr__(self, "_AuthorizedSDKResource__client_root", client_root)
+        object.__setattr__(self, "_AuthorizedSDKResource__selected_model", selected_model)
+        object.__setattr__(self, "_AuthorizedSDKResource__resource_path", tuple(resource_path))
 
     def __getattribute__(self, name):
         if name.startswith("_") and name not in {
@@ -1431,79 +1649,153 @@ class _AuthorizedSDKResource:
 
     def __enter__(self):
         resource = object.__getattribute__(self, "_AuthorizedSDKResource__resource")
-        enter = getattr(resource, "__enter__", None)
-        if callable(enter):
-            enter()
+        try:
+            enter = getattr(resource, "__enter__", None)
+            if callable(enter):
+                enter()
+        except BaseException as error:
+            control_exception = type(error) if _is_control_exception(error) else None
+            failure = None if control_exception else _safe_sdk_error_info(error)
+            self = resource = enter = None
+            if control_exception is not None:
+                _raise_control_exception(control_exception)
+            _raise_sanitized_sdk_error(failure)
         return self
 
     def __exit__(self, exc_type, exc, traceback):
         resource = object.__getattribute__(self, "_AuthorizedSDKResource__resource")
-        exit_method = getattr(resource, "__exit__", None)
-        return exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+        try:
+            exit_method = getattr(resource, "__exit__", None)
+            return exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+        except BaseException as error:
+            control_exception = type(error) if _is_control_exception(error) else None
+            failure = None if control_exception else _safe_sdk_error_info(error)
+            self = resource = exit_method = None
+            if control_exception is not None:
+                _raise_control_exception(control_exception)
+            _raise_sanitized_sdk_error(failure)
 
     async def __aenter__(self):
         resource = object.__getattribute__(self, "_AuthorizedSDKResource__resource")
-        enter = getattr(resource, "__aenter__", None)
-        if callable(enter):
-            await enter()
+        try:
+            enter = getattr(resource, "__aenter__", None)
+            if callable(enter):
+                await enter()
+        except BaseException as error:
+            control_exception = type(error) if _is_control_exception(error) else None
+            failure = None if control_exception else _safe_sdk_error_info(error)
+            self = resource = enter = None
+            if control_exception is not None:
+                _raise_control_exception(control_exception)
+            _raise_sanitized_sdk_error(failure)
         return self
 
     async def __aexit__(self, exc_type, exc, traceback):
         resource = object.__getattribute__(self, "_AuthorizedSDKResource__resource")
-        exit_method = getattr(resource, "__aexit__", None)
-        return await exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+        try:
+            exit_method = getattr(resource, "__aexit__", None)
+            return await exit_method(exc_type, exc, traceback) if callable(exit_method) else False
+        except BaseException as error:
+            control_exception = type(error) if _is_control_exception(error) else None
+            failure = None if control_exception else _safe_sdk_error_info(error)
+            self = resource = exit_method = None
+            if control_exception is not None:
+                _raise_control_exception(control_exception)
+            _raise_sanitized_sdk_error(failure)
 
     def __getattr__(self, name):
-        if not isinstance(name, str) or name.startswith("_"):
-            raise AttributeError("Private SDK attributes are not exposed.")
         resource = object.__getattribute__(self, "_AuthorizedSDKResource__resource")
         authorize = object.__getattribute__(self, "_AuthorizedSDKResource__authorize")
         streaming_response = object.__getattribute__(self, "_AuthorizedSDKResource__streaming_response")
         raw_response = object.__getattribute__(self, "_AuthorizedSDKResource__raw_response")
-        client_root = object.__getattribute__(
-            self, "_AuthorizedSDKResource__client_root"
-        )
-        if client_root and name not in (
-            _AuthorizedSDKResource._LOCAL_METHODS
-            | _AuthorizedSDKResource._RESOURCE_CHILDREN
-            | {"with_options"}
-        ):
-            raise AttributeError(
-                f"OpenAI client attribute {name!r} is not part of the guarded interface."
-            )
-        value = getattr(resource, name)
+        client_root = object.__getattribute__(self, "_AuthorizedSDKResource__client_root")
+        selected_model = object.__getattribute__(self, "_AuthorizedSDKResource__selected_model")
+        resource_path = object.__getattribute__(self, "_AuthorizedSDKResource__resource_path")
 
-        if callable(value):
-            if name in _AuthorizedSDKResource._LOCAL_METHODS:
-                return _AuthorizedCallable(value, authorize, local=True)
-            if name == "with_options":
-                if not client_root:
-                    raise AttributeError(
-                        "Derived SDK options are only available on the guarded client."
-                    )
-                return _AuthorizedCallable(
-                    value, authorize, streaming_response=streaming_response,
-                    derived_resource=True,
+        if not isinstance(name, str) or name.startswith("_"):
+            self = resource = authorize = None
+            raise AttributeError("Private SDK attributes are not exposed.") from None
+
+        if client_root and resource_path == () and name in self._LOCAL_METHODS:
+            try:
+                value = getattr(resource, name)
+            except BaseException as error:
+                control_exception = type(error) if _is_control_exception(error) else None
+                failure = None if control_exception else _safe_sdk_error_info(error)
+                self = resource = authorize = None
+                if control_exception is not None:
+                    _raise_control_exception(control_exception)
+                _raise_sanitized_sdk_error(failure)
+            if callable(value):
+                wrapped = _AuthorizedCallable(
+                    value, authorize, local=True, selected_model=selected_model
                 )
-            return _AuthorizedCallable(
+                self = resource = authorize = value = None
+                return wrapped
+
+        if client_root and resource_path == () and name == "with_options":
+            try:
+                value = getattr(resource, name)
+            except BaseException as error:
+                control_exception = type(error) if _is_control_exception(error) else None
+                failure = None if control_exception else _safe_sdk_error_info(error)
+                self = resource = authorize = None
+                if control_exception is not None:
+                    _raise_control_exception(control_exception)
+                _raise_sanitized_sdk_error(failure)
+            if callable(value):
+                wrapped = _AuthorizedCallable(
+                    value, authorize, streaming_response=streaming_response,
+                    derived_resource=True, selected_model=selected_model,
+                )
+                self = resource = authorize = value = None
+                return wrapped
+
+        if name in self._RESOURCE_CHILDREN.get(resource_path, frozenset()):
+            try:
+                value = getattr(resource, name)
+            except BaseException as error:
+                control_exception = type(error) if _is_control_exception(error) else None
+                failure = None if control_exception else _safe_sdk_error_info(error)
+                self = resource = authorize = None
+                if control_exception is not None:
+                    _raise_control_exception(control_exception)
+                _raise_sanitized_sdk_error(failure)
+            wrapped = _AuthorizedSDKResource(
+                value, authorize,
+                streaming_response=(name == "with_streaming_response"),
+                raw_response=(name == "with_raw_response"),
+                selected_model=selected_model,
+                resource_path=resource_path + (name,),
+            )
+            self = resource = authorize = value = None
+            return wrapped
+
+        if name in self._RESOURCE_METHODS.get(resource_path, frozenset()):
+            try:
+                value = getattr(resource, name)
+            except BaseException as error:
+                control_exception = type(error) if _is_control_exception(error) else None
+                failure = None if control_exception else _safe_sdk_error_info(error)
+                self = resource = authorize = None
+                if control_exception is not None:
+                    _raise_control_exception(control_exception)
+                _raise_sanitized_sdk_error(failure)
+            wrapped = _AuthorizedCallable(
                 value, authorize,
                 streaming_response=streaming_response,
                 raw_response=raw_response,
+                selected_model=selected_model,
+                model_dispatch=True,
             )
+            self = resource = authorize = value = None
+            return wrapped
 
-        if name not in _AuthorizedSDKResource._RESOURCE_CHILDREN:
-            raise AttributeError(
-                f"SDK attribute {name!r} is not part of the guarded resource interface."
-            )
-        # The child name is a fixed public SDK resource path segment. Recurse
-        # into a guard regardless of concrete resource class; never return the
-        # raw child. This preserves SDK-compatible facades while denying
-        # non-allowlisted scalar and internal attributes at every level.
-        return _AuthorizedSDKResource(
-            value, authorize,
-            streaming_response=(name == "with_streaming_response"),
-            raw_response=(name == "with_raw_response"),
-        )
+        self = resource = authorize = None
+        raise AttributeError(
+            "Only Chat Completions create, raw-response create, streaming-response "
+            "create, restricted with_options, and client cleanup are supported."
+        ) from None
 
 
 class _AuthorizedOpenAIClient(_AuthorizedSDKResource):
@@ -1514,7 +1806,7 @@ class _AuthorizedOpenAIClient(_AuthorizedSDKResource):
     def __init__(self, client, snapshot):
         super().__init__(
             client, lambda: custom_api_execution_lease(snapshot),
-            client_root=True,
+            client_root=True, selected_model=snapshot.selected_model,
         )
 
 
