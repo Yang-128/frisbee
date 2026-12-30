@@ -943,14 +943,61 @@ class _AuthorizedStreamingParse:
             kwargs = {}
             raise TypeError(message) from None
 
-        resource = object.__getattribute__(
-            owner, "_AuthorizedStreamingResult__resource"
+        lock = object.__getattribute__(
+            owner, "_AuthorizedStreamingResult__release_lock"
         )
-        parent_response_context_managed = _is_openai_response_context_manager(
-            object.__getattribute__(
+        with lock:
+            resource = object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__resource"
+            )
+            context_manager = object.__getattribute__(
                 owner, "_AuthorizedStreamingResult__context_manager"
             )
-        )
+            context_managed = object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__context_managed"
+            )
+            released = object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__released"
+            )
+            resource_closed = object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__resource_closed"
+            )
+            context_invalidated = object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__borrowed_context_invalidated"
+            )
+            context_manager_exiting = object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__context_manager_exiting"
+            )
+            context_manager_closed = object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__context_manager_closed"
+            )
+            parent_response_context_managed = (
+                _is_openai_response_context_manager(context_manager)
+                or (context_managed and _is_openai_api_response(resource))
+            )
+            parent_resource_unavailable = (
+                released or resource_closed
+                or (
+                    parent_response_context_managed
+                    and (
+                        context_invalidated or context_manager_exiting
+                        or context_manager_closed
+                    )
+                )
+            )
+        context_manager = None
+        if parent_resource_unavailable:
+            self = owner = resource = lock = None
+            args = ()
+            kwargs = {}
+            failure = (
+                "error",
+                _safe_sdk_error_info(RuntimeError(
+                    "The streaming response context has ended; its stream is no longer usable."
+                )),
+            )
+            _raise_captured_sdk_failure(failure)
+        lock = None
         succeeded, parsed = _capture_sdk_call(
             _invoke_sdk_parse, resource, args, kwargs
         )
