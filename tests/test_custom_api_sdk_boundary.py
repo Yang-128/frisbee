@@ -2626,7 +2626,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
 
 
     def test_f01_async_cleanup_failures_continue_and_preserve_exception_precedence(self):
-        async def exercise(*, application_failure):
+        async def exercise(*, application_failure, sdk_context_failure):
             calls = []
             references = {}
 
@@ -2685,7 +2685,9 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
 
                 async def __aexit__(inner_self, *_exc_info):
                     calls.append("sdk_context")
-                    raise SDKContextExitFailure("SDK context exit failed")
+                    if sdk_context_failure:
+                        raise SDKContextExitFailure("SDK context exit failed")
+                    return False
 
             parent_resource = FailingParentResource()
             references["parent_resource"] = weakref.ref(parent_resource)
@@ -2725,7 +2727,9 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 with self.assertRaises(providers.CustomAPIRequestError) as raised:
                     await parent.__aexit__(None, None, None)
                 self.assertEqual(
-                    raised.exception.sdk_error_type, "SDKContextExitFailure"
+                    raised.exception.sdk_error_type,
+                    "SDKContextExitFailure" if sdk_context_failure
+                    else "CustomAPIRequestError",
                 )
 
             self.assertEqual(
@@ -2755,8 +2759,15 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             for name in ("manager", "parent_resource", "child_resource"):
                 self.assertIsNone(references[name](), name)
 
-        asyncio.run(exercise(application_failure=False))
-        asyncio.run(exercise(application_failure=True))
+        asyncio.run(exercise(
+            application_failure=False, sdk_context_failure=True
+        ))
+        asyncio.run(exercise(
+            application_failure=False, sdk_context_failure=False
+        ))
+        asyncio.run(exercise(
+            application_failure=True, sdk_context_failure=True
+        ))
 
     def test_f01_async_cleanup_cancellation_continues_each_awaited_stage(self):
         async def exercise(cancel_stage):
