@@ -832,7 +832,9 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 return inner_self.response
 
             def __exit__(inner_self, *_exc_info):
-                inner_self.response.close()
+                response = inner_self.response
+                inner_self.response = None
+                response.close()
                 return False
 
         FakeResponseContext.__module__ = "openai._response"
@@ -848,13 +850,19 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             manager = FakeResponseContext(response)
 
             class Completions:
-                def create(inner_self, **_kwargs):
-                    return manager
+                def __init__(inner_self, context):
+                    inner_self.context = context
 
+                def create(inner_self, **_kwargs):
+                    context = inner_self.context
+                    inner_self.context = None
+                    return context
+
+            completions = Completions(manager)
             root_client = SimpleNamespace(
                 chat=SimpleNamespace(completions=SimpleNamespace(
                     with_streaming_response=SimpleNamespace(
-                        create=Completions().create
+                        create=completions.create
                     )
                 )),
                 with_options=lambda **_options: root_client,
@@ -872,6 +880,9 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         child = create_borrowed_stream()
         self.assertIsNone(object.__getattribute__(
             child, "_AuthorizedStreamingResult__resource"
+        ))
+        self.assertIsNone(object.__getattribute__(
+            child, "_AuthorizedStreamingResult__context_manager"
         ))
         gc.collect()
         for key in ("stream", "response", "manager", "client"):
