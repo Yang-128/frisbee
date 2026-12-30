@@ -455,13 +455,20 @@ class CustomAPIRequestError(RuntimeError):
 
 
 def _is_openai_response_context_manager(value):
-    value_type = type(value)
-    return (
-        value_type.__module__ == "openai._response"
-        and value_type.__name__ in {
-            "ResponseContextManager", "AsyncResponseContextManager"
-        }
-    )
+    # Use exact SDK classes rather than module/name lookalikes. Generic
+    # provider contexts may wrap similarly named response objects without
+    # owning the same HTTPX response lifecycle as OpenAI's real manager.
+    try:
+        from openai._response import (
+            AsyncResponseContextManager,
+            ResponseContextManager,
+        )
+    except ImportError:
+        return False
+    return type(value) in {
+        ResponseContextManager,
+        AsyncResponseContextManager,
+    }
 
 
 def _is_openai_api_response(value):
