@@ -1185,14 +1185,19 @@ class _AuthorizedStreamingResult:
             _raise_sanitized_sdk_error(value)
 
     def __aiter__(self):
+        owner = self
+
         async def iterate():
-            succeeded, active_result = _capture_sdk_call(type(self)._ensure_active, self)
+            nonlocal owner
+            succeeded, active_result = _capture_sdk_call(
+                type(owner)._ensure_active, owner
+            )
             if not succeeded:
                 failure = active_result
-                self = active_result = None
+                owner = active_result = None
                 _raise_captured_sdk_failure(failure)
             resource = object.__getattribute__(
-                self, "_AuthorizedStreamingResult__resource"
+                owner, "_AuthorizedStreamingResult__resource"
             )
             iterator = None
             failure = None
@@ -1201,11 +1206,11 @@ class _AuthorizedStreamingResult:
             try:
                 iterator = resource.__aiter__()
                 while True:
-                    succeeded, item = await _capture_sdk_awaitable(
+                    succeeded, next_result = await _capture_sdk_awaitable(
                         iterator.__anext__
                     )
                     if not succeeded:
-                        kind, detail = item
+                        kind, detail = next_result
                         if kind == "control":
                             control_exception = detail
                         elif detail[0] == "StopAsyncIteration":
@@ -1213,6 +1218,7 @@ class _AuthorizedStreamingResult:
                         else:
                             failure = ("error", detail)
                         break
+                    item = next_result
                     if not _is_supported_sdk_value(item):
                         failure = ("unsupported", None)
                         break
@@ -1224,22 +1230,28 @@ class _AuthorizedStreamingResult:
                 else:
                     failure = ("error", _safe_sdk_error_info(error))
             finally:
-                close_ok, close_method = _capture_sdk_call(getattr, resource, "aclose", None)
+                close_ok, close_method = _capture_sdk_call(
+                    getattr, resource, "aclose", None
+                )
                 if close_ok and callable(close_method):
                     close_ok, close_result = await _capture_sdk_awaitable(close_method)
                 else:
-                    close_ok, close_method = _capture_sdk_call(getattr, resource, "close", None)
+                    close_ok, close_method = _capture_sdk_call(
+                        getattr, resource, "close", None
+                    )
                     if close_ok and callable(close_method):
                         close_ok, close_result = _capture_sdk_call(close_method)
+                    else:
+                        close_result = close_method
                 if not close_ok and failure is None and control_exception is None:
                     failure = close_result
                 release_ok, release_result = _capture_sdk_call(
-                    type(self)._release_after_operation, self
+                    type(owner)._release_after_operation, owner
                 )
                 if not release_ok and failure is None and control_exception is None:
                     failure = release_result
-                self = resource = iterator = close_method = item = None
-                active_result = close_result = release_result = None
+                owner = resource = iterator = close_method = item = None
+                active_result = next_result = close_result = release_result = None
             if control_exception is not None:
                 _raise_control_exception(control_exception)
             if failure is not None:
