@@ -448,7 +448,9 @@ def _is_openai_api_response(value):
     value_type = type(value)
     if (
         value_type.__module__ == "openai._response"
-        and value_type.__name__ == "ResponseContextManager"
+        and value_type.__name__ in {
+            "ResponseContextManager", "AsyncResponseContextManager"
+        }
     ):
         return True
     return (
@@ -840,6 +842,25 @@ async def _aclose_sdk_stream_resource(resource):
     _close_sdk_response(resource)
 
 
+def _streaming_context_owns_lease(owner):
+    """Check whether an entered response context still owns its response."""
+    lock = object.__getattribute__(
+        owner, "_AuthorizedStreamingResult__release_lock"
+    )
+    with lock:
+        return (
+            object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__context_managed"
+            )
+            and object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__context_entered"
+            )
+            and not object.__getattribute__(
+                owner, "_AuthorizedStreamingResult__released"
+            )
+        )
+
+
 class _AuthorizedStreamingParse:
     """Protected parse callable that retains only its owning application facade."""
 
@@ -888,8 +909,9 @@ class _AuthorizedStreamingParse:
         )
         if not valid:
             message = _safe_parse_target_error_message(args, kwargs)
-            _capture_sdk_call(type(owner)._close_resource, owner)
-            _capture_sdk_call(type(owner)._release_after_operation, owner)
+            if not _streaming_context_owns_lease(owner):
+                _capture_sdk_call(type(owner)._close_resource, owner)
+                _capture_sdk_call(type(owner)._release_after_operation, owner)
             self = owner = validation_result = None
             args = ()
             kwargs = {}
@@ -903,8 +925,9 @@ class _AuthorizedStreamingParse:
         )
         if not succeeded:
             failure = parsed
-            _capture_sdk_call(type(owner)._close_resource, owner)
-            _capture_sdk_call(type(owner)._release_after_operation, owner)
+            if not _streaming_context_owns_lease(owner):
+                _capture_sdk_call(type(owner)._close_resource, owner)
+                _capture_sdk_call(type(owner)._release_after_operation, owner)
             self = owner = resource = parsed = validation_result = None
             args = ()
             kwargs = {}
@@ -960,8 +983,9 @@ class _AuthorizedStreamingParse:
 
         if not _is_supported_sdk_value(parsed):
             _close_sdk_stream_resource(parsed)
-            _capture_sdk_call(type(owner)._close_resource, owner)
-            _capture_sdk_call(type(owner)._release_after_operation, owner)
+            if not _streaming_context_owns_lease(owner):
+                _capture_sdk_call(type(owner)._close_resource, owner)
+                _capture_sdk_call(type(owner)._release_after_operation, owner)
             self = owner = resource = parsed = None
             raise UnsupportedCustomAPIResponseError(
                 "The custom API response parser returned an unsupported object."
@@ -1133,11 +1157,11 @@ class _AuthorizedStreamingResult:
             )
             sync_iterators = tuple(sync_registry) if sync_registry is not None else ()
         failure = _close_tracked_sync_iterators(sync_iterators)
-        close_ok, close_result = _capture_sdk_call(
-            type(self)._close_resource, self
+        release_ok, release_result = _capture_sdk_call(
+            type(self)._release_lease, self
         )
-        if not close_ok and failure is None:
-            failure = close_result
+        if not release_ok and failure is None:
+            failure = release_result
         self = sync_registry = sync_iterators = None
         if failure is not None:
             _raise_captured_sdk_failure(failure)
@@ -1162,11 +1186,11 @@ class _AuthorizedStreamingResult:
         failure = await _close_tracked_async_iterators(
             async_iterators, failure
         )
-        close_ok, close_result = await _capture_sdk_awaitable(
-            type(self)._aclose_resource, self
+        release_ok, release_result = await _capture_sdk_awaitable(
+            type(self)._release_lease_async, self
         )
-        if not close_ok and failure is None:
-            failure = close_result
+        if not release_ok and failure is None:
+            failure = release_result
         self = sync_registry = async_registry = sync_iterators = async_iterators = None
         if failure is not None:
             _raise_captured_sdk_failure(failure)

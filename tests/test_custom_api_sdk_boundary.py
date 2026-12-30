@@ -943,6 +943,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 ).chat.completions.with_streaming_response.create(
                     model="model-a", messages=[]
                 )
+            manager = None
             raised = self._capture_exception(
                 partial(facade.__enter__), providers.CustomAPIRequestError
             )
