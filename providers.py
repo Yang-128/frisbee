@@ -1055,7 +1055,7 @@ class _AuthorizedStreamingResult:
             _raise_captured_sdk_failure(failure)
         if entered is not None:
             object.__setattr__(self, "_AuthorizedStreamingResult__resource", entered)
-        self = lock = context_manager = entered = None
+        lock = context_manager = entered = None
         return self
 
     def __exit__(self, exc_type, exc, traceback):
@@ -1597,7 +1597,6 @@ class _AuthorizedCallable:
 
     def __getattribute__(self, name):
         if name.startswith("_") and name not in {"__class__", "__call__", "__repr__", "__str__"}:
-            _discard_authorized_callable_state(self)
             self = None
             raise AttributeError("Internal provider operation state is not exposed.") from None
         return object.__getattribute__(self, name)
@@ -1624,7 +1623,6 @@ class _AuthorizedCallable:
             ) from None
 
         if model_dispatch and _requested_dispatch_model(callback, args, kwargs) != selected_model:
-            _discard_authorized_callable_state(self)
             self = callback = authorize = None
             streaming_response = raw_response = derived_resource = local = None
             selected_model = model_dispatch = None
@@ -1860,7 +1858,6 @@ class _AuthorizedSDKResource:
             "__class__", "__enter__", "__exit__", "__aenter__", "__aexit__",
             "__repr__", "__str__",
         }:
-            _discard_authorized_sdk_resource_state(self)
             self = None
             raise AttributeError("Internal provider resource state is not exposed.") from None
         return object.__getattribute__(self, name)
@@ -1945,7 +1942,6 @@ class _AuthorizedSDKResource:
         resource_path = object.__getattribute__(self, "_AuthorizedSDKResource__resource_path")
 
         if not isinstance(name, str) or name.startswith("_"):
-            _discard_authorized_sdk_resource_state(self)
             self = resource = authorize = None
             raise AttributeError("Private SDK attributes are not exposed.") from None
 
@@ -2012,7 +2008,6 @@ class _AuthorizedSDKResource:
             self = resource = authorize = value = None
             return wrapped
 
-        _discard_authorized_sdk_resource_state(self)
         self = resource = authorize = None
         streaming_response = raw_response = selected_model = None
         client_root = resource_path = None
