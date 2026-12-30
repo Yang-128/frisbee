@@ -1163,10 +1163,14 @@ class _AuthorizedStreamingResult:
                 failure = ("error", _safe_sdk_error_info(error))
         finally:
             close_ok, close_method = _capture_sdk_call(getattr, resource, "close", None)
-            if close_ok and callable(close_method):
+            if not close_ok:
+                close_result = close_method
+            elif callable(close_method):
                 close_ok, close_result = _capture_sdk_call(close_method)
-                if not close_ok and failure is None and control_exception is None:
-                    failure = close_result
+            else:
+                close_result = None
+            if not close_ok and failure is None and control_exception is None:
+                failure = close_result
             release_ok, release_result = _capture_sdk_call(
                 type(self)._release_after_operation, self
             )
