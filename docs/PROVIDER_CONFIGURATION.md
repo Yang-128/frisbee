@@ -32,7 +32,19 @@ universal escape hatch for compatible services that are not listed in
 **Discover providers**.
 
 The current adapter contract supports OpenAI-compatible Chat Completions
-services. A custom connection records:
+services only. At the guarded SDK boundary, the supported dispatch surface is
+limited to `chat.completions.create`, `chat.completions.with_raw_response.create`,
+and `chat.completions.with_streaming_response.create`. Unsupported resource
+namespaces (including Responses, embeddings, files, Realtime, audio, images,
+assistants, vector stores, and batches) are rejected before their SDK callback
+can issue an authenticated HTTP request. Root-level `with_options` is retained
+only for `timeout` and `max_retries`; client cleanup remains available.
+
+Every dispatch is bound to the model selected in its immutable execution
+snapshot. A missing or different `model` argument is rejected before SDK
+dispatch, including on derived clients and raw/streaming response modes.
+
+A custom connection records:
 - Display name and public HTTPS API base URL.
 - Explicit model IDs and a default model ID.
 - Whether those models support tool calling and image input.
