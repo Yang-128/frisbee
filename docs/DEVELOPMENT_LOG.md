@@ -1,3 +1,13 @@
+## 2026-12-29 — PR #173 SDK dispatch-boundary follow-up
+
+- Continued from the required remediation branch HEAD \`ec1e61327b50c3f5559666022a264f566fa9f71d\`; the original PR feature branch and reviewed integration baseline were not changed.
+- F-01: moved SDK-owned callback, authorization, parsing, context-manager, stream iteration and close execution into short-lived exception-capture frames. Only copied exception type/status metadata crosses the SDK frame. Facade traceback paths clear callbacks, authorization closures, leases, SDK responses, request/response objects, propagated context exceptions and parse arguments before raising. Added live-traceback identity regressions for SDK failures, HTTP 401, raw parsing, deferred context entry/exit, stream iteration/close, stale authorization and unsupported SDK results.
+- F-02: bound the actual \`model\` dispatch argument to the immutable execution snapshot's selected model. Missing, mismatched and unconfigured model dispatches are rejected before SDK invocation across ordinary, raw, streaming and derived \`with_options(timeout, max_retries)\` clients.
+- F-03: replaced generic SDK resource forwarding with an explicit Chat Completions-only dispatch allowlist. Unsupported resource namespaces are denied before SDK callback or authenticated HTTP dispatch. Existing file binary and pagination regressions now assert zero requests; a valid Chat Completions call remains possible after denial.
+- Updated \`docs/PROVIDER_CONFIGURATION.md\` with the actual SDK dispatch allowlist and snapshot-model rule. Expanded \`tests/test_custom_api_sdk_boundary.py\`, aligned the credentialed transport test to exercise an allowed Chat Completions path, and updated pre-existing file/pagination expectations.
+- Current validation revision: \`5a27617be29a1b3124eb86a7691a2a11e5343980\`. Exact-head CI is pending. Record final Python 3.11/3.12, Docker \`linux/amd64\`/\`linux/arm64\`, index freshness/determinism, lock verification and whitespace-check results here after the final revision completes.
+- Offline mock tests do not constitute live external-provider acceptance. The Python facade remains an application authorization boundary, not a sandbox against arbitrary same-process Python execution.
+
 ## 2026-12-29 — PR #173 custom SDK authorization boundary remediation
 
 - Started a separate remediation branch from reviewed integration HEAD `4aae1ece8a0ee9504d8c4931642ea26f8585406c`; the reviewed commit remains unchanged.
