@@ -3119,5 +3119,488 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         )
 
 
+
+
+    def test_f04_real_openai_351_cached_stream_has_one_facade_and_one_owner(self):
+        import openai
+        from openai._response import APIResponse, ResponseContextManager
+        from openai._streaming import Stream
+
+        self.assertEqual(openai.__version__, "3.51.0")
+        stream_close_calls = []
+        response_close_calls = []
+        lease_exits = []
+        requests = []
+        sse = (
+            'data: {"id":"chatcmpl-f04","object":"chat.completion.chunk",'
+            '"created":1,"model":"model-a","choices":[{"index":0,'
+            '"delta":{"content":"one"},"finish_reason":null}]}\\n\\n'
+            "data: [DONE]\\n\\n"
+        )
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse.encode("utf-8"),
+            )
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        self.addCleanup(http_client.close)
+        factory = lambda endpoint, credential: OpenAI(
+            api_key=credential,
+            base_url=endpoint,
+            http_client=http_client,
+            timeout=10,
+            max_retries=0,
+        )
+        original_stream_close = Stream.close
+        original_response_close = APIResponse.close
+        original_lease_exit = providers._AuthorizedExecutionLease.__exit__
+
+        def count_stream_close(stream):
+            stream_close_calls.append(stream)
+            return original_stream_close(stream)
+
+        def count_response_close(response):
+            response_close_calls.append(response)
+            return original_response_close(response)
+
+        def count_lease_exit(lease, *exc_info):
+            lease_exits.append(lease)
+            return original_lease_exit(lease, *exc_info)
+
+        with (
+            patch.object(
+                providers, "_custom_api_client_from_snapshot",
+                side_effect=factory,
+            ),
+            patch.object(Stream, "close", count_stream_close),
+            patch.object(APIResponse, "close", count_response_close),
+            patch.object(
+                providers._AuthorizedExecutionLease, "__exit__",
+                count_lease_exit,
+            ),
+        ):
+            snapshot = self._snapshot()
+            guarded = providers.guard_custom_api_client(snapshot)
+
+            for explicit_close in (False, True):
+                with self.subTest(explicit_close=explicit_close):
+                    stream_close_calls.clear()
+                    response_close_calls.clear()
+                    lease_exits.clear()
+
+                    parent = guarded.chat.completions.with_streaming_response.create(
+                        model="model-a",
+                        messages=[{"role": "user", "content": "cached stream ownership"}],
+                        stream=True,
+                    )
+                    self.assertIsInstance(
+                        object.__getattribute__(
+                            parent, "_AuthorizedStreamingResult__context_manager"
+                        ),
+                        ResponseContextManager,
+                    )
+                    self.assertIs(parent.__enter__(), parent)
+
+                    api_response = object.__getattribute__(
+                        parent, "_AuthorizedStreamingResult__resource"
+                    )
+                    self.assertIsInstance(api_response, APIResponse)
+
+                    # Reproduce the SDK cache directly: the same default parse
+                    # target returns the exact same Stream object both times.
+                    sdk_stream_first = api_response.parse()
+                    sdk_stream_second = api_response.parse()
+                    self.assertIsInstance(sdk_stream_first, Stream)
+                    self.assertIs(sdk_stream_first, sdk_stream_second)
+
+                    parser = parent.parse
+                    first_facade = parser()
+                    first_resource = object.__getattribute__(
+                        first_facade, "_AuthorizedStreamingResult__resource"
+                    )
+                    self.assertIs(first_resource, sdk_stream_first)
+
+                    # The second guarded call reaches APIResponse.parse(), but
+                    # must be rejected before a second releasable facade exists.
+                    with self.assertRaises(providers.DuplicateCustomAPIStreamError):
+                        parser()
+                    borrowed = object.__getattribute__(
+                        parent, "_AuthorizedStreamingResult__borrowed_streams"
+                    )
+                    self.assertEqual(len(borrowed), 1)
+                    self.assertEqual(stream_close_calls, [])
+                    self.assertEqual(response_close_calls, [])
+
+                    # GC cannot collect a competing owner because none was
+                    # published. The sole facade and SDK stream remain usable.
+                    parser = None
+                    gc.collect()
+                    self.assertIs(
+                        object.__getattribute__(
+                            first_facade, "_AuthorizedStreamingResult__resource"
+                        ),
+                        sdk_stream_first,
+                    )
+                    self.assertEqual(stream_close_calls, [])
+
+                    if explicit_close:
+                        first_facade.close()
+                        self.assertEqual(stream_close_calls, [sdk_stream_first])
+                        with self.assertRaises(RuntimeError):
+                            iter(first_facade)
+                        # Closing the sole facade does not clear the parent's
+                        # identity reservation or permit wrapping the cached,
+                        # now-closed Stream again.
+                        with self.assertRaises(
+                            providers.DuplicateCustomAPIStreamError
+                        ):
+                            parent.parse()
+                        self.assertEqual(stream_close_calls, [sdk_stream_first])
+                    else:
+                        iterator = iter(first_facade)
+                        chunk = next(iterator)
+                        self.assertEqual(chunk.choices[0].delta.content, "one")
+                        self.assertEqual(stream_close_calls, [])
+
+                    self.assertFalse(parent.__exit__(None, None, None))
+                    self.assertEqual(response_close_calls, [api_response])
+                    self.assertEqual(len(lease_exits), 1)
+                    self.assertEqual(
+                        stream_close_calls,
+                        [sdk_stream_first] if explicit_close else [],
+                    )
+                    self.assertIsNone(object.__getattribute__(
+                        parent, "_AuthorizedStreamingResult__resource"
+                    ))
+                    self.assertIsNone(object.__getattribute__(
+                        first_facade, "_AuthorizedStreamingResult__resource"
+                    ))
+                    with self.assertRaises(RuntimeError):
+                        iter(first_facade)
+                    self.assertEqual(len(lease_exits), 1)
+
+                    parent = first_facade = api_response = None
+                    sdk_stream_first = sdk_stream_second = iterator = chunk = None
+                    gc.collect()
+
+        self.assertEqual(len(requests), 2)
+
+    def _exercise_f01_invalidation_before_borrowed_child_entry(self, *, asynchronous):
+        references = {}
+
+        class CountingLease:
+            def __init__(inner_self):
+                inner_self.exits = 0
+
+            def __enter__(inner_self):
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.exits += 1
+                return False
+
+        class ParentResponse:
+            def __init__(inner_self):
+                inner_self.close_calls = 0
+
+            def close(inner_self):
+                inner_self.close_calls += 1
+
+            async def aclose(inner_self):
+                inner_self.close()
+
+        class ParentContext:
+            def __init__(inner_self, response):
+                inner_self.response = response
+                inner_self.exit_calls = 0
+                references["manager"] = weakref.ref(inner_self)
+
+            def __enter__(inner_self):
+                return inner_self.response
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.exit_calls += 1
+                response = inner_self.response
+                inner_self.response = None
+                response.close()
+                return False
+
+            async def __aenter__(inner_self):
+                return inner_self.response
+
+            async def __aexit__(inner_self, *_exc_info):
+                inner_self.exit_calls += 1
+                response = inner_self.response
+                inner_self.response = None
+                await response.aclose()
+                return False
+
+        class BorrowedStream:
+            def __init__(inner_self):
+                inner_self.enter_calls = 0
+                inner_self.close_calls = 0
+
+            def __enter__(inner_self):
+                inner_self.enter_calls += 1
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.close()
+                return False
+
+            async def __aenter__(inner_self):
+                inner_self.enter_calls += 1
+                return inner_self
+
+            async def __aexit__(inner_self, *_exc_info):
+                inner_self.close()
+                return False
+
+            def close(inner_self):
+                inner_self.close_calls += 1
+
+            async def aclose(inner_self):
+                inner_self.close()
+
+        parent_response = ParentResponse()
+        parent_context = ParentContext(parent_response)
+        lease = CountingLease()
+        lease.__enter__()
+        parent = providers._AuthorizedStreamingResult(
+            parent_context, lease, context_managed=True
+        )
+        child_stream = BorrowedStream()
+        child = providers._AuthorizedStreamingResult(
+            child_stream, providers._NoOpProviderLease(parent)
+        )
+        references.update({
+            "parent": weakref.ref(parent),
+            "child": weakref.ref(child),
+            "response": weakref.ref(parent_response),
+            "stream": weakref.ref(child_stream),
+        })
+
+        if asynchronous:
+            async def exercise():
+                await parent.__aenter__()
+                self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
+                # Complete invalidation before the child even attempts entry.
+                self.assertFalse(await parent.__aexit__(None, None, None))
+                with self.assertRaisesRegex(
+                    RuntimeError, "cannot be entered more than once"
+                ):
+                    await child.__aenter__()
+            asyncio.run(exercise())
+        else:
+            parent.__enter__()
+            self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
+            self.assertFalse(parent.__exit__(None, None, None))
+            with self.assertRaisesRegex(
+                RuntimeError, "cannot be entered more than once"
+            ):
+                child.__enter__()
+
+        self.assertEqual(child_stream.enter_calls, 0)
+        self.assertEqual(child_stream.close_calls, 1)
+        self.assertEqual(lease.exits, 1)
+        self.assertEqual(parent_context.exit_calls, 1)
+        self.assertTrue(object.__getattribute__(
+            child, "_AuthorizedStreamingResult__released"
+        ))
+        for name in ("resource", "context_manager", "lease"):
+            self.assertIsNone(object.__getattribute__(
+                child, f"_AuthorizedStreamingResult__{name}"
+            ))
+
+        if asynchronous:
+            self.assertFalse(asyncio.run(parent.__aexit__(None, None, None)))
+        else:
+            self.assertFalse(parent.__exit__(None, None, None))
+        self.assertEqual(child_stream.enter_calls, 0)
+        self.assertEqual(child_stream.close_calls, 1)
+        self.assertEqual(lease.exits, 1)
+
+        parent = child = parent_context = parent_response = child_stream = None
+        gc.collect()
+        for name in ("parent", "child", "manager", "response", "stream"):
+            self.assertIsNone(references[name]())
+
+    def test_f01_sync_invalidation_first_rejects_borrowed_child_entry(self):
+        self._exercise_f01_invalidation_before_borrowed_child_entry(
+            asynchronous=False
+        )
+
+    def test_f01_async_invalidation_first_rejects_borrowed_child_entry(self):
+        self._exercise_f01_invalidation_before_borrowed_child_entry(
+            asynchronous=True
+        )
+
+    def _exercise_f01_failed_child_entry_rejects_concurrent_reentry(self, *, asynchronous):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        entry_started = threading.Event()
+        entry_resume = threading.Event()
+
+        class CountingLease:
+            def __init__(inner_self):
+                inner_self.exits = 0
+
+            def __enter__(inner_self):
+                return inner_self
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.exits += 1
+                return False
+
+        class ParentResponse:
+            def __init__(inner_self):
+                inner_self.close_calls = 0
+
+            def close(inner_self):
+                inner_self.close_calls += 1
+
+            async def aclose(inner_self):
+                inner_self.close()
+
+        class ParentContext:
+            def __init__(inner_self, response):
+                inner_self.response = response
+                inner_self.exit_calls = 0
+
+            def __enter__(inner_self):
+                return inner_self.response
+
+            def __exit__(inner_self, *_exc_info):
+                inner_self.exit_calls += 1
+                response = inner_self.response
+                inner_self.response = None
+                response.close()
+                return False
+
+            async def __aenter__(inner_self):
+                return inner_self.response
+
+            async def __aexit__(inner_self, *_exc_info):
+                inner_self.exit_calls += 1
+                response = inner_self.response
+                inner_self.response = None
+                await response.aclose()
+                return False
+
+        class FailingBorrowedStream:
+            def __init__(inner_self):
+                inner_self.enter_calls = 0
+                inner_self.close_calls = 0
+
+            def __enter__(inner_self):
+                inner_self.enter_calls += 1
+                entry_started.set()
+                if not entry_resume.wait(5):
+                    raise TimeoutError("borrowed stream entry synchronization timed out")
+                raise RuntimeError("intentional borrowed stream entry failure")
+
+            async def __aenter__(inner_self):
+                inner_self.enter_calls += 1
+                entry_started.set()
+                if not await asyncio.to_thread(entry_resume.wait, 5):
+                    raise TimeoutError("borrowed async stream entry synchronization timed out")
+                raise RuntimeError("intentional borrowed async stream entry failure")
+
+            def close(inner_self):
+                inner_self.close_calls += 1
+
+            async def aclose(inner_self):
+                inner_self.close()
+
+        parent_response = ParentResponse()
+        parent_context = ParentContext(parent_response)
+        lease = CountingLease()
+        lease.__enter__()
+        parent = providers._AuthorizedStreamingResult(
+            parent_context, lease, context_managed=True
+        )
+        stream = FailingBorrowedStream()
+        child = providers._AuthorizedStreamingResult(
+            stream, providers._NoOpProviderLease(parent)
+        )
+        if asynchronous:
+            async def exercise():
+                await parent.__aenter__()
+                self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
+                first_entry = asyncio.create_task(child.__aenter__())
+                self.assertTrue(await asyncio.to_thread(entry_started.wait, 5))
+                self.assertEqual(stream.enter_calls, 1)
+                self.assertEqual(stream.close_calls, 0)
+                self.assertEqual(lease.exits, 0)
+                with self.assertRaisesRegex(
+                    RuntimeError, "cannot be entered more than once"
+                ):
+                    await child.__aenter__()
+                self.assertEqual(stream.enter_calls, 1)
+                self.assertEqual(stream.close_calls, 0)
+                entry_resume.set()
+                with self.assertRaises(providers.CustomAPIRequestError) as raised:
+                    await first_entry
+                self.assertEqual(raised.exception.sdk_error_type, "RuntimeError")
+            asyncio.run(exercise())
+        else:
+            parent.__enter__()
+            self.assertTrue(type(parent)._register_borrowed_stream(parent, child))
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                first_entry = executor.submit(child.__enter__)
+                self.assertTrue(entry_started.wait(5))
+                self.assertEqual(stream.enter_calls, 1)
+                self.assertEqual(stream.close_calls, 0)
+                self.assertEqual(lease.exits, 0)
+                with self.assertRaisesRegex(
+                    RuntimeError, "cannot be entered more than once"
+                ):
+                    child.__enter__()
+                self.assertEqual(stream.enter_calls, 1)
+                self.assertEqual(stream.close_calls, 0)
+                entry_resume.set()
+                with self.assertRaises(providers.CustomAPIRequestError) as raised:
+                    first_entry.result(timeout=5)
+                self.assertEqual(raised.exception.sdk_error_type, "RuntimeError")
+                first_entry = None
+
+        self.assertEqual(stream.enter_calls, 1)
+        self.assertEqual(stream.close_calls, 1)
+        self.assertTrue(object.__getattribute__(
+            child, "_AuthorizedStreamingResult__released"
+        ))
+        for name in ("resource", "context_manager", "lease"):
+            self.assertIsNone(object.__getattribute__(
+                child, f"_AuthorizedStreamingResult__{name}"
+            ))
+        # Failed child entry releases only its borrowed stream. The parent
+        # execution lease remains live until the parent context exits.
+        self.assertEqual(lease.exits, 0)
+        if asynchronous:
+            self.assertFalse(asyncio.run(parent.__aexit__(None, None, None)))
+        else:
+            self.assertFalse(parent.__exit__(None, None, None))
+        self.assertEqual(stream.close_calls, 1)
+        self.assertEqual(lease.exits, 1)
+        self.assertEqual(parent_context.exit_calls, 1)
+
+        parent = child = parent_context = parent_response = stream = None
+        gc.collect()
+
+    def test_f01_sync_failed_child_entry_rejects_concurrent_reentry(self):
+        self._exercise_f01_failed_child_entry_rejects_concurrent_reentry(
+            asynchronous=False
+        )
+
+    def test_f01_async_failed_child_entry_rejects_concurrent_reentry(self):
+        self._exercise_f01_failed_child_entry_rejects_concurrent_reentry(
+            asynchronous=True
+        )
+
 if __name__ == "__main__":
     unittest.main()
