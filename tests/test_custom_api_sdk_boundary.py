@@ -1971,7 +1971,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             with self.assertRaises(providers.CustomAPIRequestError) as rejected:
                 parser_future.result(timeout=5)
             self.assertEqual(rejected.exception.sdk_error_type, "RuntimeError")
-            self.assertEqual(references["stream_type"], ("openai._streaming", "Stream"))
+            self.assertEqual(references["stream_type"], ("openai", "Stream"))
             self.assertIsNotNone(object.__getattribute__(
                 facade, "_AuthorizedStreamingResult__lease"
             ))
