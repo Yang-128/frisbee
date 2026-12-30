@@ -352,6 +352,11 @@
 - `provider_credentials`
 - `providers`
 
+### `tests/test_custom_api_sdk_boundary.py`
+
+- `custom_api_connections`
+- `providers`
+
 ### `tests/test_custom_api_transactions.py`
 
 - `app`
