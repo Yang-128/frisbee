@@ -3256,6 +3256,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     if explicit_close:
                         first_facade.close()
                         self.assertEqual(stream_close_calls, [sdk_stream_first])
+                        self.assertTrue(api_response.http_response.is_closed)
                         with self.assertRaises(RuntimeError):
                             iter(first_facade)
                         # Closing the sole facade does not clear the parent's
@@ -3276,7 +3277,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     self.assertFalse(parent.__exit__(None, None, None))
                     self.assertEqual(
                         response_close_calls.count(api_response),
-                        2 if explicit_close else 1,
+                        1,
                     )
                     self.assertEqual(len(lease_exits), 1)
                     self.assertEqual(
