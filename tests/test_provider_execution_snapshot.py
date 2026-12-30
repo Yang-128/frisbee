@@ -1242,6 +1242,8 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
                 )
                 self.assertTrue(request_started.wait(5))
                 stream = raw.parse()
+                with self.assertRaisesRegex(RuntimeError, "already been released"):
+                    raw.close()
                 del raw  # The returned stream now owns the live HTTP response.
                 mutation = executor.submit(mutate)
                 self.assertTrue(self._wait_for_lifecycle(
