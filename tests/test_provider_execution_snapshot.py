@@ -1168,6 +1168,108 @@ class CustomAPIExecutionSnapshotTests(unittest.TestCase):
         getattr(openai, "__version__", None) == "3.51.0",
         "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
     )
+    def test_actual_sdk_raw_response_stream_survives_discarding_raw_facade(self):
+        request_started = threading.Event()
+        body_started = threading.Event()
+        release_body = threading.Event()
+        mutation_finished = threading.Event()
+        requests = []
+        chunk = {
+            "id": "chatcmpl-raw-lifecycle-stream",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "model-a",
+            "choices": [{
+                "index": 0,
+                "delta": {"content": "raw streamed"},
+                "finish_reason": None,
+            }],
+        }
+
+        class ControlledByteStream(httpx.SyncByteStream):
+            closed = False
+
+            def __iter__(inner_self):
+                body_started.set()
+                if inner_self.closed:
+                    raise AssertionError("the raw-response facade closed the transferred stream")
+                if not release_body.wait(5):
+                    raise AssertionError("raw stream body barrier was not released")
+                yield ("data: " + json.dumps(chunk) + "\\n\\n").encode()
+                yield b"data: [DONE]\\n\\n"
+
+            def close(inner_self):
+                inner_self.closed = True
+
+        def respond(request):
+            self.assertFalse(custom.LOCK._is_owned())
+            requests.append(request)
+            request_started.set()
+            return httpx.Response(
+                200,
+                stream=ControlledByteStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        with patch.object(
+            providers,
+            "_custom_api_client_from_snapshot",
+            side_effect=lambda endpoint, credential: OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            ),
+        ):
+            snapshot = self._snapshot()
+        guarded = providers.guard_custom_api_client(snapshot)
+
+        def mutate():
+            custom.update_custom_api_connection(
+                self.connection_id,
+                self.payload(base_url="https://raw-stream-facade-replacement.example.net/v2"),
+            )
+            mutation_finished.set()
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                raw = guarded.chat.completions.with_raw_response.create(
+                    model="model-a",
+                    messages=[{"role": "user", "content": "raw streaming response"}],
+                    stream=True,
+                )
+                self.assertTrue(request_started.wait(5))
+                stream = raw.parse()
+                del raw  # The returned stream now owns the live HTTP response.
+                mutation = executor.submit(mutate)
+                self.assertTrue(self._wait_for_lifecycle(
+                    lambda state: state.active_executions == 1
+                    and state.waiting_mutations == 1
+                ))
+                self.assertFalse(mutation_finished.is_set())
+                release_body.set()
+                chunks = list(stream)
+                self.assertTrue(body_started.is_set())
+                mutation.result(timeout=5)
+        finally:
+            release_body.set()
+            http_client.close()
+
+        self.assertTrue(mutation_finished.is_set())
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(
+            str(requests[0].url),
+            "https://api.example.com/v1/chat/completions",
+        )
+        self.assertEqual(requests[0].headers["authorization"], "Bearer credential-v1")
+        self.assertEqual(chunks[0].choices[0].delta.content, "raw streamed")
+
+    @unittest.skipUnless(
+        getattr(openai, "__version__", None) == "3.51.0",
+        "requires the pinned OpenAI SDK 3.51.0; CI installs requirements.txt",
+    )
     def test_actual_openai_sdk_with_streaming_response_retains_lease_until_context_exit(self):
         request_started = threading.Event()
         release_body = threading.Event()

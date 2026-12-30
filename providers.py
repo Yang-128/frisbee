@@ -1217,6 +1217,7 @@ class _AuthorizedRawResponse:
 
 
     def close(self):
+        type(self)._ensure_active(self)
         resource = object.__getattribute__(self, "_AuthorizedRawResponse__resource")
         failure = None
         control_exception = None
@@ -1238,10 +1239,18 @@ class _AuthorizedRawResponse:
 
     def __del__(self):
         try:
-            resource = object.__getattribute__(
-                self, "_AuthorizedRawResponse__resource"
+            lock = object.__getattribute__(
+                self, "_AuthorizedRawResponse__release_lock"
             )
-            _close_sdk_response(resource)
+            with lock:
+                lease_already_transferred_or_released = object.__getattribute__(
+                    self, "_AuthorizedRawResponse__released"
+                )
+            if not lease_already_transferred_or_released:
+                resource = object.__getattribute__(
+                    self, "_AuthorizedRawResponse__resource"
+                )
+                _close_sdk_response(resource)
         except BaseException:
             pass
         finally:
