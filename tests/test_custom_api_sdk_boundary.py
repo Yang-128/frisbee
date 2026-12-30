@@ -2550,7 +2550,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 raise TimeoutError("real SDK Stream constructor synchronization timed out")
 
         def count_stream_close(stream):
-            stream_close_calls.append(stream)
+            stream_close_calls.append(id(stream))
             return original_stream_close(stream)
 
         def run_original_sdk_exit(manager, *exc_info):
@@ -2770,6 +2770,8 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         ))
 
     def test_f01_async_cleanup_cancellation_continues_each_awaited_stage(self):
+        from concurrent.futures import ThreadPoolExecutor
+
         async def exercise(cancel_stage):
             calls = []
             stage_entered = asyncio.Event()
