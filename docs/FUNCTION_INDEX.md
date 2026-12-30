@@ -903,6 +903,7 @@ Python symbols are extracted with the standard-library AST. JavaScript and Rust 
 | 2970 | function | `is_supported_chat_model` |
 | 2990 | function | `discover_free_models` |
 | 3027 | function | `get_available_models` |
+
 ### `runtime.py`
 
 | Line | Kind | Symbol |
