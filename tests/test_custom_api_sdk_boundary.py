@@ -3322,6 +3322,143 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
 
         self.assertEqual(len(requests), 2)
 
+    def test_f04_real_sdk_context_exit_failure_has_one_parent_cleanup_owner(self):
+        import openai
+        from openai._response import APIResponse, ResponseContextManager
+        from openai._streaming import Stream
+
+        self.assertEqual(openai.__version__, "3.51.0")
+        stream_close_calls = []
+        response_close_calls = []
+        lease_exits = []
+        exit_calls = []
+        response_streams = []
+        sse = (
+            'data: {"id":"chatcmpl-f04-exit-failure","object":"chat.completion.chunk",'
+            '"created":1,"model":"model-a","choices":[{"index":0,'
+            '"delta":{"content":"one"},"finish_reason":null}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+
+        class MockEventStream(httpx.SyncByteStream):
+            def __init__(inner_self, content):
+                inner_self.content = content
+                inner_self.close_calls = 0
+
+            def __iter__(inner_self):
+                yield inner_self.content
+
+            def close(inner_self):
+                inner_self.close_calls += 1
+
+        def respond(request):
+            body_stream = MockEventStream(sse.encode("utf-8"))
+            response_streams.append(body_stream)
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=body_stream,
+            )
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        self.addCleanup(http_client.close)
+        factory = lambda endpoint, credential: OpenAI(
+            api_key=credential,
+            base_url=endpoint,
+            http_client=http_client,
+            timeout=10,
+            max_retries=0,
+        )
+        original_stream_close = Stream.close
+        original_response_close = APIResponse.close
+        original_lease_exit = providers._AuthorizedExecutionLease.__exit__
+
+        def count_stream_close(stream):
+            stream_close_calls.append(stream)
+            return original_stream_close(stream)
+
+        def count_response_close(response):
+            response_close_calls.append(response)
+            return original_response_close(response)
+
+        def count_lease_exit(lease, *exc_info):
+            lease_exits.append(lease)
+            return original_lease_exit(lease, *exc_info)
+
+        def fail_sdk_context_exit(manager, *_exc_info):
+            exit_calls.append(manager)
+            raise RuntimeError("intentional SDK response-context exit failure")
+
+        with (
+            patch.object(
+                providers, "_custom_api_client_from_snapshot",
+                side_effect=factory,
+            ),
+            patch.object(Stream, "close", count_stream_close),
+            patch.object(APIResponse, "close", count_response_close),
+            patch.object(
+                providers._AuthorizedExecutionLease, "__exit__",
+                count_lease_exit,
+            ),
+        ):
+            snapshot = self._snapshot()
+            guarded = providers.guard_custom_api_client(snapshot)
+            parent = guarded.chat.completions.with_streaming_response.create(
+                model="model-a",
+                messages=[{"role": "user", "content": "parent owns shared response"}],
+                stream=True,
+            )
+            manager = object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__context_manager"
+            )
+            self.assertIsInstance(manager, ResponseContextManager)
+            self.assertIs(parent.__enter__(), parent)
+            api_response = object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__resource"
+            )
+            body_stream = response_streams[-1]
+            sdk_stream = api_response.parse()
+            self.assertIsInstance(sdk_stream, Stream)
+            self.assertIs(sdk_stream, api_response.parse())
+
+            child = parent.parse()
+            self.assertIs(
+                object.__getattribute__(
+                    child, "_AuthorizedStreamingResult__resource"
+                ),
+                sdk_stream,
+            )
+            with self.assertRaises(providers.DuplicateCustomAPIStreamError):
+                parent.parse()
+
+            with patch.object(
+                ResponseContextManager, "__exit__", fail_sdk_context_exit
+            ):
+                with self.assertRaises(providers.CustomAPIRequestError) as raised:
+                    parent.__exit__(None, None, None)
+            self.assertEqual(raised.exception.sdk_error_type, "RuntimeError")
+            self.assertEqual(exit_calls, [manager])
+            self.assertEqual(stream_close_calls.count(sdk_stream), 0)
+            self.assertEqual(response_close_calls.count(api_response), 1)
+            self.assertEqual(body_stream.close_calls, 1)
+            self.assertTrue(api_response.http_response.is_closed)
+            self.assertEqual(len(lease_exits), 1)
+
+            for facade in (parent, child):
+                for name in ("resource", "context_manager", "lease"):
+                    self.assertIsNone(object.__getattribute__(
+                        facade, f"_AuthorizedStreamingResult__{name}"
+                    ))
+            self.assertFalse(parent.__exit__(None, None, None))
+            self.assertFalse(child.__exit__(None, None, None))
+            self.assertEqual(stream_close_calls.count(sdk_stream), 0)
+            self.assertEqual(response_close_calls.count(api_response), 1)
+            self.assertEqual(body_stream.close_calls, 1)
+            self.assertEqual(len(lease_exits), 1)
+
+            parent = child = manager = api_response = sdk_stream = None
+            gc.collect()
+
     def _exercise_f01_invalidation_before_borrowed_child_entry(self, *, asynchronous):
         references = {}
 
