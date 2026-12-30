@@ -2271,6 +2271,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             self.assertIsNone(object.__getattribute__(
                 facade, f"_AuthorizedStreamingResult__{name}"
             ))
+        client = response = manager = None
         gc.collect()
         for name in ("stream", "child", "response", "manager", "client"):
             self.assertIsNone(references[name](), name)
@@ -2458,6 +2459,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         self.assertEqual(manager.exit_calls, 1)
         self.assertEqual(lease.exits, 1)
         self.assertTrue(response.closed)
+        client = response = manager = None
         for name in ("resource", "context_manager", "lease"):
             self.assertIsNone(object.__getattribute__(
                 facade, f"_AuthorizedStreamingResult__{name}"
@@ -2708,8 +2710,13 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             original = ValueError("application failure must win")
             if application_failure:
                 try:
-                    async with parent:
+                    try:
                         raise original
+                    except ValueError as error:
+                        self.assertFalse(await parent.__aexit__(
+                            type(error), error, error.__traceback__
+                        ))
+                        raise
                 except ValueError as error:
                     self.assertIs(error, original)
                 else:
