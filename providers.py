@@ -1071,7 +1071,9 @@ class _AuthorizedStreamingParse:
                 _raise_captured_sdk_failure(failure)
             if context_owns_lease:
                 stream = _AuthorizedStreamingResult(
-                    parsed, _NoOpProviderLease(owner)
+                    parsed,
+                    _NoOpProviderLease(owner),
+                    resource_owned=not parent_response_context_managed,
                 )
                 registered, result = _capture_sdk_call(
                     type(owner)._register_borrowed_stream, owner, stream
@@ -1161,15 +1163,17 @@ class _AuthorizedStreamingResult:
         "_AuthorizedStreamingResult__released",
         "_AuthorizedStreamingResult__release_lock",
         "_AuthorizedStreamingResult__resource_closed",
+        "_AuthorizedStreamingResult__resource_owned",
         "_AuthorizedStreamingResult__borrowed_streams",
         "_AuthorizedStreamingResult__borrowed_stream_ids",
+        "_AuthorizedStreamingResult__borrowed_response_ids",
         "_AuthorizedStreamingResult__borrowed_context_invalidated",
         "_AuthorizedStreamingResult__sync_iterators",
         "_AuthorizedStreamingResult__async_iterators",
         "__weakref__",
     )
 
-    def __init__(self, resource, lease, *, context_managed=False):
+    def __init__(self, resource, lease, *, context_managed=False, resource_owned=True):
         object.__setattr__(self, "_AuthorizedStreamingResult__resource", resource)
         object.__setattr__(self, "_AuthorizedStreamingResult__context_manager", resource)
         object.__setattr__(self, "_AuthorizedStreamingResult__lease", lease)
@@ -1181,12 +1185,16 @@ class _AuthorizedStreamingResult:
         object.__setattr__(self, "_AuthorizedStreamingResult__released", False)
         object.__setattr__(self, "_AuthorizedStreamingResult__release_lock", threading.RLock())
         object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", False)
+        object.__setattr__(self, "_AuthorizedStreamingResult__resource_owned", bool(resource_owned))
         object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_streams", weakref.WeakSet())
         # Keep identities for the entire parent-context lifetime, even after a
-        # child facade is closed or collected. APIResponse.parse caches streams
-        # by parse target, so the same SDK object must never acquire a second
-        # independently releasable facade.
+        # child facade is closed or collected. Stream identity catches cached
+        # candidates; response identity also catches distinct Streams created
+        # by concurrent APIResponse.parse() cache misses over one HTTPX response.
         object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_stream_ids", set())
+        # HTTPX responses can be shared by distinct Stream instances when
+        # concurrent APIResponse.parse() calls both miss the SDK cache.
+        object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_response_ids", set())
         object.__setattr__(
             self, "_AuthorizedStreamingResult__borrowed_context_invalidated", False
         )
@@ -1243,15 +1251,34 @@ class _AuthorizedStreamingResult:
         resource = object.__getattribute__(
             child, "_AuthorizedStreamingResult__resource"
         )
-        resource_id = id(resource)
+        stream_id = id(resource)
+        try:
+            response = getattr(resource, "response", None)
+        except Exception:
+            # Preserve stream-identity-only deduplication for stream-like SDK
+            # values that do not expose a readable response attribute.
+            response = None
+        response_id = id(response) if response is not None else None
+        response = resource = None
         with lock:
-            identities = object.__getattribute__(
+            stream_ids = object.__getattribute__(
                 self, "_AuthorizedStreamingResult__borrowed_stream_ids"
             )
-            # Check identity before active-state rejection: when invalidation
-            # races registration, an already-owned cached resource must not be
-            # mistaken for a new candidate and closed by a second facade.
-            if identities is not None and resource_id in identities:
+            response_ids = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__borrowed_response_ids"
+            )
+            # A response may be wrapped by multiple distinct SDK Stream
+            # candidates when concurrent APIResponse.parse() calls race after
+            # the cache-miss check. Reserve both identities for the entire
+            # parent context lifetime, independent of child lifetime.
+            if (
+                stream_ids is not None
+                and stream_id in stream_ids
+            ) or (
+                response_id is not None
+                and response_ids is not None
+                and response_id in response_ids
+            ):
                 return _DUPLICATE_BORROWED_STREAM
             context_manager = object.__getattribute__(
                 self, "_AuthorizedStreamingResult__context_manager"
@@ -1284,9 +1311,12 @@ class _AuthorizedStreamingResult:
             children = object.__getattribute__(
                 self, "_AuthorizedStreamingResult__borrowed_streams"
             )
-            if children is None or identities is None:
+            if children is None or stream_ids is None or response_ids is None:
                 return False
-            identities.add(resource_id)
+            # Reserve identities before publication to the weak child registry.
+            stream_ids.add(stream_id)
+            if response_id is not None:
+                response_ids.add(response_id)
             children.add(child)
             return True
 
@@ -1337,6 +1367,7 @@ class _AuthorizedStreamingResult:
             object.__setattr__(self, "_AuthorizedStreamingResult__context_entered", False)
             object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_streams", None)
             object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_stream_ids", None)
+            object.__setattr__(self, "_AuthorizedStreamingResult__borrowed_response_ids", None)
         return lease
 
     def _claim_resource_for_close(self):
@@ -1351,7 +1382,13 @@ class _AuthorizedStreamingResult:
             if object.__getattribute__(self, "_AuthorizedStreamingResult__resource_closed"):
                 return None
             object.__setattr__(self, "_AuthorizedStreamingResult__resource_closed", True)
-            resource = object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+            resource_owned = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__resource_owned"
+            )
+            resource = (
+                object.__getattribute__(self, "_AuthorizedStreamingResult__resource")
+                if resource_owned else None
+            )
             object.__setattr__(self, "_AuthorizedStreamingResult__resource", None)
         return resource
 
@@ -1437,8 +1474,13 @@ class _AuthorizedStreamingResult:
             )
             object.__setattr__(self, "_AuthorizedStreamingResult__lease", None)
             resource = None
-            if not object.__getattribute__(
-                self, "_AuthorizedStreamingResult__resource_closed"
+            if (
+                object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__resource_owned"
+                )
+                and not object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__resource_closed"
+                )
             ):
                 resource = object.__getattribute__(
                     self, "_AuthorizedStreamingResult__resource"
@@ -1474,6 +1516,9 @@ class _AuthorizedStreamingResult:
             )
             object.__setattr__(
                 self, "_AuthorizedStreamingResult__borrowed_stream_ids", None
+            )
+            object.__setattr__(
+                self, "_AuthorizedStreamingResult__borrowed_response_ids", None
             )
             sync_registry = object.__getattribute__(
                 self, "_AuthorizedStreamingResult__sync_iterators"
@@ -1673,7 +1718,67 @@ class _AuthorizedStreamingResult:
             f"Streaming response attribute {name!r} is not exposed."
         ) from None
 
+    def _enter_borrowed_context(self):
+        # Serialize child entry against both child cleanup and invalidation
+        # of the parent execution lease. Holding the owner's lock across the
+        # final lease check and context_entered transition gives the operation
+        # one atomic ordering relative to parent invalidation.
+        lock = object.__getattribute__(
+            self, "_AuthorizedStreamingResult__release_lock"
+        )
+        lease = object.__getattribute__(
+            self, "_AuthorizedStreamingResult__lease"
+        )
+
+        with lock:
+            if isinstance(lease, _NoOpProviderLease):
+                owner = object.__getattribute__(
+                    lease, "_NoOpProviderLease__owner"
+                )
+                owner_lock = object.__getattribute__(
+                    owner, "_AuthorizedStreamingResult__release_lock"
+                )
+                with owner_lock:
+                    type(self)._ensure_active(self)
+                    if (
+                        object.__getattribute__(
+                            self, "_AuthorizedStreamingResult__context_entered"
+                        )
+                        or object.__getattribute__(
+                            self, "_AuthorizedStreamingResult__context_entering"
+                        )
+                    ):
+                        raise RuntimeError(
+                            "The streaming response context cannot be entered more than once."
+                        ) from None
+                    object.__setattr__(
+                        self, "_AuthorizedStreamingResult__context_entered", True
+                    )
+            else:
+                type(self)._ensure_active(self)
+                if (
+                    object.__getattribute__(
+                        self, "_AuthorizedStreamingResult__context_entered"
+                    )
+                    or object.__getattribute__(
+                        self, "_AuthorizedStreamingResult__context_entering"
+                    )
+                ):
+                    raise RuntimeError(
+                        "The streaming response context cannot be entered more than once."
+                    ) from None
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__context_entered", True
+                )
+
+        return self
+
     def __enter__(self):
+        if not object.__getattribute__(
+            self, "_AuthorizedStreamingResult__resource_owned"
+        ):
+            type(self)._ensure_active(self)
+            return type(self)._enter_borrowed_context(self)
         lock = object.__getattribute__(
             self, "_AuthorizedStreamingResult__release_lock"
         )
@@ -1773,6 +1878,29 @@ class _AuthorizedStreamingResult:
         return result
 
     def __exit__(self, exc_type, exc, traceback):
+        if not object.__getattribute__(
+            self, "_AuthorizedStreamingResult__resource_owned"
+        ):
+            lock = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__release_lock"
+            )
+            with lock:
+                if object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__context_entering"
+                ):
+                    raise RuntimeError(
+                        "The streaming response context cannot exit while entry is in progress."
+                    ) from None
+                if (
+                    object.__getattribute__(self, "_AuthorizedStreamingResult__released")
+                    or object.__getattribute__(self, "_AuthorizedStreamingResult__borrowed_context_invalidated")
+                ):
+                    return False
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
+                )
+            type(self)._release_lease(self, (exc_type, exc, traceback))
+            return False
         primary_exception = exc is not None
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:
@@ -1841,6 +1969,11 @@ class _AuthorizedStreamingResult:
         return result
 
     async def __aenter__(self):
+        if not object.__getattribute__(
+            self, "_AuthorizedStreamingResult__resource_owned"
+        ):
+            type(self)._ensure_active(self)
+            return type(self)._enter_borrowed_context(self)
         lock = object.__getattribute__(
             self, "_AuthorizedStreamingResult__release_lock"
         )
@@ -1946,6 +2079,31 @@ class _AuthorizedStreamingResult:
         return result
 
     async def __aexit__(self, exc_type, exc, traceback):
+        if not object.__getattribute__(
+            self, "_AuthorizedStreamingResult__resource_owned"
+        ):
+            lock = object.__getattribute__(
+                self, "_AuthorizedStreamingResult__release_lock"
+            )
+            with lock:
+                if object.__getattribute__(
+                    self, "_AuthorizedStreamingResult__context_entering"
+                ):
+                    raise RuntimeError(
+                        "The streaming response context cannot exit while entry is in progress."
+                    ) from None
+                if (
+                    object.__getattribute__(self, "_AuthorizedStreamingResult__released")
+                    or object.__getattribute__(self, "_AuthorizedStreamingResult__borrowed_context_invalidated")
+                ):
+                    return False
+                object.__setattr__(
+                    self, "_AuthorizedStreamingResult__borrowed_context_invalidated", True
+                )
+            await type(self)._release_lease_async(
+                self, (exc_type, exc, traceback)
+            )
+            return False
         primary_exception = exc is not None
         lock = object.__getattribute__(self, "_AuthorizedStreamingResult__release_lock")
         with lock:

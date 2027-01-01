@@ -3204,8 +3204,10 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             timeout=10,
             max_retries=0,
         )
+        http_response_close_calls = []
         original_stream_close = Stream.close
         original_response_close = APIResponse.close
+        original_http_response_close = httpx.Response.close
         original_lease_exit = providers._AuthorizedExecutionLease.__exit__
 
         def count_stream_close(stream):
@@ -3215,6 +3217,10 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         def count_response_close(response):
             response_close_calls.append(response)
             return original_response_close(response)
+
+        def count_http_response_close(response):
+            http_response_close_calls.append(response)
+            return original_http_response_close(response)
 
         def count_lease_exit(lease, *exc_info):
             lease_exits.append(lease)
@@ -3227,6 +3233,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
             ),
             patch.object(Stream, "close", count_stream_close),
             patch.object(APIResponse, "close", count_response_close),
+            patch.object(httpx.Response, "close", count_http_response_close),
             patch.object(
                 providers._AuthorizedExecutionLease, "__exit__",
                 count_lease_exit,
@@ -3239,6 +3246,7 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                 with self.subTest(explicit_close=explicit_close):
                     stream_close_calls.clear()
                     response_close_calls.clear()
+                    http_response_close_calls.clear()
                     lease_exits.clear()
 
                     parent = guarded.chat.completions.with_streaming_response.create(
@@ -3308,19 +3316,22 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
 
                     if explicit_close:
                         first_facade.close()
-                        self.assertEqual(stream_close_calls.count(sdk_stream_first), 1)
-                        self.assertTrue(api_response.http_response.is_closed)
-                        self.assertEqual(body_stream.close_calls, 1)
+                        # A borrowed child may detach itself, but it does not
+                        # own the SDK Stream or the HTTPX response retained by
+                        # the parent's ResponseContextManager.
+                        self.assertEqual(stream_close_calls.count(sdk_stream_first), 0)
+                        self.assertFalse(api_response.http_response.is_closed)
+                        self.assertEqual(body_stream.close_calls, 0)
                         with self.assertRaises(RuntimeError):
                             iter(first_facade)
-                        # Closing the sole facade does not clear the parent's
-                        # identity reservation or permit wrapping the cached,
-                        # now-closed Stream again.
+                        # Closing the facade does not clear either parent-side
+                        # identity reservation or permit wrapping the cached
+                        # Stream/response again.
                         with self.assertRaises(
                             providers.DuplicateCustomAPIStreamError
                         ):
                             parent.parse()
-                        self.assertEqual(stream_close_calls.count(sdk_stream_first), 1)
+                        self.assertEqual(stream_close_calls.count(sdk_stream_first), 0)
                     else:
                         # The duplicate was rejected; the first facade still
                         # references a live SDK Stream after collection.
@@ -3334,12 +3345,14 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                         response_close_calls.count(api_response),
                         1,
                     )
+                    self.assertEqual(
+                        http_response_close_calls.count(api_response.http_response),
+                        1,
+                    )
                     self.assertEqual(body_stream.close_calls, 1)
                     self.assertEqual(len(lease_exits), 1)
-                    self.assertEqual(
-                        stream_close_calls.count(sdk_stream_first),
-                        1 if explicit_close else 0,
-                    )
+                    self.assertEqual(stream_close_calls.count(sdk_stream_first), 0)
+                    self.assertTrue(api_response.http_response.is_closed)
                     self.assertIsNone(object.__getattribute__(
                         parent, "_AuthorizedStreamingResult__resource"
                     ))
@@ -3356,6 +3369,467 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
                     gc.collect()
 
         self.assertEqual(len(requests), 2)
+
+    def test_f04_real_openai_351_borrowed_facade_gc_preserves_response_reservation(self):
+        import openai
+        from openai._response import APIResponse, ResponseContextManager
+        from openai._streaming import Stream
+
+        self.assertEqual(openai.__version__, "3.51.0")
+        stream_close_calls = []
+        api_response_close_calls = []
+        http_response_close_calls = []
+        lease_exits = []
+        requests = []
+        body_streams = []
+        sse = (
+            'data: {"id":"chatcmpl-f04-gc","object":"chat.completion.chunk",'
+            '"created":1,"model":"model-a","choices":[{"index":0,'
+            '"delta":{"content":"gc"},"finish_reason":null}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+
+        class MockEventStream(httpx.SyncByteStream):
+            def __init__(inner_self, content):
+                inner_self.content = content
+                inner_self.close_calls = 0
+
+            def __iter__(inner_self):
+                yield inner_self.content
+
+            def close(inner_self):
+                inner_self.close_calls += 1
+
+        def respond(request):
+            requests.append(request)
+            body_stream = MockEventStream(sse.encode("utf-8"))
+            body_streams.append(body_stream)
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=body_stream,
+            )
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        self.addCleanup(http_client.close)
+
+        def factory(endpoint, credential):
+            return OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            )
+
+        original_stream_close = Stream.close
+        original_api_response_close = APIResponse.close
+        original_http_response_close = httpx.Response.close
+        original_lease_exit = providers._AuthorizedExecutionLease.__exit__
+
+        def count_stream_close(stream):
+            stream_close_calls.append(stream)
+            return original_stream_close(stream)
+
+        def count_api_response_close(response):
+            api_response_close_calls.append(response)
+            return original_api_response_close(response)
+
+        def count_http_response_close(response):
+            http_response_close_calls.append(response)
+            return original_http_response_close(response)
+
+        def count_lease_exit(lease, *exc_info):
+            lease_exits.append(lease)
+            return original_lease_exit(lease, *exc_info)
+
+        with (
+            patch.object(
+                providers, "_custom_api_client_from_snapshot",
+                side_effect=factory,
+            ),
+            patch.object(Stream, "close", count_stream_close),
+            patch.object(APIResponse, "close", count_api_response_close),
+            patch.object(httpx.Response, "close", count_http_response_close),
+            patch.object(
+                providers._AuthorizedExecutionLease, "__exit__",
+                count_lease_exit,
+            ),
+        ):
+            snapshot = self._snapshot()
+            guarded = providers.guard_custom_api_client(snapshot)
+            parent = guarded.chat.completions.with_streaming_response.create(
+                model="model-a",
+                messages=[{"role": "user", "content": "borrowed facade collection"}],
+                stream=True,
+            )
+            self.assertIsInstance(
+                object.__getattribute__(
+                    parent, "_AuthorizedStreamingResult__context_manager"
+                ),
+                ResponseContextManager,
+            )
+            self.assertIs(parent.__enter__(), parent)
+            api_response = object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__resource"
+            )
+            body_stream = body_streams[-1]
+            facade = parent.parse()
+            sdk_stream = object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__resource"
+            )
+            self.assertIsInstance(sdk_stream, Stream)
+            self.assertFalse(object.__getattribute__(
+                facade, "_AuthorizedStreamingResult__resource_owned"
+            ))
+            facade_ref = weakref.ref(facade)
+
+            facade = None
+            gc.collect()
+            self.assertIsNone(facade_ref())
+            self.assertEqual(len(object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__borrowed_streams"
+            )), 0)
+            self.assertFalse(api_response.http_response.is_closed)
+            self.assertEqual(body_stream.close_calls, 0)
+            self.assertEqual(stream_close_calls, [])
+            self.assertEqual(api_response_close_calls, [])
+            self.assertEqual(http_response_close_calls, [])
+            self.assertEqual(lease_exits, [])
+
+            # The response reservation survives facade collection, even though
+            # no facade remains in the parent's weak registry.
+            with self.assertRaises(providers.DuplicateCustomAPIStreamError):
+                parent.parse()
+            self.assertEqual(stream_close_calls, [])
+            self.assertFalse(api_response.http_response.is_closed)
+            self.assertEqual(body_stream.close_calls, 0)
+
+            self.assertFalse(parent.__exit__(None, None, None))
+            self.assertEqual(api_response_close_calls, [api_response])
+            self.assertEqual(http_response_close_calls, [api_response.http_response])
+            self.assertTrue(api_response.http_response.is_closed)
+            self.assertEqual(body_stream.close_calls, 1)
+            self.assertEqual(stream_close_calls, [])
+            self.assertEqual(len(lease_exits), 1)
+            self.assertIsNone(object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__borrowed_response_ids"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__borrowed_stream_ids"
+            ))
+
+            parent = facade = api_response = sdk_stream = None
+            gc.collect()
+        self.assertEqual(len(requests), 1)
+
+    def test_f04_real_openai_351_borrowed_child_aclose_and_context_exit_do_not_close_stream(self):
+        import asyncio
+        import openai
+        from openai._response import APIResponse
+        from openai._streaming import Stream
+
+        self.assertEqual(openai.__version__, "3.51.0")
+        stream_close_calls = []
+        api_response_close_calls = []
+        http_response_close_calls = []
+        lease_exits = []
+        body_streams = []
+        sse = (
+            'data: {"id":"chatcmpl-f04-child-close","object":"chat.completion.chunk",'
+            '"created":1,"model":"model-a","choices":[{"index":0,'
+            '"delta":{"content":"child"},"finish_reason":null}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+
+        class MockEventStream(httpx.SyncByteStream):
+            def __init__(inner_self, content):
+                inner_self.content = content
+                inner_self.close_calls = 0
+
+            def __iter__(inner_self):
+                yield inner_self.content
+
+            def close(inner_self):
+                inner_self.close_calls += 1
+
+        def respond(request):
+            body_stream = MockEventStream(sse.encode("utf-8"))
+            body_streams.append(body_stream)
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=body_stream,
+            )
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        self.addCleanup(http_client.close)
+
+        def factory(endpoint, credential):
+            return OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            )
+
+        original_stream_close = Stream.close
+        original_api_response_close = APIResponse.close
+        original_http_response_close = httpx.Response.close
+        original_lease_exit = providers._AuthorizedExecutionLease.__exit__
+
+        def count_stream_close(stream):
+            stream_close_calls.append(stream)
+            return original_stream_close(stream)
+
+        def count_api_response_close(response):
+            api_response_close_calls.append(response)
+            return original_api_response_close(response)
+
+        def count_http_response_close(response):
+            http_response_close_calls.append(response)
+            return original_http_response_close(response)
+
+        def count_lease_exit(lease, *exc_info):
+            lease_exits.append(lease)
+            return original_lease_exit(lease, *exc_info)
+
+        with (
+            patch.object(
+                providers, "_custom_api_client_from_snapshot",
+                side_effect=factory,
+            ),
+            patch.object(Stream, "close", count_stream_close),
+            patch.object(APIResponse, "close", count_api_response_close),
+            patch.object(httpx.Response, "close", count_http_response_close),
+            patch.object(
+                providers._AuthorizedExecutionLease, "__exit__",
+                count_lease_exit,
+            ),
+        ):
+            snapshot = self._snapshot()
+            guarded = providers.guard_custom_api_client(snapshot)
+
+            for operation in ("aclose", "sync-context", "async-context"):
+                with self.subTest(operation=operation):
+                    stream_close_calls.clear()
+                    api_response_close_calls.clear()
+                    http_response_close_calls.clear()
+                    lease_exits.clear()
+                    parent = guarded.chat.completions.with_streaming_response.create(
+                        model="model-a",
+                        messages=[{"role": "user", "content": operation}],
+                        stream=True,
+                    )
+                    parent.__enter__()
+                    api_response = object.__getattribute__(
+                        parent, "_AuthorizedStreamingResult__resource"
+                    )
+                    body_stream = body_streams[-1]
+                    child = parent.parse()
+                    sdk_stream = object.__getattribute__(
+                        child, "_AuthorizedStreamingResult__resource"
+                    )
+                    self.assertIsInstance(sdk_stream, Stream)
+                    self.assertFalse(object.__getattribute__(
+                        child, "_AuthorizedStreamingResult__resource_owned"
+                    ))
+
+                    if operation == "aclose":
+                        asyncio.run(child.aclose())
+                    elif operation == "sync-context":
+                        with child as entered_child:
+                            self.assertIs(entered_child, child)
+                    else:
+                        async def use_async_context():
+                            async with child as entered_child:
+                                self.assertIs(entered_child, child)
+                        asyncio.run(use_async_context())
+
+                    self.assertEqual(stream_close_calls, [])
+                    self.assertEqual(api_response_close_calls, [])
+                    self.assertEqual(http_response_close_calls, [])
+                    self.assertFalse(api_response.http_response.is_closed)
+                    self.assertEqual(body_stream.close_calls, 0)
+                    self.assertEqual(lease_exits, [])
+
+                    self.assertFalse(parent.__exit__(None, None, None))
+                    self.assertEqual(api_response_close_calls, [api_response])
+                    self.assertEqual(http_response_close_calls, [api_response.http_response])
+                    self.assertTrue(api_response.http_response.is_closed)
+                    self.assertEqual(body_stream.close_calls, 1)
+                    self.assertEqual(stream_close_calls, [])
+                    self.assertEqual(len(lease_exits), 1)
+                    parent = child = api_response = sdk_stream = None
+                    gc.collect()
+
+    def test_f04_real_openai_351_concurrent_parse_deduplicates_shared_response(self):
+        import openai
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from openai._response import APIResponse
+        from openai._streaming import Stream
+
+        self.assertEqual(openai.__version__, "3.51.0")
+        parse_barrier = threading.Barrier(2)
+        candidate_lock = threading.Lock()
+        stream_candidates = []
+        stream_close_calls = []
+        api_response_close_calls = []
+        http_response_close_calls = []
+        lease_exits = []
+        body_streams = []
+        requests = []
+        sse = (
+            'data: {"id":"chatcmpl-f04-concurrent","object":"chat.completion.chunk",'
+            '"created":1,"model":"model-a","choices":[{"index":0,'
+            '"delta":{"content":"concurrent"},"finish_reason":null}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+
+        class MockEventStream(httpx.SyncByteStream):
+            def __init__(inner_self, content):
+                inner_self.content = content
+                inner_self.close_calls = 0
+
+            def __iter__(inner_self):
+                yield inner_self.content
+
+            def close(inner_self):
+                inner_self.close_calls += 1
+
+        def respond(request):
+            requests.append(request)
+            body_stream = MockEventStream(sse.encode("utf-8"))
+            body_streams.append(body_stream)
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=body_stream,
+            )
+
+        http_client = httpx.Client(transport=httpx.MockTransport(respond))
+        self.addCleanup(http_client.close)
+
+        def factory(endpoint, credential):
+            return OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            )
+
+        original_parse = APIResponse._parse
+        original_stream_close = Stream.close
+        original_api_response_close = APIResponse.close
+        original_http_response_close = httpx.Response.close
+        original_lease_exit = providers._AuthorizedExecutionLease.__exit__
+
+        def synchronize_after_cache_miss(response, *args, **kwargs):
+            # APIResponse.parse() has already observed an empty parsed cache
+            # when it enters _parse. Hold both callers here so each constructs
+            # an independent Stream over the same HTTPX response.
+            parse_barrier.wait(timeout=5)
+            candidate = original_parse(response, *args, **kwargs)
+            with candidate_lock:
+                stream_candidates.append(candidate)
+            return candidate
+
+        def count_stream_close(stream):
+            stream_close_calls.append(stream)
+            return original_stream_close(stream)
+
+        def count_api_response_close(response):
+            api_response_close_calls.append(response)
+            return original_api_response_close(response)
+
+        def count_http_response_close(response):
+            http_response_close_calls.append(response)
+            return original_http_response_close(response)
+
+        def count_lease_exit(lease, *exc_info):
+            lease_exits.append(lease)
+            return original_lease_exit(lease, *exc_info)
+
+        with (
+            patch.object(
+                providers, "_custom_api_client_from_snapshot",
+                side_effect=factory,
+            ),
+            patch.object(APIResponse, "_parse", synchronize_after_cache_miss),
+            patch.object(Stream, "close", count_stream_close),
+            patch.object(APIResponse, "close", count_api_response_close),
+            patch.object(httpx.Response, "close", count_http_response_close),
+            patch.object(
+                providers._AuthorizedExecutionLease, "__exit__",
+                count_lease_exit,
+            ),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            snapshot = self._snapshot()
+            guarded = providers.guard_custom_api_client(snapshot)
+            parent = guarded.chat.completions.with_streaming_response.create(
+                model="model-a",
+                messages=[{"role": "user", "content": "concurrent parser race"}],
+                stream=True,
+            )
+            parent.__enter__()
+            api_response = object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__resource"
+            )
+            body_stream = body_streams[-1]
+            parser = parent.parse
+            futures = [executor.submit(parser), executor.submit(parser)]
+            published = []
+            rejected = []
+            for future in futures:
+                try:
+                    published.append(future.result(timeout=10))
+                except providers.DuplicateCustomAPIStreamError as error:
+                    rejected.append(error)
+            self.assertEqual(len(stream_candidates), 2)
+            self.assertIsNot(stream_candidates[0], stream_candidates[1])
+            self.assertIsInstance(stream_candidates[0], Stream)
+            self.assertIsInstance(stream_candidates[1], Stream)
+            self.assertIs(stream_candidates[0].response, stream_candidates[1].response)
+            self.assertIs(stream_candidates[0].response, api_response.http_response)
+            self.assertEqual(len(published), 1)
+            self.assertEqual(len(rejected), 1)
+            winner = object.__getattribute__(
+                published[0], "_AuthorizedStreamingResult__resource"
+            )
+            loser = next(candidate for candidate in stream_candidates if candidate is not winner)
+            self.assertIn(winner, stream_candidates)
+            self.assertNotIn(loser, stream_close_calls)
+            self.assertEqual(stream_close_calls, [])
+            self.assertFalse(api_response.http_response.is_closed)
+            self.assertEqual(body_stream.close_calls, 0)
+            self.assertEqual(api_response_close_calls, [])
+            self.assertEqual(http_response_close_calls, [])
+            self.assertEqual(lease_exits, [])
+            reserved_response_ids = object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__borrowed_response_ids"
+            )
+            self.assertEqual(len(reserved_response_ids), 1)
+            self.assertEqual(len(object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__borrowed_streams"
+            )), 1)
+
+            self.assertFalse(parent.__exit__(None, None, None))
+            self.assertEqual(api_response_close_calls, [api_response])
+            self.assertEqual(http_response_close_calls, [api_response.http_response])
+            self.assertTrue(api_response.http_response.is_closed)
+            self.assertEqual(body_stream.close_calls, 1)
+            self.assertEqual(stream_close_calls, [])
+            self.assertEqual(len(lease_exits), 1)
+            parser = published = rejected = winner = loser = None
+            parent = api_response = None
+            stream_candidates.clear()
+            gc.collect()
+
+        self.assertEqual(len(requests), 1)
 
     def test_f04_real_sdk_context_exit_failure_has_one_parent_cleanup_owner(self):
         import openai
@@ -3633,6 +4107,337 @@ class CustomAPISDKBoundaryReproductionTests(unittest.TestCase):
         gc.collect()
         for name in ("parent", "child", "manager", "response", "stream"):
             self.assertIsNone(references[name]())
+
+
+    def _exercise_f05_borrowed_child_entry_race(self, *, asynchronous):
+        import asyncio
+        import threading
+        import httpx
+        import openai
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        from openai._response import APIResponse, ResponseContextManager
+        from openai._streaming import Stream
+
+        self.assertEqual(openai.__version__, "3.51.0")
+
+        active_check_succeeded = threading.Event()
+        resume_child_entry = threading.Event()
+        api_response_close_started = threading.Event()
+        resume_parent_cleanup = threading.Event()
+
+        child_holder = {"child": None}
+        stream_close_calls = []
+        api_response_close_calls = []
+        http_response_close_calls = []
+        execution_lease_exits = []
+        noop_lease_exits = []
+        response_streams = []
+
+        sse = (
+            'data: {"id":"chatcmpl-f05","object":"chat.completion.chunk",'
+            '"created":1,"model":"model-a","choices":[{"index":0,'
+            '"delta":{"content":"f05"},"finish_reason":null}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+
+        class MockEventStream(httpx.SyncByteStream):
+            def __init__(inner_self, content):
+                inner_self.content = content
+                inner_self.close_calls = 0
+
+            def __iter__(inner_self):
+                yield inner_self.content
+
+            def close(inner_self):
+                inner_self.close_calls += 1
+
+        def respond(request):
+            body_stream = MockEventStream(sse.encode("utf-8"))
+            response_streams.append(body_stream)
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=body_stream,
+            )
+
+        http_client = httpx.Client(
+            transport=httpx.MockTransport(respond)
+        )
+        self.addCleanup(http_client.close)
+
+        def factory(endpoint, credential):
+            return openai.OpenAI(
+                api_key=credential,
+                base_url=endpoint,
+                http_client=http_client,
+                timeout=10,
+                max_retries=0,
+            )
+
+        original_ensure_active = (
+            providers._AuthorizedStreamingResult._ensure_active
+        )
+        original_stream_close = Stream.close
+        original_api_response_close = APIResponse.close
+        original_http_response_close = httpx.Response.close
+        original_execution_exit = providers._AuthorizedExecutionLease.__exit__
+        original_noop_exit = providers._NoOpProviderLease.__exit__
+
+        def pause_after_active_check(instance):
+            result = original_ensure_active(instance)
+
+            # parent.parse() also calls _ensure_active. Only pause after
+            # the actual borrowed child has been constructed.
+            if instance is child_holder["child"]:
+                active_check_succeeded.set()
+                if not resume_child_entry.wait(10):
+                    raise TimeoutError(
+                        "F-05 child-entry synchronization timed out"
+                    )
+
+            return result
+
+        def count_stream_close(stream):
+            stream_close_calls.append(stream)
+            return original_stream_close(stream)
+
+        def controlled_api_response_close(response):
+            api_response_close_started.set()
+            if not resume_parent_cleanup.wait(10):
+                raise TimeoutError(
+                    "F-05 parent-cleanup synchronization timed out"
+                )
+            api_response_close_calls.append(response)
+            return original_api_response_close(response)
+
+        def count_http_response_close(response):
+            http_response_close_calls.append(response)
+            return original_http_response_close(response)
+
+        def count_execution_exit(lease, *exc_info):
+            execution_lease_exits.append(lease)
+            return original_execution_exit(lease, *exc_info)
+
+        def count_noop_exit(lease, *exc_info):
+            noop_lease_exits.append(lease)
+            return original_noop_exit(lease, *exc_info)
+
+        entry_result = None
+        entry_error = None
+
+        with (
+            patch.object(
+                providers,
+                "_custom_api_client_from_snapshot",
+                side_effect=factory,
+            ),
+            patch.object(
+                providers._AuthorizedStreamingResult,
+                "_ensure_active",
+                pause_after_active_check,
+            ),
+            patch.object(Stream, "close", count_stream_close),
+            patch.object(
+                APIResponse, "close", controlled_api_response_close
+            ),
+            patch.object(
+                httpx.Response, "close", count_http_response_close
+            ),
+            patch.object(
+                providers._AuthorizedExecutionLease,
+                "__exit__",
+                count_execution_exit,
+            ),
+            patch.object(
+                providers._NoOpProviderLease,
+                "__exit__",
+                count_noop_exit,
+            ),
+        ):
+            guarded = providers.guard_custom_api_client(self._snapshot())
+
+            parent = guarded.chat.completions.with_streaming_response.create(
+                model="model-a",
+                messages=[{"role": "user", "content": "F-05 entry race"}],
+                stream=True,
+            )
+
+            self.assertIsInstance(
+                object.__getattribute__(
+                    parent,
+                    "_AuthorizedStreamingResult__context_manager",
+                ),
+                ResponseContextManager,
+            )
+
+            self.assertIs(parent.__enter__(), parent)
+
+            api_response = object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__resource"
+            )
+            self.assertIsInstance(api_response, APIResponse)
+
+            body_stream = response_streams[-1]
+            child = parent.parse()
+            child_holder["child"] = child
+
+            sdk_stream = object.__getattribute__(
+                child, "_AuthorizedStreamingResult__resource"
+            )
+            borrowed_lease = object.__getattribute__(
+                child, "_AuthorizedStreamingResult__lease"
+            )
+
+            self.assertIsInstance(sdk_stream, Stream)
+            self.assertIsNotNone(borrowed_lease)
+            self.assertFalse(object.__getattribute__(
+                child, "_AuthorizedStreamingResult__resource_owned"
+            ))
+            self.assertFalse(object.__getattribute__(
+                child, "_AuthorizedStreamingResult__context_entered"
+            ))
+            self.assertFalse(api_response.http_response.is_closed)
+            self.assertEqual(body_stream.close_calls, 0)
+
+            def enter_child():
+                if asynchronous:
+                    return asyncio.run(child.__aenter__())
+                return child.__enter__()
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                entry_future = executor.submit(enter_child)
+                parent_exit_future = None
+
+                try:
+                    self.assertTrue(
+                        active_check_succeeded.wait(5),
+                        "Child preliminary active check did not complete",
+                    )
+
+                    # Perform actual parent context invalidation on another
+                    # thread while child entry is paused after its check.
+                    parent_exit_future = executor.submit(
+                        parent.__exit__, None, None, None
+                    )
+
+                    self.assertTrue(
+                        api_response_close_started.wait(5),
+                        "Parent SDK response cleanup did not reach its gate",
+                    )
+
+                    self.assertTrue(object.__getattribute__(
+                        parent,
+                        "_AuthorizedStreamingResult__borrowed_context_invalidated",
+                    ))
+
+                    self.assertFalse(object.__getattribute__(
+                        parent,
+                        "_AuthorizedStreamingResult__released",
+                    ))
+
+                    # The parent has invalidated its lease but has not yet
+                    # closed the response or invalidated its child registry.
+                    self.assertFalse(api_response.http_response.is_closed)
+                    self.assertEqual(stream_close_calls, [])
+                    self.assertEqual(api_response_close_calls, [])
+                    self.assertEqual(http_response_close_calls, [])
+                    self.assertEqual(body_stream.close_calls, 0)
+                    self.assertEqual(noop_lease_exits, [])
+                    self.assertEqual(execution_lease_exits, [])
+
+                    resume_child_entry.set()
+
+                    try:
+                        entry_result = entry_future.result(timeout=5)
+                    except RuntimeError as error:
+                        entry_error = error
+
+                finally:
+                    resume_child_entry.set()
+                    resume_parent_cleanup.set()
+
+                self.assertIsNotNone(parent_exit_future)
+                parent_exit_result = parent_exit_future.result(timeout=10)
+
+            self.assertFalse(parent_exit_result)
+
+            # The original implementation incorrectly returns the child.
+            self.assertIsNone(
+                entry_result,
+                "F-05: borrowed child entered successfully after parent invalidation",
+            )
+            self.assertIsInstance(
+                entry_error,
+                RuntimeError,
+                "F-05: child entry did not reject the invalidated parent lease",
+            )
+            self.assertIn(
+                "streaming response context has ended",
+                str(entry_error),
+            )
+
+            self.assertTrue(object.__getattribute__(
+                parent,
+                "_AuthorizedStreamingResult__borrowed_context_invalidated",
+            ))
+            self.assertTrue(object.__getattribute__(
+                child,
+                "_AuthorizedStreamingResult__borrowed_context_invalidated",
+            ))
+            self.assertTrue(object.__getattribute__(
+                child,
+                "_AuthorizedStreamingResult__resource_closed",
+            ))
+            self.assertTrue(object.__getattribute__(
+                child,
+                "_AuthorizedStreamingResult__released",
+            ))
+            self.assertFalse(object.__getattribute__(
+                child,
+                "_AuthorizedStreamingResult__context_entered",
+            ))
+
+            # Child cleanup must not close its borrowed SDK Stream.
+            self.assertEqual(stream_close_calls, [])
+
+            # The borrowed no-op lease is released exactly once.
+            self.assertEqual(noop_lease_exits, [borrowed_lease])
+
+            # Parent cleanup alone closes APIResponse and HTTPX response.
+            self.assertEqual(api_response_close_calls, [api_response])
+            self.assertEqual(
+                http_response_close_calls,
+                [api_response.http_response],
+            )
+            self.assertEqual(body_stream.close_calls, 1)
+            self.assertTrue(api_response.http_response.is_closed)
+
+            # The parent execution lease is released exactly once.
+            self.assertEqual(len(execution_lease_exits), 1)
+            self.assertIsNone(object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__lease"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                child, "_AuthorizedStreamingResult__lease"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__resource"
+            ))
+            self.assertIsNone(object.__getattribute__(
+                child, "_AuthorizedStreamingResult__resource"
+            ))
+            self.assertTrue(object.__getattribute__(
+                parent, "_AuthorizedStreamingResult__resource_closed"
+            ))
+
+            parent = child = api_response = sdk_stream = None
+
+    def test_f05_sync_invalidation_between_active_check_and_child_entry(self):
+        self._exercise_f05_borrowed_child_entry_race(asynchronous=False)
+
+    def test_f05_async_invalidation_between_active_check_and_child_entry(self):
+        self._exercise_f05_borrowed_child_entry_race(asynchronous=True)
 
     def test_f01_sync_invalidation_first_rejects_borrowed_child_entry(self):
         self._exercise_f01_invalidation_before_borrowed_child_entry(
